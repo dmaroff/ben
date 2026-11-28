@@ -1,0 +1,23 @@
+# [package]
+# name = "ben"
+# version = "0.1.0"
+# edition = "2024"
+
+# [dependencies]
+# ben-models = { path = "crates/ben-models" }
+
+# [workspace]
+# resolver = "3"
+# members = ["crates/ben-models", "src/crates/ben-models"]
+
+[package]
+name = "ben"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ben-models = { path = "crates/ben-models" }
+
+[workspace]
+resolver = "3"
+members = ["crates/ben-models", "crates/ben-data", "crates/ben-embeddings"]

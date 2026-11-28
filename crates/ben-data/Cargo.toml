@@ -1,0 +1,11 @@
+[package]
+name = "ben-data"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ben-models = { version = "0.1.0", path = "../ben-models" }
+chrono = "0.4.45"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+strum = "0.28.0"
+uuid = { version = "1.29.3", features = ["v7"] }
