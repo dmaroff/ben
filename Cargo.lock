@@ -100,6 +100,7 @@ name = "ben-shell"
 version = "0.1.0"
 dependencies = [
  "crossterm",
+ "libc",
  "portable-pty",
  "signal-hook 0.4.6",
 ]
