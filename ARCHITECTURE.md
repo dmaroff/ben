@@ -4,10 +4,11 @@ Status labels: **Decided** means agreed and implemented or ready to implement. *
 
 ## Purpose
 
-Ben is a cross-platform, AI-enhanced command shell that runs as the user's login shell. It presents a shell that behaves like bash, and offers AI assistance on demand. See [README.md](README.md) for the product vision.
+Ben is a cross-platform, AI-enhanced command shell. It presents a shell that behaves like bash, and offers AI assistance on demand. See [README.md](README.md) for the product vision.
 
 ## Process Model
 
+- **Decided:** Ben runs as an application started from the user's login shell, not as the login shell itself. Bash stays the login shell, so profile loading and login behaviour are unchanged. Making Ben the login shell is deferred until it is stable enough to replace bash.
 - **Decided:** Ben wraps a single, long-lived bash process. Environment variables, aliases, functions, history and the working directory persist across commands, exactly as they do in a normal bash session.
 - **Decided:** Ben does not parse or execute shell syntax. Bash handles pipes, redirection, globbing, job control and expansion.
 - **Decided:** Ben does not echo the command line. Bash echoes it, so Ben's output matches a normal bash session.

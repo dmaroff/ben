@@ -4,15 +4,21 @@ use std::thread;
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-#[cfg(test)]
+mod platform;
 mod readline;
 #[cfg(unix)]
 mod signals;
 mod terminal;
 
+use platform::SessionDir;
+use readline::filter::MessageFilter;
 use terminal::RawModeGuard;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Bash's side of the readline integration. It is compiled into the binary and written
+/// to the session directory when Ben starts.
+const INTEGRATION_SCRIPT: &str = include_str!("../shell/readline-integration.bash");
 
 pub struct ShellSession {
     master: Box<dyn MasterPty + Send>,
@@ -20,11 +26,7 @@ pub struct ShellSession {
 }
 
 impl ShellSession {
-    pub fn spawn(size: PtySize) -> Result<Self> {
-        Self::spawn_command(size, CommandBuilder::new("bash"))
-    }
-
-    fn spawn_command(size: PtySize, command: CommandBuilder) -> Result<Self> {
+    pub fn spawn(size: PtySize, command: CommandBuilder) -> Result<Self> {
         let pair = native_pty_system().openpty(size)?;
         let child = pair.slave.spawn_command(command)?;
         Ok(Self {
@@ -62,12 +64,27 @@ fn handle_signals(_session: &Arc<Mutex<ShellSession>>) {}
 
 pub fn run() -> Result<()> {
     let (cols, rows) = crossterm::terminal::size()?;
-    let session = ShellSession::spawn(PtySize {
-        rows,
-        cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    })?;
+
+    // Holds the integration script and the command pipe. Removed when this function returns,
+    // which is after bash has been killed.
+    let session_dir = SessionDir::create()?;
+    let script = session_dir.write_file("readline-integration.bash", INTEGRATION_SCRIPT)?;
+    let pipe = session_dir.create_pipe()?;
+
+    let mut command = CommandBuilder::new("bash");
+    command.arg("--init-file");
+    command.arg(&script);
+    command.env("BEN_COMMAND_FIFO", &pipe);
+
+    let session = ShellSession::spawn(
+        PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        },
+        command,
+    )?;
     let mut reader = session.reader()?;
     let mut writer = session.writer()?;
     let session = Arc::new(Mutex::new(session));
@@ -93,16 +110,21 @@ pub fn run() -> Result<()> {
     });
 
     let mut screen = io::stdout();
+    let mut filter = MessageFilter::default();
     let mut buffer = [0u8; 4096];
     loop {
         match reader.read(&mut buffer) {
             Ok(0) | Err(_) => break,
             Ok(count) => {
-                screen.write_all(&buffer[..count])?;
+                // Payloads are not used yet; the read and replace steps will consume them.
+                let filtered = filter.push(&buffer[..count]);
+                screen.write_all(&filtered.display)?;
                 screen.flush()?;
             }
         }
     }
+    screen.write_all(&filter.finish())?;
+    screen.flush()?;
 
     if let Ok(mut session) = session.lock() {
         let _ = session.kill();
@@ -154,7 +176,8 @@ mod tests {
 
     #[test]
     fn bash_output_reaches_the_reader() {
-        let mut session = ShellSession::spawn(size(24, 80)).expect("bash should start");
+        let mut session = ShellSession::spawn(size(24, 80), CommandBuilder::new("bash"))
+            .expect("bash should start");
         let mut writer = session.writer().expect("writer should be available");
         let receiver = start_reader(session.reader().expect("reader should be available"));
 
@@ -170,7 +193,8 @@ mod tests {
 
     #[test]
     fn resize_is_reported_by_bash() {
-        let mut session = ShellSession::spawn(size(24, 80)).expect("bash should start");
+        let mut session = ShellSession::spawn(size(24, 80), CommandBuilder::new("bash"))
+            .expect("bash should start");
         let mut writer = session.writer().expect("writer should be available");
         let receiver = start_reader(session.reader().expect("reader should be available"));
 
