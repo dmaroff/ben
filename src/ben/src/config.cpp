@@ -1,0 +1,482 @@
+#include "config.hpp"
+
+#include "ben/ai.hpp"
+
+// Built header-only, with errors returned rather than thrown (TOML_HEADER_ONLY=1 and
+// TOML_EXCEPTIONS=0, set in CMakeLists.txt). Only this file includes toml++.
+#include <toml++/toml.hpp>
+
+#include <fcntl.h>
+#include <pwd.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstdlib>
+#include <format>
+#include <utility>
+#include <vector>
+
+namespace ben::app
+{
+
+namespace
+{
+
+constexpr std::string_view kByteOrderMark = "\xEF\xBB\xBF";
+
+std::error_code last_error()
+{
+    return {errno, std::generic_category()};
+}
+
+// Closes a POSIX file descriptor when destroyed.
+class Descriptor
+{
+public:
+    explicit Descriptor(int descriptor) : descriptor_(descriptor)
+    {
+    }
+    Descriptor(const Descriptor&) = delete;
+    Descriptor& operator=(const Descriptor&) = delete;
+    ~Descriptor()
+    {
+        close();
+    }
+
+    [[nodiscard]] int get() const
+    {
+        return descriptor_;
+    }
+
+    // Closes now, and reports whether that succeeded. Not retried on EINTR: on Linux the
+    // descriptor is closed even then.
+    bool close()
+    {
+        const int descriptor = std::exchange(descriptor_, -1);
+        return descriptor < 0 || ::close(descriptor) == 0;
+    }
+
+private:
+    int descriptor_;
+};
+
+// The whole file, or an empty text if it does not exist.
+std::expected<std::string, std::error_code> read_file(const std::filesystem::path& path)
+{
+    Descriptor file(::open(path.c_str(), O_RDONLY | O_CLOEXEC));
+    if (file.get() < 0)
+    {
+        if (errno == ENOENT)
+        {
+            return std::string();
+        }
+        return std::unexpected(last_error());
+    }
+    std::string text;
+    char buffer[4096];
+    while (true)
+    {
+        const ssize_t count = ::read(file.get(), buffer, sizeof buffer);
+        if (count < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (count < 0)
+        {
+            return std::unexpected(last_error());
+        }
+        if (count == 0)
+        {
+            return text;
+        }
+        text.append(buffer, static_cast<std::size_t>(count));
+    }
+}
+
+bool write_all(int descriptor, std::string_view text)
+{
+    while (!text.empty())
+    {
+        const ssize_t count = ::write(descriptor, text.data(), text.size());
+        if (count < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (count < 0)
+        {
+            return false;
+        }
+        text.remove_prefix(static_cast<std::size_t>(count));
+    }
+    return true;
+}
+
+// The byte where each line starts. toml++ counts lines from 1, and does not count a byte
+// order mark as part of the first line.
+std::vector<std::size_t> line_starts(std::string_view text)
+{
+    std::vector<std::size_t> starts{text.starts_with(kByteOrderMark) ? kByteOrderMark.size() : 0};
+    for (std::size_t index = 0; index < text.size(); ++index)
+    {
+        if (text[index] == '\n')
+        {
+            starts.push_back(index + 1);
+        }
+    }
+    return starts;
+}
+
+// The byte at a toml++ position. Columns count characters from 1, so the bytes of each
+// character before it are skipped. toml++ has already checked that the text is UTF-8.
+std::size_t byte_offset(std::string_view text, const std::vector<std::size_t>& starts, toml::source_position position)
+{
+    std::size_t offset = starts.at(position.line - 1);
+    for (std::size_t column = 1; column < position.column && offset < text.size(); ++column)
+    {
+        ++offset;
+        while (offset < text.size() && (static_cast<unsigned char>(text[offset]) & 0xC0) == 0x80)
+        {
+            ++offset;
+        }
+    }
+    return offset;
+}
+
+} // namespace
+
+std::string_view name(Property property)
+{
+    switch (property)
+    {
+        case Property::Provider:
+            return "provider";
+        case Property::DefaultModel:
+            return "default-model";
+    }
+    std::unreachable();
+}
+
+std::optional<Property> property_from_name(std::string_view text)
+{
+    for (Property property : kAllProperties)
+    {
+        if (name(property) == text)
+        {
+            return property;
+        }
+    }
+    return std::nullopt;
+}
+
+std::expected<void, std::string> check(Property property, std::string_view value)
+{
+    switch (property)
+    {
+        case Property::Provider:
+            if (value == "anthropic" || value == "local")
+            {
+                return {};
+            }
+            return std::unexpected("`provider` must be `anthropic` or `local`");
+        case Property::DefaultModel:
+            if (ben::ai::is_valid_model_id(value))
+            {
+                return {};
+            }
+            return std::unexpected("`default-model` may hold only letters, digits, `-`, `.` and `_`");
+    }
+    std::unreachable();
+}
+
+std::string property_names()
+{
+    std::string names;
+    for (Property property : kAllProperties)
+    {
+        if (!names.empty())
+        {
+            names += ", ";
+        }
+        names += name(property);
+    }
+    return names;
+}
+
+std::string to_string(const ConfigError& error)
+{
+    if (std::holds_alternative<config_error::NoHome>(error))
+    {
+        return std::format("cannot find the home directory for {}", kConfigFileName);
+    }
+    if (const auto* io = std::get_if<config_error::Io>(&error))
+    {
+        // The system's message and the error number: `Permission denied (os error 13)`.
+        return std::format("{}: {} (os error {})", io->path.string(), io->error.message(), io->error.value());
+    }
+    if (const auto* encoding = std::get_if<config_error::Encoding>(&error))
+    {
+        return std::format("{}: stream did not contain valid UTF-8", encoding->path.string());
+    }
+    if (const auto* syntax = std::get_if<config_error::Syntax>(&error))
+    {
+        return std::format("{} is not valid TOML: {}", syntax->path.string(), syntax->message);
+    }
+    if (const auto* invalid = std::get_if<config_error::Invalid>(&error))
+    {
+        return std::format("{}: {}", invalid->path.string(), invalid->message);
+    }
+    if (const auto* link = std::get_if<config_error::SymbolicLink>(&error))
+    {
+        return std::format("{} is a symbolic link, and Ben does not save settings through links, so nothing was "
+                           "saved. Replace the link with the file it points to.",
+                           link->path.string());
+    }
+    return std::get<config_error::Value>(error).message;
+}
+
+std::expected<std::filesystem::path, ConfigError> default_config_path()
+{
+    // `HOME` when it is set. An empty `HOME` is no home, never the password database: see
+    // `default_config_path` in config.hpp.
+    std::string home;
+    if (const char* variable = std::getenv("HOME"))
+    {
+        home = variable;
+    }
+    else
+    {
+        passwd entry{};
+        passwd* found = nullptr;
+        std::vector<char> buffer(16 * 1024);
+        if (::getpwuid_r(::getuid(), &entry, buffer.data(), buffer.size(), &found) == 0 && found != nullptr &&
+            found->pw_dir != nullptr)
+        {
+            home = found->pw_dir;
+        }
+    }
+    if (home.empty())
+    {
+        return std::unexpected(config_error::NoHome{});
+    }
+    return std::filesystem::path(home) / kConfigFileName;
+}
+
+std::expected<ConfigFile, ConfigError> ConfigFile::load(const std::filesystem::path& path)
+{
+    std::expected<std::string, std::error_code> text = read_file(path);
+    if (!text)
+    {
+        return std::unexpected(config_error::Io{.path = path, .error = text.error()});
+    }
+    // Checked before TOML: a file that is not UTF-8 is a read error, not a syntax error.
+    if (!ben::ai::is_valid_utf8(*text))
+    {
+        return std::unexpected(config_error::Encoding{.path = path});
+    }
+    return parse(path, std::move(*text));
+}
+
+std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::path& path, std::string text)
+{
+    toml::parse_result result = toml::parse(text, path.string());
+    if (!result)
+    {
+        const toml::parse_error& error = result.error();
+        return std::unexpected(config_error::Syntax{
+            .path = path,
+            .message = std::format("TOML parse error at line {}, column {}: {}", error.source().begin.line,
+                                   error.source().begin.column, error.description()),
+        });
+    }
+
+    // In the order they are written, so the first problem in the file is reported; a
+    // `toml::table` is sorted by key.
+    struct Entry
+    {
+        std::string_view key;
+        const toml::node* node;
+        toml::source_position position;
+    };
+    std::vector<Entry> entries;
+    for (auto&& [key, node] : result.table())
+    {
+        entries.push_back({.key = key.str(), .node = &node, .position = key.source().begin});
+    }
+    std::ranges::sort(entries, {},
+                      [](const Entry& entry)
+                      {
+                          return std::pair(entry.position.line, entry.position.column);
+                      });
+
+    const auto invalid = [&path](std::string message)
+    {
+        return std::unexpected(config_error::Invalid{.path = path, .message = std::move(message)});
+    };
+    ConfigFile file;
+    const std::vector<std::size_t> starts = line_starts(text);
+    for (const Entry& entry : entries)
+    {
+        if (entry.key == "api-key")
+        {
+            return invalid("API keys are never stored in this file; remove `api-key`");
+        }
+        const std::optional<Property> property = property_from_name(entry.key);
+        if (!property)
+        {
+            return invalid(std::format("unknown setting `{}`. Settings: {}", entry.key, property_names()));
+        }
+        const toml::value<std::string>* value = entry.node->as_string();
+        if (value == nullptr)
+        {
+            return invalid(std::format("`{}` must be a quoted string", entry.key));
+        }
+        if (auto valid = check(*property, value->get()); !valid)
+        {
+            return invalid(valid.error());
+        }
+        file.settings_.at(std::to_underlying(*property)) = Setting{
+            .value = value->get(),
+            .begin = byte_offset(text, starts, value->source().begin),
+            .end = byte_offset(text, starts, value->source().end),
+        };
+    }
+    file.path_ = path;
+    file.text_ = std::move(text);
+    return file;
+}
+
+std::optional<std::string_view> ConfigFile::get(Property property) const
+{
+    const std::optional<Setting>& setting = settings_.at(std::to_underlying(property));
+    if (!setting)
+    {
+        return std::nullopt;
+    }
+    return setting->value;
+}
+
+std::expected<void, ConfigError> ConfigFile::set(Property property, std::string_view value)
+{
+    if (auto valid = check(property, value); !valid)
+    {
+        return std::unexpected(config_error::Value{.message = valid.error()});
+    }
+    // Checked again as a whole file, so a save can never write one that will not load.
+    std::expected<ConfigFile, ConfigError> updated = parse(path_, edited(property, value));
+    if (!updated)
+    {
+        return std::unexpected(updated.error());
+    }
+    if (auto saved = save(updated->text_); !saved)
+    {
+        return saved;
+    }
+    *this = std::move(*updated);
+    return {};
+}
+
+std::string ConfigFile::edited(Property property, std::string_view value) const
+{
+    // Lines end as the file's first line does.
+    const std::size_t first_newline = text_.find('\n');
+    const std::string_view line_ending =
+        first_newline != std::string::npos && first_newline > 0 && text_[first_newline - 1] == '\r' ? "\r\n" : "\n";
+
+    // Where the line of the last setting ends, or the start of the file if there is none.
+    // A save ends that line with a newline if the file did not.
+    std::string text = text_;
+    std::size_t after_last = text.starts_with(kByteOrderMark) ? kByteOrderMark.size() : 0;
+    for (const std::optional<Setting>& setting : settings_)
+    {
+        if (setting && setting->end > after_last)
+        {
+            const std::size_t newline = text.find('\n', setting->end);
+            after_last = newline == std::string::npos ? text.size() : newline + 1;
+        }
+    }
+    if (after_last == text.size() && after_last > 0 && !text.ends_with('\n') && !text.ends_with(kByteOrderMark))
+    {
+        text += line_ending;
+        after_last = text.size();
+    }
+
+    // Checked values hold only letters, digits and `-._`, so they need no escaping.
+    const std::string quoted = std::format("\"{}\"", value);
+    if (const std::optional<Setting>& setting = settings_.at(std::to_underlying(property)))
+    {
+        text.replace(setting->begin, setting->end - setting->begin, quoted);
+        return text;
+    }
+    // A new setting: on the line after the last setting.
+    text.insert(after_last, std::format("{} = {}{}", name(property), quoted, line_ending));
+    return text;
+}
+
+std::expected<void, ConfigError> ConfigFile::save(const std::string& text) const
+{
+    const auto io_error = [this]
+    {
+        return std::unexpected(config_error::Io{.path = path_, .error = last_error()});
+    };
+
+    // `lstat`, so a link is seen as a link. If one appears after this check, `rename`
+    // replaces the link itself, and still writes nowhere else.
+    struct stat existing{};
+    if (::lstat(path_.c_str(), &existing) == 0)
+    {
+        if (S_ISLNK(existing.st_mode))
+        {
+            return std::unexpected(config_error::SymbolicLink{.path = path_});
+        }
+    }
+    else if (errno != ENOENT)
+    {
+        return io_error();
+    }
+
+    // Created exclusively, with a name no other file has. Readable and writable only by the
+    // user (0600), whatever the umask, and whatever the old file allowed.
+    std::string temporary = path_.string() + ".XXXXXX.tmp";
+    Descriptor file(::mkostemps(temporary.data(), 4, O_CLOEXEC));
+    if (file.get() < 0)
+    {
+        return io_error();
+    }
+    // Removes the temporary file unless it was renamed into place.
+    struct Remover
+    {
+        const std::string& path;
+        bool renamed = false;
+        ~Remover()
+        {
+            if (!renamed)
+            {
+                ::unlink(path.c_str());
+            }
+        }
+    } remover{.path = temporary};
+
+    if (!write_all(file.get(), text) || ::fchmod(file.get(), 0600) != 0 || ::fsync(file.get()) != 0 || !file.close())
+    {
+        return io_error();
+    }
+    if (::rename(temporary.c_str(), path_.c_str()) != 0)
+    {
+        return io_error();
+    }
+    remover.renamed = true;
+
+    // Syncs the directory, so the rename itself survives a crash. The new file is already
+    // in place, so a failure here is reported but nothing is undone.
+    const std::filesystem::path directory = path_.has_parent_path() ? path_.parent_path() : ".";
+    Descriptor folder(::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (folder.get() < 0 || ::fsync(folder.get()) != 0)
+    {
+        return io_error();
+    }
+    return {};
+}
+
+} // namespace ben::app

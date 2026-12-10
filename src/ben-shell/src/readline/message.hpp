@@ -1,0 +1,41 @@
+// The bash line message: what bash sends Ben after a read or replace key press. It holds
+// the request number of the command that caused it, the command line, and the cursor
+// position. Private to ben-shell.
+//
+// `BashLineMessage` is plain data. `parse_bash_line_message` accepts only an
+// `AuthenticatedPayload`, so output that imitates a message without the session token can
+// never become a `BashLineMessage`.
+
+#pragma once
+
+#include "session_token.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace ben::shell::readline
+{
+
+// The command line and cursor, as bash sends them. The cursor is a byte offset.
+struct BashLineMessage
+{
+    std::uint64_t request = 0;
+    std::string line;
+    std::size_t cursor = 0;
+
+    bool operator==(const BashLineMessage&) const = default;
+};
+
+// Parses the fields `request=<n>;line=<hex>;point=<cursor>` that follow the token.
+// Returns nothing if they are malformed, including when the line is not valid UTF-8.
+[[nodiscard]] std::optional<BashLineMessage> parse_bash_line_message(const AuthenticatedPayload& payload);
+
+// A decimal number with an optional leading `+`, such as `42` or `+42`, that fits in 64
+// bits. Returns nothing for anything else, including an empty string. Shared by the
+// message parsers.
+[[nodiscard]] std::optional<std::uint64_t> parse_decimal(std::string_view text);
+
+} // namespace ben::shell::readline

@@ -1,0 +1,90 @@
+# Ben
+
+**AI-assisted. Human-controlled.**
+
+Ben is a cross-platform, AI-assisted command-line companion written in C++23. You keep using your own shell exactly as before. When you want help, you open Ben's chat, ask a question, and get an explanation or a recommended command. You stay in charge of what runs.
+
+Ben is not an autonomous agent. It never runs commands on its own.
+
+## Philosophy
+
+- Ben observes.
+- Ben remembers locally.
+- Ben explains.
+- Ben recommends.
+- Ben prepares.
+- You decide.
+- You execute.
+
+The AI is an advisor, not an operator.
+
+## What Ben Will Do
+
+> Ben is in early development. Most of what follows is planned. See [Status](#status).
+
+- **Your shell, unchanged.** Ben runs your shell (bash) inside a terminal session. Commands, aliases, `~/.bashrc`, and full-screen programs such as `vim` and `less` work as usual.
+- **Chat on demand.** At the Bash prompt, press `Ctrl+Space` to open the Chat Component, and again to return to the shell. While a program runs, the key goes to the program. Your conversation is kept, so you can run commands and come back to it.
+- **General questions.** Ask about anything technical. Nothing from your shell session is included.
+- **Command recommendations.** Describe what you want to do. Ben puts the recommended command on your command line, where you can read it, edit it, run it, or delete it. Ben never presses Enter for you.
+- **Scripts for bigger jobs.** When a task is too complex for one line, Ben shows a script. You can review and edit it. After you approve it, Ben saves it to a private folder and puts the command to run it on your command line. Running it is up to you.
+- **Troubleshooting with your history.** Ask "why did my last command fail?" Ben keeps a local, limited history of your commands and their output for the current session.
+
+## Your Data Stays Yours
+
+Ben never sends your command history or output to an AI provider unless you say so, for each request:
+
+1. Ben shows exactly what would be sent in the Context Editor.
+2. You can edit it, and redact passwords, tokens, host names or anything else.
+3. You **Approve** the final text.
+4. You choose **Send to AI**. If you changed nothing, Ben asks you to confirm that the text contains nothing private.
+
+Approval covers that one request only. Context you shared earlier is not sent again without your approval. These protections cannot be turned off in settings.
+
+The AI's earlier replies are part of the conversation, and are sent again with each new message. If a reply quoted something from context you shared, that quote goes too. To leave earlier replies behind, start a new conversation or clear it.
+
+Cancelling before transmission prevents Ben from sending the context. If transmission has started, the provider may already have received it. Clearing a conversation removes its messages, responses and context submission records from Ben’s local storage. Your local shell execution history has its own retention rules. Information you send is handled under the configured AI provider’s data policies.
+
+## Status
+
+| Feature | Status |
+|---|---|
+| Configuration (`~/.ben.rc`) | Implemented: `ben --help`, and `ben get` and `ben set` for `provider`, `default-model` and `api-key` (kept in the OS credential store). Checked at launch |
+| Bash running inside Ben, with resizing and full-screen programs | Implemented: `ben` checks its settings, then starts Bash in a pseudo-terminal |
+| Reading and replacing the shell's command line | Implemented inside the shell session (authenticated with a per-session token); no caller until the Chat Component |
+| Local session database | Implemented, not yet connected |
+| Local text embeddings | Implemented, not yet connected |
+| Command history and output capture | Planned |
+| Chat Component and AI integration | The request and reply types, a local stand-in provider and the Anthropic provider are implemented; Chat is planned, so nothing is sent to Anthropic yet |
+| Command and script recommendations | Planned |
+| Context Editor and redaction | Planned |
+| Windows and macOS support | Planned |
+
+See [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) for product milestones and [ROADMAP.md](ROADMAP.md) for engineering tasks and open decisions.
+
+## Platforms
+
+Ben targets Linux, macOS and Windows. It is developed and tested on Linux. On macOS the system bash (3.2) is too old, so a newer bash, such as Homebrew's, will be needed.
+
+## Building
+
+Ben needs a C++23 compiler (GCC 14 or later, or Clang 18 or later), CMake 3.28 or later, and on Ubuntu `libsqlite3-dev`, `libgtest-dev`, `libboost-dev` (1.86 or later), `libtomlplusplus-dev`, `libsecret-1-dev`, `libonnxruntime-dev` (headers only; Ben loads its bundled runtime), `libutf8proc-dev` and `nlohmann-json3-dev`.
+
+```bash
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build
+```
+
+The build produces the `ben` executable, its static libraries (`ben-ai`, `ben-models`, `ben-data`, `ben-embeddings`, `ben-shell` and `ben-app`) and their tests. The embedding tests need the bundled model: set `BEN_ORT_LIBRARY` to the ONNX Runtime 1.31 library (`libonnxruntime.so.1.31.0`) and `BEN_EMBEDDING_MODEL_DIR` to the `all-MiniLM-L6-v2-quantized` model folder; without them they are skipped. The tests never touch your own settings or credentials: under `ctest` they get a home directory in the build tree, and the one test that uses the real Secret Service runs only with `BEN_TEST_SECRET_SERVICE=1`, under a separate test identity.
+
+Before the first launch, save your Anthropic API key and a model: `ben set api-key` asks for the key without showing what you type and keeps it in your operating system's credential store, and `ben set default-model claude-haiku-5-5` saves the model in `~/.ben.rc` (`build/src/ben/ben set api-key` and so on during development). Until both are saved, `ben` explains what is missing and does not start.
+
+`ben --help` lists Ben's commands. `ben get <property>` prints a saved setting, or `<Not Set>`, and `ben set <property> [value]` saves one in `~/.ben.rc`, asking for the value if you leave it out. The properties are `provider` (`anthropic`, the default, or `local` for testing), `default-model` and `api-key`. `ben get api-key` never shows the key: it prints `<Not Set>`, or `<Set>` with the key's last four characters, such as `<Set> (ends in a7K2)`, so you can tell which key is saved.
+
+## Documentation
+
+- [REQUIREMENTS.md](REQUIREMENTS.md): functional and security requirements
+- [ARCHITECTURE.md](ARCHITECTURE.md): design and technical decisions
+- [ROADMAP.md](ROADMAP.md): phases, progress and open decisions
+- [AGENTS.md](AGENTS.md): development roles, approvals and coordination
+- [CLAUDE.md](CLAUDE.md): implementation and C++ learning workflow

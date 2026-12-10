@@ -1,0 +1,269 @@
+# Ben's readline integration, loaded with bash --init-file.
+#
+# Setup takes the session token first, before ~/.bashrc can start any program. Then the
+# user's ~/.bashrc is read, so their configuration applies as usual. Ben's bindings come
+# last, so they take precedence over any conflicting bindings. If the token cannot be
+# taken, the integration is disabled: the pipe is not opened and no bindings are
+# installed, so bash neither sends nor accepts Ben messages.
+#
+# Ben passes these environment variables. All are removed before ~/.bashrc runs, so no
+# program started from the shell inherits them:
+#   BEN_SESSION_TOKEN_FILE  a one-time file holding the token. Deleted once read.
+#   BEN_COMMAND_FIFO        the named pipe that carries Ben's commands.
+#   BEN_ACTIVATION          "1" to bind the activation key (opt-in, see the end of this
+#                           file). Ben removes it unless it asks for the key itself.
+# Everything else Ben defines in bash is named __ben_*.
+#
+# Ben writes one command per line to the pipe, then presses a key:
+#   <token> read <request>
+#   <token> replace <request> <hex>
+# Each key takes the most recent command in the pipe, and acts only if it carries the
+# session token and matches the key. Replies are bash line messages that start with the
+# token and repeat the request number.
+#
+# The token is expanded only inside functions that turn off tracing (set -x) first, so it
+# is never printed except inside a message, which Ben removes from the display.
+
+# Bash 4.4 or later, as Ben checks before starting bash: the code below needs `local -`
+# (4.4) and `{var}<>` (4.1). On an older bash the integration is disabled, but ~/.bashrc
+# is still read, so the shell stays usable. Bash reads a sourced file one command at a
+# time, so after `return` an old bash never parses the newer syntax below. The token file
+# is not read; Ben removes it with the session directory.
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+    printf 'ben: shell integration disabled: bash %s is older than 4.4\n' "$BASH_VERSION" >&2
+    unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION
+    if [ -r "$HOME/.bashrc" ]; then
+        . "$HOME/.bashrc"
+    fi
+    return
+fi
+
+# Reads the token from its file, checks it, and deletes the file. On success, sets the
+# global __ben_session_token; otherwise sets __ben_setup_error and fails. A file that does
+# not hold a valid token is left alone. `local -` restores the caller's shell options on
+# return. Until then, tracing and automatic export (set -a) are off, so the token is
+# neither printed nor exported.
+__ben_take_token() {
+    local -
+    set +x +a
+    local file=${BEN_SESSION_TOKEN_FILE-} token=
+    if [ -z "$file" ]; then
+        __ben_setup_error='no session token file was given'
+        return 1
+    fi
+    if [ -L "$file" ] || [ ! -f "$file" ]; then
+        __ben_setup_error='the session token file is missing'
+        return 1
+    fi
+    # Read by bash itself, through a redirection: no other program sees the token.
+    if ! { IFS= read -r token < "$file"; } 2>/dev/null ||
+        [[ ! $token =~ ^[0-9a-f]{32}$ ]]; then
+        __ben_setup_error='the session token file is not valid'
+        return 1
+    fi
+    rm -f -- "$file"
+    if [ -e "$file" ] || [ -L "$file" ]; then
+        __ben_setup_error='the session token file could not be deleted'
+        return 1
+    fi
+    __ben_session_token=$token
+}
+
+__ben_session_token=
+__ben_command_fifo=${BEN_COMMAND_FIFO-}
+__ben_activation_requested=${BEN_ACTIVATION-}
+# Not exported, even if automatic export (set -a) is on.
+export -n __ben_session_token __ben_command_fifo __ben_activation_requested
+if ! __ben_take_token; then
+    printf 'ben: shell integration disabled: %s\n' "$__ben_setup_error" >&2
+fi
+# Read-only, so ~/.bashrc cannot change or unset it. Empty if setup failed.
+readonly __ben_session_token
+unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION __ben_setup_error
+unset -f __ben_take_token
+
+if [ -r "$HOME/.bashrc" ]; then
+    . "$HOME/.bashrc"
+fi
+
+# Opened read-write, which on Linux does not block, so bash never waits for Ben. Ben's
+# writes stay in the pipe until bash reads them. Without a token the pipe stays closed,
+# so Ben's writes fail at once instead of waiting for a reply. Only the token's length is
+# tested here, because tracing may be on: a trace shows expanded values.
+if (( ${#__ben_session_token} > 0 )) && [ -n "$__ben_command_fifo" ]; then
+    exec {__ben_command_fd}<>"$__ben_command_fifo"
+fi
+
+# The longest line sent to Ben, in bytes. Its message, hex-encoded, must fit within Ben's
+# 16 KiB message limit. A longer message would be displayed, token included.
+__ben_max_line_bytes=8000
+
+# Reads the most recent command waiting in the pipe into the caller's local variables
+# token, kind, request and hex, and discards any older ones. Ben writes each command just
+# before its key, so the latest one is the one for this press. The fields are read
+# straight from the pipe: a here-string could put the token in a temporary file.
+__ben_read_latest_command() {
+    token= kind= request= hex=
+    [ -n "${__ben_command_fd-}" ] || return
+    while read -r -t 0 -u "$__ben_command_fd"; do
+        read -r -u "$__ben_command_fd" token kind request hex
+    done
+}
+
+# Succeeds only if $1 is this session's token. Without a token, nothing is authentic.
+__ben_is_authentic() {
+    [ -n "$__ben_session_token" ] && [ "$1" = "$__ben_session_token" ]
+}
+
+# Sends Ben the current line and cursor, tagged with the token and the request number.
+# Sends nothing if the line is too long for a message.
+#
+# READLINE_POINT counts characters in bash's locale (observed on bash 5.2.21 under
+# C.UTF-8), but the protocol counts bytes, because only bash knows its locale. So the
+# text before the cursor is taken in the active locale, and its length is then measured
+# under a function-local LC_ALL=C, where ${#var} counts bytes. Bash restores the locale
+# when the function returns.
+__ben_print_line() {
+    local hex prefix=${READLINE_LINE:0:READLINE_POINT}
+    local LC_ALL=C
+    # -v: without it, od replaces repeated 16-byte rows with "*".
+    hex=$(printf '%s' "$READLINE_LINE" | od -An -v -tx1 | tr -d ' \n')
+    (( ${#hex} <= 2 * __ben_max_line_bytes )) || return
+    printf '\033]7777;token=%s;request=%s;line=%s;point=%s\007' \
+        "$__ben_session_token" "$1" "$hex" "${#prefix}"
+}
+
+__ben_send_line() {
+    local -
+    set +x
+    local token kind request hex
+    __ben_read_latest_command
+    __ben_is_authentic "$token" && [ "$kind" = read ] || return
+    __ben_print_line "$request"
+}
+
+# Replaces the line, then sends the new line back so Ben can check the result.
+__ben_replace_line() {
+    local -
+    set +x
+    local token kind request hex line
+    __ben_read_latest_command
+    __ben_is_authentic "$token" && [ "$kind" = replace ] || return
+    printf -v line '%b' "$(printf '%s' "$hex" | sed 's/../\\x&/g')"
+    READLINE_LINE=$line
+    # At the end of the line, in characters of the active locale, as READLINE_POINT counts.
+    READLINE_POINT=${#line}
+    __ben_print_line "$request"
+}
+
+# Prompt state. Bash announces each prompt and each command start with an authenticated
+# message, so Ben knows whether readline is reading a command line.
+__ben_prompt() {
+    local -
+    set +x
+    printf '\033]7777;token=%s;prompt\007' "$__ben_session_token"
+}
+
+__ben_start() {
+    local -
+    set +x
+    printf '\033]7777;token=%s;start\007' "$__ben_session_token"
+}
+
+# The activation key (Ctrl+], temporary for the Chat preview) and its handoff to Ben. For
+# activation n, the handler:
+#   1. sends `activate;id=n`;
+#   2. waits for Ben's answer in the pipe, `<token> focus n` or `<token> decline n`,
+#      skipping any other line, such as an answer that came too late for an earlier one;
+#   3. on `focus`, sends `focused;id=n` if no input is queued behind the key, and otherwise,
+#      or with no answer in time, `declined;id=n`.
+# It always sends exactly one of the two, then returns. Ben holds every key typed after the
+# activation key, so with an empty queue the key reported here is the last one bash has.
+# That `read -t 0` sees the terminal's queue inside a `bind -x` handler was observed on bash
+# 5.2.21; it is not documented.
+__ben_activations=0
+__ben_answer_timeout=0.5
+
+__ben_activate() {
+    local -
+    set +x
+    local id=$(( ++__ben_activations )) token kind request rest answer= result=declined
+    printf '\033]7777;token=%s;activate;id=%s\007' "$__ben_session_token" "$id"
+    while read -r -t "$__ben_answer_timeout" -u "$__ben_command_fd" \
+        token kind request rest; do
+        if __ben_is_authentic "$token" && [[ $request == "$id" ]] &&
+            [[ $kind == focus || $kind == decline ]]; then
+            answer=$kind
+            break
+        fi
+    done
+    if [[ $answer == focus ]] && ! read -t 0; then
+        result=focused
+    fi
+    printf '\033]7777;token=%s;%s;id=%s\007' "$__ben_session_token" "$result" "$id"
+}
+
+# Binds the activation key in every keymap, but only if none has a binding of the user's
+# own: each must have the default (`character-search` in emacs, `self-insert` in vi-insert)
+# or none. Otherwise nothing is bound, and the user's bindings stay. Once bound, tells Ben,
+# which holds input after the key only when it has been told.
+__ben_install_activation() {
+    local keymap bound
+    for keymap in emacs vi-insert vi-command; do
+        bound=$( { bind -m "$keymap" -p; bind -m "$keymap" -s
+            bind -m "$keymap" -X; } 2>/dev/null | grep -F '"\C-]"')
+        [[ -z $bound || $bound == '"\C-]": character-search' ||
+            $bound == '"\C-]": self-insert' ]] || return
+    done
+    for keymap in emacs vi-insert vi-command; do
+        bind -m "$keymap" -x '"\C-]": __ben_activate'
+    done
+    local -
+    set +x
+    printf '\033]7777;token=%s;activation-available\007' "$__ben_session_token"
+}
+
+# Appends Ben's hooks after the user's, so their PROMPT_COMMAND runs first, in its own
+# order, and sees the real $?. Bash restores $? after PROMPT_COMMAND, so PS1 sees it too.
+# An array PROMPT_COMMAND (run element by element since bash 5.1) gets a new element. A
+# scalar is joined with a newline, not ";", because a value ending in ";" would become
+# ";;", a syntax error. PS0 holds only a function call, never the token itself.
+#
+# Users often export PROMPT_COMMAND, and `set -a` exports PS0, so a nested bash can inherit
+# these hooks without Ben's functions. Each hook therefore runs only if its function is
+# defined (`declare -F` is a builtin), and does nothing in a nested shell.
+__ben_install_hooks() {
+    local prompt_hook='declare -F __ben_prompt >/dev/null && __ben_prompt'
+    if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]] &&
+        (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+        PROMPT_COMMAND+=("$prompt_hook")
+    else
+        PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}$prompt_hook
+    fi
+    PS0=${PS0-}'$(declare -F __ben_start >/dev/null && __ben_start)'
+}
+
+# Automatic export (set -a) exports functions and variables as they are defined. Nothing of
+# Ben's is for other programs.
+export -n __ben_max_line_bytes __ben_command_fd __ben_command_fifo __ben_activations \
+    __ben_answer_timeout
+export -nf __ben_read_latest_command __ben_is_authentic __ben_print_line \
+    __ben_send_line __ben_replace_line __ben_prompt __ben_start __ben_install_hooks \
+    __ben_activate __ben_install_activation
+
+# Bound in every keymap: `bind -x` without `-m` binds only the current one, so users of vi
+# mode would lose the keys in command mode, or after switching modes.
+if [ -n "${__ben_command_fd-}" ]; then
+    for __ben_keymap in emacs vi-insert vi-command; do
+        bind -m "$__ben_keymap" -x '"\C-x\C-a": __ben_send_line'
+        bind -m "$__ben_keymap" -x '"\C-x\C-b": __ben_replace_line'
+    done
+    unset __ben_keymap
+    __ben_install_hooks
+    # Opt-in while the Chat preview is temporary.
+    if [[ $__ben_activation_requested == 1 ]]; then
+        __ben_install_activation
+    fi
+fi
+unset -f __ben_install_hooks __ben_install_activation
+unset __ben_activation_requested

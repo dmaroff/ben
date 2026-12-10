@@ -1,0 +1,63 @@
+// The `ben` program. Everything it does is in `cli.hpp`; this file only
+// connects the commands to the real terminal, settings file and credential store.
+
+#include <csignal>
+#include <iostream>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "ben/shell/run.hpp"
+#include "cli.hpp"
+#include "config.hpp"
+#include "credentials.hpp"
+#include "secret_prompt.hpp"
+
+int main(int argc, char** argv)
+{
+    // A reader that stops early, such as `head`, makes writes fail instead of killing Ben. Bash gets the default back
+    // when ben-shell starts it.
+    std::signal(SIGPIPE, SIG_IGN);
+
+    std::vector<std::string> arguments(argv + (argc > 0 ? 1 : 0), argv + argc);
+    std::expected<ben::app::Command, std::string> command = ben::app::parse(arguments);
+    if (!command)
+    {
+        std::cerr << "ben: " << command.error() << ". Run `ben --help` for usage.\n";
+        return ben::app::kExitUsage;
+    }
+
+    if (std::holds_alternative<ben::app::command::Help>(*command))
+    {
+        std::cout << ben::app::kHelp;
+        return 0;
+    }
+    if (std::holds_alternative<ben::app::command::Launch>(*command))
+    {
+        // Checked before anything else, so bash never starts without them (CFG-1).
+        return ben::app::launch(ben::app::default_config_path(), ben::app::OsKeyStore{}, ben::shell::run, std::cerr);
+    }
+    if (std::holds_alternative<ben::app::command::GetApiKey>(*command))
+    {
+        return ben::app::get_api_key(ben::app::OsKeyStore{}, std::cout, std::cerr);
+    }
+    if (std::holds_alternative<ben::app::command::SetApiKey>(*command))
+    {
+        ben::app::OsKeyStore store;
+        return ben::app::set_api_key(
+            store,
+            []
+            {
+                return ben::app::read_hidden("API key (input is hidden): ");
+            },
+            std::cout, std::cerr);
+    }
+
+    auto path = ben::app::default_config_path();
+    if (!path)
+    {
+        std::cerr << "ben: " << ben::app::to_string(path.error()) << '\n';
+        return ben::app::kExitError;
+    }
+    return ben::app::configure(*command, *path, std::cin, std::cout, std::cerr);
+}

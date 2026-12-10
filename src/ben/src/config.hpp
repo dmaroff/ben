@@ -1,0 +1,175 @@
+// The user's settings file, `~/.ben.rc` (ARCHITECTURE.md, "Configuration"). Private to
+// the `ben` program.
+//
+// It is TOML, read only as data (CFG-4). Each setting is a top-level string named after
+// its property: `provider = "anthropic"`, `default-model = "claude-haiku-5-5"`. A file
+// that is not valid TOML, or holds an unknown key, a value of the wrong type or an invalid
+// value, is reported as an error, and `set` then leaves it untouched (CFG-8). API keys
+// never belong in it (CFG-5).
+//
+// `set` changes only the text of one value and keeps the rest of the file as written:
+// comments, spacing and line endings. A new setting goes on the line after the last one.
+// The edited text is checked like a loaded file before it is saved. The save writes a new
+// file next to the old one, readable and writable only by the user (`0600`), renames it
+// over the old one, so an interrupted save never leaves half a file, and syncs the
+// directory, so the rename survives a crash.
+//
+// A symbolic link is read through, but never saved through: `set` refuses it, so a save
+// never replaces a link or writes to a file somewhere else.
+
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <expected>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <variant>
+
+namespace ben::app
+{
+
+// The file's name in the home directory.
+inline constexpr std::string_view kConfigFileName = ".ben.rc";
+
+// A setting saved in the file.
+enum class Property
+{
+    // Who answers in Chat: `anthropic`, or `local`, the stand-in for testing.
+    Provider,
+    // The Anthropic model ID.
+    DefaultModel,
+};
+
+inline constexpr std::array kAllProperties = {Property::Provider, Property::DefaultModel};
+
+// The property's name, on the command line and in the file.
+[[nodiscard]] std::string_view name(Property property);
+
+[[nodiscard]] std::optional<Property> property_from_name(std::string_view name);
+
+// Why `value` cannot be saved, if it cannot.
+[[nodiscard]] std::expected<void, std::string> check(Property property, std::string_view value);
+
+// The property names, for messages: `provider, default-model`.
+[[nodiscard]] std::string property_names();
+
+// The alternatives of `ConfigError`.
+namespace config_error
+{
+
+// No home directory, so no path for the file.
+struct NoHome
+{
+    bool operator==(const NoHome&) const = default;
+};
+
+// Reading or saving failed.
+struct Io
+{
+    std::filesystem::path path;
+    std::error_code error;
+
+    bool operator==(const Io&) const = default;
+};
+
+// The file is not valid UTF-8, so it was not read as TOML. `to_string` reports it as a read
+// error: `stream did not contain valid UTF-8`.
+struct Encoding
+{
+    std::filesystem::path path;
+
+    bool operator==(const Encoding&) const = default;
+};
+
+// Not valid TOML. The message gives the line and column.
+struct Syntax
+{
+    std::filesystem::path path;
+    std::string message;
+
+    bool operator==(const Syntax&) const = default;
+};
+
+// Valid TOML, but not valid settings.
+struct Invalid
+{
+    std::filesystem::path path;
+    std::string message;
+
+    bool operator==(const Invalid&) const = default;
+};
+
+// The path is a symbolic link, which `set` never saves through.
+struct SymbolicLink
+{
+    std::filesystem::path path;
+
+    bool operator==(const SymbolicLink&) const = default;
+};
+
+// A value given to `set` that cannot be saved. The file is not touched.
+struct Value
+{
+    std::string message;
+
+    bool operator==(const Value&) const = default;
+};
+
+} // namespace config_error
+
+// Why the file could not be read or saved.
+using ConfigError = std::variant<config_error::NoHome, config_error::Io, config_error::Encoding, config_error::Syntax,
+                                 config_error::Invalid, config_error::SymbolicLink, config_error::Value>;
+
+// The message to show.
+[[nodiscard]] std::string to_string(const ConfigError& error);
+
+// `~/.ben.rc`: from `HOME`, or the user's entry in the password database if `HOME` is not
+// set.
+//
+// A `HOME` that is set but empty is no home: `NoHome`, never the password database. This
+// is a safety rule: clearing `HOME` to keep Ben away from the real settings file must never
+// lead it back to the account's home directory.
+[[nodiscard]] std::expected<std::filesystem::path, ConfigError> default_config_path();
+
+// The settings file at a path, checked. A missing file has no settings.
+class ConfigFile
+{
+public:
+    [[nodiscard]] static std::expected<ConfigFile, ConfigError> load(const std::filesystem::path& path);
+
+    // The saved value, if any. Valid until the next `set`.
+    [[nodiscard]] std::optional<std::string_view> get(Property property) const;
+
+    // Saves `value` for `property`, keeping the rest of the file.
+    [[nodiscard]] std::expected<void, ConfigError> set(Property property, std::string_view value);
+
+private:
+    // A saved value, and where its TOML text is in the file, in bytes: `[begin, end)`.
+    struct Setting
+    {
+        std::string value;
+        std::size_t begin = 0;
+        std::size_t end = 0;
+    };
+
+    ConfigFile() = default;
+
+    // Checks `text` as the contents of the file at `path`.
+    [[nodiscard]] static std::expected<ConfigFile, ConfigError> parse(const std::filesystem::path& path,
+                                                                      std::string text);
+    // The text with `value` saved for `property`.
+    [[nodiscard]] std::string edited(Property property, std::string_view value) const;
+    [[nodiscard]] std::expected<void, ConfigError> save(const std::string& text) const;
+
+    std::filesystem::path path_;
+    std::string text_;
+    // Indexed by `Property`.
+    std::array<std::optional<Setting>, kAllProperties.size()> settings_;
+};
+
+} // namespace ben::app

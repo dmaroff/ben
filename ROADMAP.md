@@ -1,0 +1,273 @@
+# Ben Roadmap
+
+This document tracks what is built, what comes next and in what order, and the decisions still open. Requirements are in [REQUIREMENTS.md](REQUIREMENTS.md). Design is in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+The user-facing milestones are in [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md). Roles and working-tree coordination are in [AGENTS.md](AGENTS.md).
+
+Each phase is delivered as a series of small tasks. Each task is proposed, approved, implemented and reviewed on its own, as described in [CLAUDE.md](CLAUDE.md).
+
+## Current State
+
+Ben is a C++23 application, built with CMake and tested with GoogleTest. Each library is a static library (`lib<name>.a`) linked into the `ben` executable. 300 GoogleTest tests pass, clean under AddressSanitizer and UBSan (December 9, 2026).
+
+| Area | State |
+|---|---|
+| `ben` command line: `--help`, `get`, `set`, the API key in the OS credential store, launch checks | Implemented. Plain `ben` checks its settings, then starts Bash in a PTY. |
+| `CommandLine`: validated command text, the only text that may be placed on the command line | Implemented and tested (SH-7). |
+| Bash version check, OSC 7777 message filter | Implemented, tested and used by the shell session. |
+| SQLite schema (8 tables), and repositories that create and complete sessions, interactions and executions | Implemented. Not used by the binary. |
+| Local embeddings | Implemented. Not used by the binary. |
+| AI request and reply types, `Provider` interface, local stand-in provider, `AnthropicProvider` | Implemented and tested. The provider has no caller until the Chat Component. |
+| Bash in a PTY, session directory, integration script, session token, line access, core thread, prompt state | Implemented and tested. Line access has no caller until the Chat Component. |
+| Execution capture, history, Chat Component, Context Editor, scripts | Not started. |
+
+### Libraries
+
+| Library | State |
+|---|---|
+| `ben-ai` | `src/ben-ai/`, `libben-ai.a`: `ChatRequest`, `ReplySource`, `Reply`, `CommandChoice`, `kMaxChoices`, `ProviderError`, the `Provider` interface and `LocalStandIn`; `ApiKey`, which never prints its key (`ApiKey(hidden)`) and refuses text that is not valid UTF-8 or only whitespace; `is_valid_model_id`, `is_valid_utf8` and `trim`. **`AnthropicProvider`: Complete** (approved 2026-12-09): `include/ben/anthropic.hpp` and `kDefaultMaxTokens`; the private `Transport` seam (`src/transport.hpp`) and `CurlTransport` (`src/curl_transport.hpp`), libcurl and nlohmann/json linked privately. 37 GoogleTest tests (`ben-ai-tests`): the request and reply types and `LocalStandIn`; the provider through a recording fake transport (the exact request bytes, the stream split at every byte, limits, nesting, every error message with the key hidden); `CurlTransport` against a server on the loopback interface (body as it arrives, error statuses, stopping, disconnects, the idle and overall limits, a refused connection, plain HTTP refused). The UTF-8 validator was checked against a strict decoder on 1.4 million cases. |
+| `ben-models` | `src/ben-models/`, `libben-models.a`: the four enums with their stored names and `kAll...` lists. Entities planned. 1 GoogleTest test. |
+| `ben-data` | **Complete, awaiting review.** `src/ben-data/`, `libben-data.a`: SQLite RAII wrappers (`Connection`, `Statement`), `Database::open_in_memory` and the schema, and the three repositories as namespace functions (`include/ben/data/repositories.hpp`). UUIDv7s come from Boost.Uuid `time_generator_v7`, owned by `Database`. Timestamps are stored as RFC 3339 text in UTC by the private `timestamp_text`, which was checked on 300,100 instants across the whole `system_clock` range. An update of an unknown id gives a `DataError` with `not_found`. 26 GoogleTest tests. Links the system SQLite and Boost headers. |
+| `ben-embeddings` | **Complete** (approved 2026-12-09). `src/ben-embeddings/`, `libben-embeddings.a`: `Embedder`, with the model's standard pipeline: a BERT WordPiece tokenizer, the bundled ONNX Runtime 1.31 opened with `dlopen` (C API, version 23, checked at load), mean pooling and normalization. All five model files must exist, and `config.json` and `special_tokens_map.json` must be valid JSON. Vectors match the reference data in `tests/data/reference.json`. Token ids match Hugging Face's reference tokenizer on every code point except 618 characters added or reclassified after Unicode 8.0, which its tables predate (documented in `src/tokenizer.hpp`, one of each kind pinned by tests). 12 GoogleTest tests; 11 need `BEN_ORT_LIBRARY` and `BEN_EMBEDDING_MODEL_DIR` and are skipped without them. Not yet used by the binary. |
+| `ben-shell` | **Bash runs inside Ben: Complete** (approved 2026-12-09). `src/ben-shell/`, `libben-shell.a`. Public: `run(ChatSettings)` (`include/ben/shell/run.hpp`), `CommandLine` (`include/ben/shell/command_line.hpp`, rejects text that is not valid UTF-8 with `InvalidUtf8{offset}`), `ChatProvider` and `ChatSettings` (hides the key when printed). Private: the bash version check; the readline message filter; `SessionDir` (`0700`, random name, exclusive `0600` files, the command pipe, removed on destruction); `SessionToken` (one-time file delivery, constant-time `authenticate`, redaction, hidden printing); the integration script, compiled in from `shell/readline-integration.bash`, and the bash command and environment; `ShellSession` (bash on a PTY through `posix_spawn` with a new session, resize, `SIGHUP` then `SIGKILL` termination, reaped on destruction); `RawModeGuard` and `terminal_size`; `SignalWatcher` (`SIGWINCH`, `SIGTERM`, `SIGHUP` through a self-pipe); `StopSignal` (`eventfd`); the bounded `Queue`; `PtyWriter`, the only writer to the PTY; `Core`, which owns prompt state, paste tracking and `LineAccess` and is the only terminal writer; `FileDescriptor` (RAII, move-only) and strict UTF-8 decoding. Threads are `std::jthread`s, stopped through `StopSignal` and joined. 180 GoogleTest tests, including real bash runs of the integration script and of `run()` on a pseudo-terminal with a temporary home and `TMPDIR`. |
+| `ben` | **Complete** (approved 2026-12-09). `src/ben/`: the `ben` executable (`src/main.cpp`) and the private `libben-app.a`. `config` (`src/config.hpp`, toml++ header-only without exceptions): `set` replaces only the text of the value, so comments, spacing, CRLF and a byte order mark are kept; a new setting goes on the line after the last one; each edited text is checked again before it is saved; saves write a uniquely named `0600` temporary file, sync it, rename it into place and sync the directory; saving through a symbolic link is refused; a file that is not UTF-8 is a read error; an empty `HOME` is no home (ARCHITECTURE, "Configuration"). `secret_prompt` (`src/secret_prompt.hpp`): the key is read from `/dev/tty` with echo, line editing and signal keys off; SIGTERM, SIGHUP and SIGINT handlers only store to a `volatile std::sig_atomic_t`; an RAII guard restores the terminal and the previous handlers on every exit path. `credentials` (`src/credentials.hpp`): the Secret Service through libsecret-1, with attributes `service` and `username` only and the label `keyring:anthropic-api-key@ben`; `KeyStore` has `get` and `set`, `OsKeyStore` is the real store and `TestStore` (tests only) the in-memory one. `cli` (`src/cli.hpp`): arguments, help, messages and exit statuses (0; 1 for settings and store errors; 2 for usage; 128 plus the signal for a signalled key prompt). SIGPIPE is ignored. 44 GoogleTest tests, including 8 on a pseudo-terminal for the key prompt and 6 that run the executable. Every run of `ben` in the tests gets a home directory of its own and is refused before it starts if its home could resolve elsewhere; under ctest the tests also get `HOME` in the build tree. One test against the real Secret Service is opt-in (`BEN_TEST_SECRET_SERVICE=1`) and uses its own `ben-test` identity. |
+
+C++ does not enforce some security rules at compile time: a moved-from object still exists, nothing forbids `const_cast` or copying a private field's contents, and library boundaries hold only through CMake target links. Each step names those gaps and covers them with `static_assert`, compile-failure build tests, runtime checks or review (ARCHITECTURE, "Enforcement points").
+
+## Functional Checklist
+
+The first objective is a complete, working Ben with its established behaviour: the commands, keys, screens, messages and security rules described in ARCHITECTURE.md. No new features are started until every row below is Complete.
+
+Statuses: **Not Started**, **In Progress**, **Complete** (implemented, its tests pass with strict warnings and sanitizers, and its behaviour has been checked against the reference behaviour, including real bash and a real terminal where it applies), **Blocked** (waiting for a decision or another row).
+
+| # | Area | Functionality | Status | Notes |
+|---|---|---|---|---|
+| 1 | `ben` program | `--help`, `get`, `set`, exit statuses, messages | Complete | |
+| 2 | `ben` program | Settings file `~/.ben.rc` (TOML, comments kept, private atomic saves) | Complete | Kept on purpose: CRLF and a byte order mark; an empty `HOME` is no home. |
+| 3 | `ben` program | API key: hidden prompt, OS credential store, `get api-key` ending only | Complete | Linux (libsecret). |
+| 4 | `ben` program | Launch checks (key, model, broken file, unreachable store) | Complete | |
+| 5 | `ben` program | Launch starts the shell session (`run`) | Complete | A startup error is printed as `ben: <error>` with exit status 1. |
+| 6 | Shell | `CommandLine` validation | Complete | |
+| 7 | Shell | Bash version check | Complete | Runs first at startup, before the terminal or any file is touched. |
+| 8 | Shell | OSC 7777 message filter | Complete | |
+| 9 | Shell | Session directory (`0700`, random name, exclusive `0600` files, command pipe, removal on exit) | Complete | Names come from `getrandom`. A directory is left behind only if Ben is killed with `SIGKILL`. |
+| 10 | Shell | Session token: generation, one-time file delivery, authentication, redaction, hidden printing; authenticated message parsing | Complete | Constant-time comparison. A moved-from token authenticates nothing. |
+| 11 | Shell | Integration script and bash startup (`--init-file`, token first, `~/.bashrc`, bindings in emacs, vi-insert and vi-command, environment kept clean) | Complete | The script is compiled into the library from `src/ben-shell/shell/readline-integration.bash`. `BEN_ACTIVATION` is not set until row 16, so `BEN_CHAT_PREVIEW=1` has no effect yet. |
+| 12 | Shell | PTY, raw-mode relay, window resizing, `SIGTERM`/`SIGHUP`, terminal restore, launch directory, exit message | Complete | Ben ends when the PTY output ends, so a background job that keeps the PTY open keeps Ben running (unchanged behaviour). After the first `SIGTERM` or `SIGHUP`, later ones are ignored while Ben shuts down. |
+| 13 | Shell | Core thread, bounded event channel, core-owned PTY writer | Complete | Events: `Queue` with capacity 64; `close()` releases blocked senders and receivers. Reader threads stop through an `eventfd` and are joined. |
+| 14 | Shell | Readline line access: read and replace requests, timeouts, suspension | Complete | No caller until the Chat Component (rows 16 to 18). |
+| 15 | Shell | Prompt state (`prompt` and `start` messages) and bracketed-paste tracking | Complete | |
+| 16 | Chat | Activation key and focus handoff (opt-in Chat preview) | Not Started | |
+| 17 | Chat | Chat screen: questions, waiting line, replies, Escape and the key back to the shell, draft and conversation kept | Not Started | |
+| 18 | Chat | Command chooser, whole-command view, Page Up and Page Down | Not Started | Placing a command in Bash is off. |
+| 19 | AI | Request and reply types, `Provider` interface, local stand-in | Complete | |
+| 20 | AI | `ApiKey`, model id rule | Complete | |
+| 21 | AI | Anthropic provider: streaming request, structured reply, errors, limits | Complete | Approved 2026-12-09. No caller until rows 16 to 18. Compared with the reference on 3,136 offline cases (no difference) and 20 loopback scenarios (one difference: the wording of a malformed-response error). Open issue for the Chat milestone: an outstanding request can delay exit by up to 120 s (ARCHITECTURE, "Shutdown"). |
+| 22 | Data | Schema, repositories, UUIDs, timestamps | Complete | Not used by the program yet. |
+| 23 | Data | Local embeddings | Complete | Not used by the program yet. |
+| 24 | All | End-to-end check in a real terminal on Kubuntu | Not Started | After rows 5 to 21. |
+
+## Requirement Coverage
+
+| Group | Status | Notes |
+|---|---|---|
+| SEC | Partial | Nothing executes AI output, because no AI integration exists yet. `CommandLine` is implemented (SH-7). `ben-ai` links neither `ben-shell` nor `ben-data`. The session token and readline line access exist; the authorization types and placement from Chat are planned. |
+| SH | Partial | SH-7 is met by `CommandLine`. The shell session, the session token, authenticated messages, prompt state and line access exist and are tested. Placement from Chat and holding keys during line operations wait for the Chat Component. |
+| HIST | Schema only | The schema holds executions and their output. No capture, boundaries, sanitizing or retention. |
+| CHAT, CONV | Not started | The `Chat` model must belong to the session (Decided). |
+| CTX, RED, AUTH | Not started | — |
+| AIR | Partial | Reply types keep the explanation and the command choices apart (AIR-1, AIR-3), with at most `kMaxChoices` choices; `AnthropicProvider` takes commands only from the schema's `choices` field. Validation (AIR-4), scripts (AIR-2) and the stored `AiResponse` model are planned. |
+| CMD | Not started | `CommandLine` is the foundation. |
+| SCR, TMP | Not started | — |
+| CFG | Partial | `~/.ben.rc` in TOML, with `ben get`, `ben set` and `ben --help` for `provider`, `default-model` and `api-key`, the key in the OS credential store (CFG-1, CFG-2, CFG-4, CFG-5, CFG-8). Other settings (CFG-3, CFG-6) wait for Phase 9. |
+| UI | Not started | Design decided in outline; compact pane needs a prototype. |
+| PLAT | Partial | The bash version check runs at startup (PLAT-3). Platforms other than Linux are planned. |
+
+## Phases
+
+Each phase depends on the phases before it unless noted otherwise. The order delivers general questions before contextual troubleshooting, because general questions need no shell context and therefore no authorization workflow.
+
+### Phase 1 — Shell integration hardening
+
+Goal: a safe, wired-in way to place text on the command line. No AI yet.
+
+1. `CommandLine` type with validation and unit tests (done), and `LineAccess::replace_line` accepting only a `CommandLine` (SH-7, TEST-17).
+2. Session token (D-16, TEST-23), delivered through a one-time file, read-only and unexported under `set -a`, failing closed (SH-10). Under `set -a`, Ben's functions and helper variables must not be exported to child processes.
+3. Bindings in the emacs, vi-insert and vi-command keymaps. A test of the cursor unit with non-ASCII text: on bash 5.2.21 under `C.UTF-8`, `READLINE_POINT` counts characters, not bytes, so the integration script converts, and the protocol and `BashLineMessage::cursor` stay in bytes.
+4. Bash version check before startup and in the integration script (PLAT-3). Ben exits with a clear message if bash is missing or older than 4.4, before changing the terminal or creating files. The check itself is done.
+5. Core thread and event channel. The keyboard and PTY reader threads send events to it. The core thread becomes the single PTY writer and the single terminal writer. Wire `LineAccess` into `run`, reporting a failed pipe write or timeout as "the shell integration is unavailable" (SH-10). Showing the message to the user is a Phase 2 follow-up, because no line request has a caller until the Chat Component.
+   - Step 1: the core thread, a bounded event channel, and a core-owned PTY writer thread.
+   - Step 2: line requests as state in the core thread (start, match each authenticated payload, time out), so output keeps being displayed while a reply is awaited. `LineAccess` is non-blocking (`start_read`, `start_replace`, `handle_payload`, `check_timeout`, `deadline`), and the key is sent only after its command is written. The core loop owns `LineAccess`, checks deadlines after every event, ends a pending request when bash exits, and suspends line requests for the session after a timeout. The late-edit limitation must be reviewed before a live replacement caller is added (ARCHITECTURE, "Readline line access").
+6. The `prompt` message from `PROMPT_COMMAND`, and prompt-state tracking, including leaving `AtPrompt` when Bash accepts a command. Refuse to place a command unless `AtPrompt`. Define the activation gate as `AtPrompt` outside bracketed paste (SH-4, D-20). Hold user keys during line operations (SH-8, TEST-22).
+7. Harden `SessionDir`: generate unpredictable names from OS randomness and use exclusive `0600` creation for all regular session files, including the integration script (TMP-1, TMP-6, TEST-20). Reuse the existing token-file helper. Verify collisions or existing files and links cannot cause replacement.
+
+### Phase 2 — Chat Component shell and presentation
+
+Goal: a Chat Component that opens and closes over a live shell, with no AI yet.
+
+1. Connect Chat opening to Phase 1's prompt gate. Intercept the activation key only at the Bash prompt outside bracketed paste. In all other shell states pass it through unchanged (SH-4, CHAT-1, UI-10, D-17, D-20). Show action keys and use keyboard confirmations (D-18).
+2. Alternate-screen detection in the output stream (the first part of the sequence watcher).
+3. Expanded presentation: the overlay on the alternate screen, bounded output buffering with flow control, and focus switching (UI-6, UI-7).
+4. A Chat Component with a text input and a scrolling message list. Messages are echoed locally.
+5. Prototype the compact pane against the checklist in ARCHITECTURE (D-1).
+6. If the prototype passes: the compact pane, the rest of the sequence watcher, hiding and restoring around full-screen programs (UI-2, UI-8).
+7. Follow-up from Phase 1, task 5: when the Chat Component starts making line requests, show "the shell integration is unavailable" whenever a request cannot start (`CommandNotSent`, `KeyNotSent`, `Suspended`) or times out (SH-10). Read requests only: a live replacement caller waits for the review of the late-edit limitation (ARCHITECTURE, "Readline line access").
+
+Dependencies to discuss: a terminal UI library for `ben-ui`, or none.
+
+### Phase 3 — AI integration and general questions
+
+Goal: CHAT-2 to CHAT-5 and CONV-1 to CONV-5 for general questions. Clearing context submissions is added in Phase 7. No `AuthorizedContext` type exists yet, so context cannot be sent.
+
+1. The `ben-ai` library: `Provider` interface, recording fake, conversation request assembly (D-7 rules).
+2. The Anthropic client: streaming HTTPS request, event parsing, structured output schema, stop-reason handling, response validation.
+3. The AI worker thread: cancellation flag, retries for transient errors, events to the core thread, bounded shutdown (UI-5, UI-11, UI-12, TEST-28).
+4. Model changes: `Chat` belongs to the session, `Message` gets a timeline entry and status, `AiResponse` gets `ShellSuggestion`. Repositories for chats, messages and responses.
+5. Conversation lifecycle: continue, new conversation, clear messages, responses and associated message timeline entries (CONV-4, TEST-2). Phase 7 extends clear to context submission records (D-14).
+6. Activity indicator, response scrolling, and sanitized rendering of AI text (UI-3, AIR-4).
+
+Dependencies: libcurl and nlohmann/json, decided for `ben-ai` (ARCHITECTURE, "C++ libraries").
+
+### Phase 4 — Command recommendations
+
+Goal: CMD-1 to CMD-7.
+
+1. Command chooser: the reply's explanation and a numbered list of command choices, kept apart. Tab, Up/Down and number keys select; Enter previews exactly what would be placed. At most three choices, enforced in Ben (AIR-1).
+   - Chooser layout: hints wrap and stay visible, labels wrap, the highlighted choice is kept in view, and Enter shows the whole command, scrollable.
+   - Page Up and Page Down scroll the answer without changing the highlighted choice or the draft; picking a choice brings it back into view.
+2. **Proposed, under review (D-21): Ask from Bash and Enter executes.** Supersedes the Space-to-place proposal. Design in ARCHITECTURE.md, "Proposed: Ask from Bash and Enter executes". Sending from Bash and execution stay off until their designs are approved. Steps:
+   1. Probe the Readline primitives, test-only: the line and cursor reported with the activation handshake, and a conditional, one-shot submit.
+   2. Chooser review: the reviewed state, Right and Left Arrow for the whole command, and the hints `Enter executes · Ctrl+E edits.` and `→ shows the whole command · Ctrl+E edits.`, with Enter and Ctrl+E reporting that they are not switched on yet.
+   3. The Bash-side protocol: `place` and `run` in the integration script and the `LineAccess` requests (expected-line checks, expiry, cancel, single-use request numbers, the no-op disarm), tested in a real terminal and not connected to any key.
+   4. Ctrl+E live: placement with the existing-line confirmation (`r` replaces, Tab keeps) and `Placement not confirmed` (SH-5, SH-8, TEST-17).
+   5. Ask from Bash, behind the `ask-from-bash` opt-in, with what the shortcut sends documented, and the notice that the question remains on the Bash line.
+   6. Enter executes: `ExecutionGrant`, the run handoff, discarding held input, and `Execution not confirmed` without retrying.
+3. Rejected recommendations: explain why and offer a script instead (CMD-6).
+4. Link the next execution to the recommendation when its text matches exactly.
+
+### Phase 5 — Execution capture and history
+
+Goal: HIST-1 to HIST-10. Can run in parallel with Phases 2 to 4. It depends only on Phase 1.
+
+1. `start` and `command` messages (resolve D-4 by prototype).
+2. Output sanitizer, including token replacement before retaining or storing output (HIST-9, TEST-16). Test every split within a token across PTY chunks, including one-byte input chunks, and check stored output and derived context. Decide between a hand-written state machine and an existing VT parser library.
+3. Capture with bounds (head plus tail ring buffer) and full-screen detection (HIST-6, HIST-8).
+4. Model changes: `InteractionType` variants `BashExecution` and `Message` (D-6), `used_full_screen`, cascades. Output repository and read queries.
+5. `HistoryLimits` defaults and eviction (HIST-4, TEST-5). Execution and output linking tests (TEST-4).
+
+### Phase 6 — Text editing core
+
+Goal: the shared, rendering-free text buffer. Independent of Phases 2 to 5.
+
+1. Grapheme-aware buffer, cursor and selection, including block (`Ctrl+K`) and line (`Ctrl+L`) selection (TEST-7).
+2. Edits, undo and redo.
+3. Search.
+4. `RedactionPattern` and redaction of a selection or token (RED, TEST-6, TEST-8).
+
+Dependencies to discuss: grapheme segmentation and display width (utf8proc, already used by `ben-embeddings`, provides both).
+
+### Phase 7 — Context authorization and contextual troubleshooting
+
+Goal: CTX, AUTH, CHAT-6, CHAT-7, CHAT-9 and CHAT-10. Needs Phases 3, 5 and 6.
+
+1. The `authorization` module typestates, with unit tests, `static_assert` checks and build tests that must fail to compile (TEST-10 to TEST-15, TEST-25).
+2. Send operation integration: the body is built once, retries reuse it, and failure returns an `ApprovedContext` (TEST-24, TEST-26).
+3. Serializing selected executions, or the current command line, to the review text, with truncation and full-screen notices (CTX-2, CTX-5, CHAT-10).
+4. The Context Editor's rendering and keys. Read-only display while approved. Approval invalidation.
+5. Send flow: the unmodified-context warning, send and cancel (AUTH-5, AUTH-10, TEST-13). Test zero transmission before send and cooperative cancellation without retries once transmission begins.
+6. `ContextSubmission` storage with `Attempted`, `Sent` and `Failed`. Display sent or possibly disclosed context in the conversation (AUTH-12, TEST-13). Clearing the conversation deletes its submission records and keeps shell history (CONV-4, D-14, TEST-2). Verify later requests follow CONV-7 and CONV-8 (TEST-27).
+7. Selecting executions from the chat (CHAT-9).
+
+### Phase 8 — Script recommendations
+
+Goal: SCR and TMP. Needs Phases 4 and 6.
+
+1. Prefer `$XDG_RUNTIME_DIR` on Linux when available, with the system temporary directory as fallback. Reuse Phase 1’s random session names and exclusive private file creation.
+2. `ScriptStore` and `ApprovedScript`: numbered, never overwritten (TMP-3, TMP-4, TEST-18).
+3. The Script Editor, using the Phase 6 buffer.
+4. Quoted invocation placed as a `CommandLine` (TMP-5, TEST-19).
+5. Cleanup of abandoned directories at startup (TMP-8, TEST-20).
+
+### Phase 9 — Configuration file
+
+Goal: CFG-2 to CFG-8.
+
+1. TOML parsing into the existing settings types. Report errors clearly (CFG-8). Started early: `~/.ben.rc` with `get` and `set` for `provider` and `default-model`, the API key and launch checks are done.
+2. Key bindings (CFG-6): `toggle-chat` (first version fixed at `Ctrl+]`) and `place-command` (fixed at Space) under `[key-bindings]` in `~/.ben.rc`. The two must differ; Enter, `Ctrl+J` and `Ctrl+O` are refused for `place-command`; Ben's internal Bash integration keys stay private.
+3. `max-command-choices`: default 3, accepting 1 to 9.
+4. Decide whether a separate `ben-config` library is warranted.
+
+Dependencies: toml++ (decided). `set` keeps the user's comments and layout when it changes one key.
+
+### Later
+
+- Windows: ConPTY, a shell decision (D-9), and the private directory and script rules.
+- macOS: zsh integration.
+- Showing AI text while it streams.
+- Using embeddings, for example to propose relevant past executions for troubleshooting.
+- Inline suggestions while typing.
+- Several sessions per process.
+
+## Next Task
+
+Milestone "Bash runs inside Ben" (checklist rows 5 and 9 to 15) is Complete (approved 2026-12-09). Its behaviour was compared with the reference end to end, in a PTY with a temporary home and a private Secret Service, and matched byte for byte. Milestone "AnthropicProvider" (checklist rows 19 and 21) is Complete (approved 2026-12-09). Reviews also open: `ben-shell` step 1 and `ben-data`. Next: the Chat milestone (rows 16 to 18), proposed and awaiting approval. It must also settle the shutdown delay of an outstanding request.
+
+## Decision Log
+
+| ID | Decision | Date |
+|---|---|---|
+| D-1 | Full-screen programs take over the terminal. The Chat Component is not shown with them, and its presentation is restored afterwards. Overlay first. Compact pane by scroll region, subject to a prototype. Terminal emulator only as a fallback. | 2026-12-04 |
+| D-22 | C++23 with CMake: one static library (`lib<name>.a`) per library, linked into the `ben` executable, GoogleTest, `std::expected` for errors, clang-format and clang-tidy. Each third-party library is proposed and approved on its own. | 2026-12-09 |
+| D-12 | The model is the user's `default-model` (no built-in default). Replies of at most 2,048 tokens; 10 s to connect, 60 s without data, 120 s for the whole request. | 2026-12-09 |
+| D-2 | Threads and channels (`std::thread` and a mutex-guarded queue), no async runtime (no Asio). AI requests run on worker threads, with cooperative cancellation and bounded shutdown. | 2026-12-04 |
+| D-3 | Blocking HTTPS with streaming responses. libcurl (decided 2026-12-09). | 2026-12-04 |
+| — | Settings file `~/.ben.rc` in TOML, with `ben get`, `ben set` and `ben --help`. A normal launch requires a saved `default-model` and API key (CFG-1 revised); an invalid file stops a launch (CFG-8 revised). Anthropic is the provider after setup; `local` is for testing. | 2026-12-07 |
+| D-6 | Keep `ShellInteraction` as the session timeline. Entries are a `BashExecution` or a `Message`. | 2026-12-04 |
+| D-7 | Earlier AI responses may be resent as conversation history, and this is documented. Original captured context is never reattached without new authorization. | 2026-12-04 |
+| D-8 | `Ctrl+R` redacts the selection or token immediately. Lines and blocks are selected with separate keys (`Ctrl+L`, `Ctrl+K`, `Shift` + movement). | 2026-12-04 |
+| D-10 | The unexecuted command line is captured context, and goes through the Context Editor. | 2026-12-04 |
+| D-14 | Clearing a conversation deletes its associated `ContextSubmission` records along with messages, responses and message timeline entries (CONV-4). Shell execution history follows HIST retention. | 2026-12-06 |
+| D-16 | The session token reaches bash through a one-time file in the private session directory (exclusive creation, `0600`). Bash receives only the path, reads the token into a read-only, unexported `__ben_` variable before `~/.bashrc`, and deletes the file. Failure disables the integration. An environment variable was rejected: it would leave the token readable in `/proc/<bash pid>/environ` for the whole session. Remaining exposure (a short-lived file, crash leftovers, same-user processes) is documented. | 2026-12-06 |
+| D-17 | While a full-screen or other interactive program runs, the chat key passes through to it, and the Chat Component does not open. | 2026-12-04 |
+| D-18 | Ben actions are keyboard-only. The status line shows action keys and confirmations use in-terminal prompts answered with the keyboard. | 2026-12-06 |
+| D-19 | The proposed key map is the starting point, adjusted after use. | 2026-12-04 |
+| D-20 | Raw byte passthrough while the shell has focus. Ben recognizes its activation key only while bash is at its prompt, never while a program owns the terminal. Ben's own key decoding while its components have focus (library open). | 2026-12-04 |
+| — | `ben-ai` library with no dependency on `ben-shell` or `ben-data`. Typestate authorization with restricted construction and duplication. Retries cannot bypass authorization. Sent context is exactly the reviewed text. `ShellSuggestion` replaces the recommendation fields. No AI tools, including provider-side tools. Unsafe command text is rejected. Secure private directories and file creation. Prompt-state tracking. Single PTY writer. Bash version detection. vi-mode bindings. `Chat` belongs to `Session`. Session token. | 2026-12-04 |
+
+## Open Decisions
+
+| ID | Decision | Recommendation | Needed by |
+|---|---|---|---|
+| D-1a | Outcome of the compact pane prototype. | Pass all items on the checklist, or fall back. | Phase 2 |
+| D-4 | Source of command text: Enter rebinding, or `history 1` in `PS0`. | Prototype both. | Phase 5 |
+| D-5 | Output truncation: head and tail split, line-boundary cuts. | Keep head and tail, cut at line boundaries where possible. | Phase 5 |
+| D-9 | Windows shell: PowerShell, bash, or both. | Decide when Windows work starts. | Later |
+| D-11 | Show AI text as it streams, or only when complete. | Only when complete, at first. Streaming transport is already decided. | Phase 3 |
+| D-13 | Script interpreters other than bash. | Bash only, at first. | Phase 8 |
+| D-21 | Ask from Bash (an opt-in exception sending exactly the editable line) and Enter executing the exact reviewed command. Both revise SEC, CHAT, SH, CMD and CFG rules, and CLAUDE.md. Also open: a 500 ms Enter filter after execution starts, and disarming the internal submit key as part of the submit. | Approve or reject each rule change; Codex review suggested. | Phase 4 |
+| D-15 | Embedding vector encoding, several sessions per process. | Unchanged. | When needed |
+
+## Risks and Limitations
+
+| Risk | Effect | Mitigation |
+|---|---|---|
+| Forged Ben messages in command output | Wrong command line read, wrong execution boundaries, keys sent to a running program. | Session token (Phase 1). Limits documented in ARCHITECTURE. |
+| Trigger keys reaching a running program | Unwanted input to `vim` or another program. | Prompt state, single PTY writer (Phase 1). |
+| Enter pressed twice after accepting | The placed command runs before review. | Accept key is not Enter (CMD-7). Under D-21, Enter executes only a reviewed command, once: the rest of its read and every key typed while the run is pending are discarded, and Bash serves each request number once. |
+| Instructions injected into shell output | The AI recommends something harmful. | Context is data, not instructions. No tools. Mandatory preview. Never executed. |
+| AI text with escape sequences or bidirectional characters | Screen manipulation, or a command that looks different from what it does. | Sanitized rendering. `CommandLine` rejects them. |
+| Exfiltration through AI tools | Context sent to third parties. | No tools, including provider-side tools (SEC-4). |
+| Captured text placed in a plain user message by a code mistake | Unauthorized sending. | Dependency boundary. Tests with the recording provider (TEST-14). Code review. |
+| Request fails or is cancelled after transmission begins | The provider may have received context. | Keep an honest `ContextSubmission` record of possible disclosure (AUTH-12). |
+| An AI request outstanding when Ben exits | Exit could wait up to 120 s for the request's worker thread. | Issue for the Chat milestone: decide how the worker is handled at shutdown. `reply` itself is bounded by the 120 s limit and holds no other resources. |
+| AI responses quoting earlier context | That text is sent again with later turns. | Documented (CONV-8). New conversation or clear removes it. |
+| Partial scroll regions on some terminals | Lines may miss the scrollback while the compact pane is open. | Prototype checklist. Overlay as fallback. |
+| Programs that reset the terminal | Compact pane disturbed. | Sequence watcher repairs it. |
+| Blocking HTTP reads | Slow cancellation. | Cooperative check between stream events. Immediate logical cancellation. |
+| Length-preserving redaction | Reveals the length of secrets. | Documented (RED-7). |
+| Output capture through a PTY | Merged stdout and stderr. Screen-drawing programs. Background job output. Nested shells. | Documented limits (ARCHITECTURE, Execution Capture). |
+| macOS system bash 3.2 | Integration fails. | Version check and a clear error (Phase 1). |
+| `Ctrl+Space` conflicts | Lost `set-mark`. Key never arrives on some systems. | Configurable key. |
+| Unbounded output | Memory growth. | Bounded during capture (HIST-6). Flow control while the overlay is open. |
+| Rules the compiler cannot enforce | A moved-from authorization value can still be used; a library could link `ben-shell` by mistake; memory errors. | `static_assert` and compile-failure tests, runtime checks on moved-from state, CMake target links reviewed, sanitizers (ASan, UBSan) in tests. |
+| Abnormal termination (`SIGKILL`, power loss) | Leftover private directory, possibly with an undeleted token file. | Startup cleanup. `$XDG_RUNTIME_DIR`. The token is useless once its session has ended. |

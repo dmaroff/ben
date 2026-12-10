@@ -1,0 +1,65 @@
+// `AnthropicProvider`: answers a Chat question with Anthropic's Messages API
+// (ARCHITECTURE.md, "AI Integration").
+//
+// One question is one streaming request. Its body holds the model, the reply limit, Ben's
+// fixed system prompt, the reply's JSON schema and the question, exactly as submitted: no
+// conversation history, no shell context and no tools (CHAT-2, CHAT-3, SEC-4). The schema
+// (structured outputs, `output_config.format`) makes the reply an `explanation` and a
+// separate, possibly empty, list of `choices`, each a `label` and a `command` (AIR-1,
+// AIR-3). The streamed events are read as they arrive. The answer's text is collected,
+// thinking and keep-alive events are skipped, and the whole reply is returned once the
+// stream ends (D-11). Nothing is retried.
+//
+// The API key is sent only in the `x-api-key` header, and it is replaced by `[API key]` in
+// every error message, so it never reaches the screen.
+
+#pragma once
+
+#include "ben/ai.hpp"
+
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace ben::ai
+{
+
+// The HTTP seam, private to this library (src/transport.hpp).
+class Transport;
+
+// The most tokens a reply may use.
+inline constexpr std::uint32_t kDefaultMaxTokens = 2048;
+
+// Sends each question to Anthropic and returns the model's answer. `reply` blocks for up to
+// two minutes, so callers run it on a worker thread. It is safe to call from several
+// threads at once: each call has its own connection.
+class AnthropicProvider final : public Provider
+{
+public:
+    // Sends over HTTPS. Without `api_key` nothing is ever sent.
+    AnthropicProvider(std::optional<ApiKey> api_key, std::string model, std::uint32_t max_tokens);
+
+    // With a transport and an overall time limit of the caller's choosing, for tests.
+    AnthropicProvider(std::optional<ApiKey> api_key, std::string model, std::uint32_t max_tokens,
+                      std::unique_ptr<const Transport> transport, std::chrono::milliseconds request_timeout);
+
+    // Defined where `Transport` is complete, so `unique_ptr` can destroy it.
+    ~AnthropicProvider() override;
+
+    AnthropicProvider(const AnthropicProvider&) = delete;
+    AnthropicProvider& operator=(const AnthropicProvider&) = delete;
+
+    [[nodiscard]] ReplySource source() const override;
+    [[nodiscard]] ReplyResult reply(ChatRequest request) const override;
+
+private:
+    std::optional<ApiKey> api_key_;
+    std::string model_;
+    std::uint32_t max_tokens_;
+    std::unique_ptr<const Transport> transport_;
+    std::chrono::milliseconds request_timeout_;
+};
+
+} // namespace ben::ai

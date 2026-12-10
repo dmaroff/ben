@@ -1,0 +1,299 @@
+// `run` end to end: Ben runs in a child process whose terminal is a PTY the test controls,
+// as a terminal emulator would. The child gets a home directory and a temporary directory of
+// its own, so nothing outside the test's directory is read or written.
+
+#include "ben/shell/run.hpp"
+
+#include <gtest/gtest.h>
+
+#include <fcntl.h>
+#include <pty.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <thread>
+
+#include "file_descriptor.hpp"
+#include "session_dir.hpp"
+#include "shell_test_support.hpp"
+
+namespace
+{
+
+using namespace ben::shell;
+using namespace std::chrono_literals;
+using ben::shell::testing::OutputReader;
+using ben::shell::testing::write_all;
+namespace fs = std::filesystem;
+
+ChatSettings settings()
+{
+    return ChatSettings{
+        .provider = ChatProvider::Local,
+        .model = "claude-haiku-5-5",
+        .api_key = ben::ai::ApiKey::create("sk-ant-test-key").value(),
+    };
+}
+
+// Ben, started with `run` in a child process on a PTY. The test holds the PTY's master, as
+// the terminal emulator, and a copy of its other side, to check the terminal's settings.
+class RunningBen
+{
+public:
+    // `path` replaces `PATH` in the child, if given.
+    explicit RunningBen(const std::optional<std::string>& path = std::nullopt)
+        : dir_(SessionDir::create().value()), home_(dir_.path() / "home"), temporary_(dir_.path() / "tmp")
+    {
+        fs::create_directory(home_);
+        fs::create_directory(temporary_);
+        int master = -1;
+        int slave = -1;
+        winsize size{.ws_row = 24, .ws_col = 80, .ws_xpixel = 0, .ws_ypixel = 0};
+        EXPECT_EQ(::openpty(&master, &slave, nullptr, nullptr, &size), 0);
+        master_ = FileDescriptor(master);
+        slave_ = FileDescriptor(slave);
+        EXPECT_EQ(::tcgetattr(slave, &original_), 0);
+
+        std::fflush(nullptr);
+        pid_ = ::fork();
+        if (pid_ == 0)
+        {
+            // The child: the PTY becomes its controlling terminal and standard streams.
+            ::setsid();
+            ::ioctl(slave, TIOCSCTTY, 0);
+            ::dup2(slave, STDIN_FILENO);
+            ::dup2(slave, STDOUT_FILENO);
+            ::dup2(slave, STDERR_FILENO);
+            ::close(master);
+            ::close(slave);
+            ::setenv("HOME", home_.c_str(), 1);
+            ::setenv("TMPDIR", temporary_.c_str(), 1);
+            ::unsetenv("BEN_CHAT_PREVIEW");
+            if (path)
+            {
+                ::setenv("PATH", path->c_str(), 1);
+            }
+            const std::expected<void, std::string> result = run(settings());
+            if (!result)
+            {
+                std::fprintf(stderr, "ben: %s\n", result.error().c_str());
+                std::fflush(stderr);
+                ::_exit(1);
+            }
+            ::_exit(0);
+        }
+        ::fcntl(master_.get(), F_SETFL, O_NONBLOCK);
+        reader_.emplace(master_.get());
+    }
+
+    RunningBen(const RunningBen&) = delete;
+    RunningBen& operator=(const RunningBen&) = delete;
+
+    ~RunningBen()
+    {
+        if (pid_ > 0 && !status_)
+        {
+            ::kill(pid_, SIGKILL);
+            ::waitpid(pid_, nullptr, 0);
+        }
+    }
+
+    bool wait_for(std::string_view text, std::chrono::milliseconds limit = ben::shell::testing::kWaitLimit)
+    {
+        return reader_->wait_for(text, limit);
+    }
+
+    void type(std::string_view text)
+    {
+        write_all(master_.get(), text);
+    }
+
+    // Waits for Ben to exit, reading its output meanwhile, and returns its exit status.
+    std::optional<int> wait_for_exit(std::chrono::milliseconds limit = ben::shell::testing::kWaitLimit)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + limit;
+        while (!status_ && std::chrono::steady_clock::now() < deadline)
+        {
+            reader_->collect_for(20ms);
+            int status = 0;
+            if (::waitpid(pid_, &status, WNOHANG) == pid_)
+            {
+                status_ = status;
+            }
+        }
+        reader_->collect_for(50ms);
+        if (!status_ || !WIFEXITED(*status_))
+        {
+            return std::nullopt;
+        }
+        return WEXITSTATUS(*status_);
+    }
+
+    // Whether the terminal's settings are as they were before Ben started.
+    [[nodiscard]] bool terminal_restored() const
+    {
+        termios now{};
+        if (::tcgetattr(slave_.get(), &now) != 0)
+        {
+            return false;
+        }
+        return now.c_iflag == original_.c_iflag && now.c_oflag == original_.c_oflag &&
+               now.c_lflag == original_.c_lflag && now.c_cflag == original_.c_cflag;
+    }
+
+    // Whether Ben left anything in its temporary directory, such as a session directory.
+    [[nodiscard]] bool left_temporary_files() const
+    {
+        return !fs::is_empty(temporary_);
+    }
+
+    void resize(unsigned short rows, unsigned short columns) const
+    {
+        const winsize size{.ws_row = rows, .ws_col = columns, .ws_xpixel = 0, .ws_ypixel = 0};
+        ::ioctl(master_.get(), TIOCSWINSZ, &size);
+    }
+
+    [[nodiscard]] pid_t pid() const
+    {
+        return pid_;
+    }
+    [[nodiscard]] const std::string& output() const
+    {
+        return reader_->output();
+    }
+    [[nodiscard]] const fs::path& temporary() const
+    {
+        return temporary_;
+    }
+
+private:
+    SessionDir dir_;
+    fs::path home_;
+    fs::path temporary_;
+    FileDescriptor master_;
+    FileDescriptor slave_;
+    termios original_{};
+    pid_t pid_ = -1;
+    std::optional<int> status_;
+    // Created once the PTY is open.
+    std::optional<OutputReader> reader_;
+};
+
+TEST(Run, BashRunsInsideBenAndExitingRestoresTheTerminal)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    EXPECT_FALSE(ben.terminal_restored()) << "the terminal is in raw mode while Ben runs";
+    EXPECT_TRUE(ben.left_temporary_files()) << "the session directory exists while Ben runs";
+
+    ben.type("echo hello-$((40+2))\r");
+    ASSERT_TRUE(ben.wait_for("hello-42")) << ben.output();
+
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
+    // Bash printed `exit` and a new line, so the message starts on a line of its own.
+    EXPECT_NE(ben.output().find("exit\r\nExiting Ben...\r\n"), std::string::npos) << ben.output();
+    EXPECT_TRUE(ben.terminal_restored());
+    EXPECT_FALSE(ben.left_temporary_files()) << "the session directory is removed";
+}
+
+TEST(Run, TheMessageStartsOnANewLineAfterAnUnfinishedLine)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    // Bash's last output is a prompt, not a line ending, when a shutdown signal stops it.
+    // Quoted in two parts, so the echoed command does not match the prompt.
+    ben.type("PS1='last''-prompt> '\r");
+    ASSERT_TRUE(ben.wait_for("\x1b[?2004hlast-prompt> ")) << ben.output();
+    ::kill(ben.pid(), SIGTERM);
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
+    // Bash's last output did not end a line, so Ben ends it before its message.
+    const std::size_t message = ben.output().find("\r\nExiting Ben...\r\n");
+    ASSERT_NE(message, std::string::npos) << ben.output();
+    ASSERT_GT(message, 0u);
+    EXPECT_NE(ben.output()[message - 1], '\n') << ben.output();
+}
+
+TEST(Run, ShutdownSignalsStopBashAndRestoreTheTerminal)
+{
+    for (const int signal : {SIGTERM, SIGHUP})
+    {
+        RunningBen ben;
+        ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+        ::kill(ben.pid(), signal);
+        EXPECT_EQ(ben.wait_for_exit(), 0) << "signal " << signal << ": " << ben.output();
+        EXPECT_NE(ben.output().find("Exiting Ben..."), std::string::npos) << ben.output();
+        EXPECT_TRUE(ben.terminal_restored()) << "signal " << signal;
+        EXPECT_FALSE(ben.left_temporary_files()) << "signal " << signal;
+    }
+}
+
+TEST(Run, CtrlCReachesTheCommandNotBen)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    ben.type("sleep 30; echo slept-$((40+2))\r");
+    std::this_thread::sleep_for(300ms);
+    ben.type("\x03");
+    ben.type("echo after-$((40+2))\r");
+    ASSERT_TRUE(ben.wait_for("after-42")) << ben.output();
+    EXPECT_EQ(ben.output().find("slept-42"), std::string::npos) << "Ctrl+C interrupted the command";
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
+}
+
+TEST(Run, BashFollowsTheTerminalsSize)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    ben.type("stty size\r");
+    ASSERT_TRUE(ben.wait_for("24 80")) << ben.output();
+    // Resizing the terminal sends Ben SIGWINCH, and Ben resizes bash's terminal.
+    ben.resize(30, 100);
+    std::this_thread::sleep_for(200ms);
+    ben.type("stty size\r");
+    EXPECT_TRUE(ben.wait_for("30 100")) << ben.output();
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
+}
+
+TEST(Run, BashStartsInTheDirectoryBenWasStartedIn)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    ben.type("pwd\r");
+    EXPECT_TRUE(ben.wait_for(fs::current_path().string() + "\r\n")) << ben.output();
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0);
+}
+
+TEST(Run, BashDoesNotInheritBensSettingsOrTheToken)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    ben.type("env | grep -c -E '^(BEN_SESSION_TOKEN_FILE|BEN_COMMAND_FIFO|BEN_ACTIVATION|BEN_CHAT_PREVIEW|__ben_|"
+             "BASH_FUNC___ben_)'; echo checked-$((40+2))\r");
+    ASSERT_TRUE(ben.wait_for("checked-42")) << ben.output();
+    EXPECT_NE(ben.output().find("\r0\r\nchecked-42"), std::string::npos) << ben.output();
+    EXPECT_EQ(ben.output().find("sk-ant-test-key"), std::string::npos);
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0);
+}
+
+TEST(Run, WithoutBashNothingStartsAndTheTerminalIsUntouched)
+{
+    RunningBen ben(std::string("/nonexistent"));
+    EXPECT_EQ(ben.wait_for_exit(), 1) << ben.output();
+    EXPECT_NE(ben.output().find("ben: "), std::string::npos) << ben.output();
+    EXPECT_TRUE(ben.terminal_restored());
+    EXPECT_FALSE(ben.left_temporary_files()) << "no session directory was created";
+}
+
+} // namespace

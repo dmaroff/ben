@@ -1,0 +1,271 @@
+# Ben Requirements
+
+This document holds Ben's functional and security requirements. Each requirement has a stable identifier, such as `SEC-3`. Implementation tasks, tests and other documents refer to requirements by identifier. Identifiers are never reused. A withdrawn requirement keeps its identifier and is marked **Withdrawn**.
+
+- Product overview: [README.md](README.md)
+- How the requirements are met: [ARCHITECTURE.md](ARCHITECTURE.md)
+- What is built, what is next, and open decisions: [ROADMAP.md](ROADMAP.md)
+
+Wording: **must** is mandatory. **Should** is expected unless a documented reason says otherwise. **May** is optional.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| Shell Component | The user's underlying shell (currently bash) running inside Ben, plus Ben's handling of its input and output. |
+| Chat Component | Ben's conversational AI interface. |
+| Conversation | A sequence of user messages and AI responses. It exists independently of whether the Chat Component is visible. |
+| Execution | One command line that the user submitted to the shell, together with its captured metadata and output. |
+| Captured shell context | Anything Ben captured from the Shell Component: command text, the current unexecuted command line, working directories, timestamps, exit codes, output and environment. |
+| Original context | The captured shell context selected for one AI request, before review. |
+| Editable context | A working copy of the original context, inside the Context Editor. |
+| Approved context | An immutable snapshot of the editable context, created by the Approve action. |
+| Authorization | The explicit Send to AI action that allows one approved context to be sent in one AI request. |
+| Recommendation | A command or script that the AI proposes in a structured form. |
+
+## SEC — Non-negotiable rules
+
+These rules are enforced below the user interface. No setting, configuration file entry, command-line flag or environment variable may disable or weaken them (SEC-12).
+
+| ID | Requirement |
+|---|---|
+| SEC-1 | Ben must never execute an AI-generated command. |
+| SEC-2 | Ben must never execute an AI-generated script. |
+| SEC-3 | Ben must never simulate pressing Enter, or send any other input that submits the shell's command line, as part of placing a recommendation. |
+| SEC-4 | The AI must not be given tools that can modify the user's filesystem or operating system, or that can make network requests on Ben's behalf. |
+| SEC-5 | Ben may manage its own infrastructure: configuration, session storage, IPC mechanisms and private temporary directories. |
+| SEC-6 | Captured shell context must never be sent to an AI provider without explicit user approval and authorization for that specific request (AUTH-1 to AUTH-12). |
+| SEC-7 | The user must be able to inspect and modify captured shell context before it is sent. |
+| SEC-8 | An approval applies to the exact outgoing context of one AI request. |
+| SEC-9 | Any modification to approved context invalidates the approval. |
+| SEC-10 | Shell output is untrusted data. It is never treated as instructions, and never as authorization. |
+| SEC-11 | AI-generated content is untrusted data. It is never executed, and is rendered safely. |
+| SEC-12 | The rules in this section are not configurable and cannot be bypassed through application settings. |
+
+## SH — Shell Component
+
+| ID | Requirement |
+|---|---|
+| SH-1 | The user can type and execute commands normally. |
+| SH-2 | The user can interact with command-line programs, including full-screen programs such as `vim` and `less`. |
+| SH-3 | The user sees command output as the shell produces it. |
+| SH-4 | With shell focus, the user can open the Chat Component only while bash is at its prompt and outside bracketed paste. In all other shell states the activation key passes through unchanged (D-17, D-20). |
+| SH-5 | An accepted command recommendation is placed on the shell's editable command line, and is not executed. |
+| SH-6 | The user can inspect, modify, discard or execute a placed command, using the shell's normal line editing. |
+| SH-7 | Placing a command must not be able to execute anything, whatever its content. Command text that is empty or only whitespace, or contains newlines, carriage returns, other control characters, terminal escape sequences or bidirectional formatting characters, must be rejected, not cleaned up. The prohibited characters are listed precisely in ARCHITECTURE.md, and legitimate international text is allowed. This validation concerns safe placement only, not whether the command is safe to run. |
+| SH-8 | Ben places a command only while the shell is waiting at its own prompt. It never sends line-editing keys to a running program. |
+| SH-9 | Normal shell use does not depend on the AI. If the AI or the network is unavailable, the shell keeps working. |
+| SH-10 | Ben accepts integration messages from the shell only when they carry a secret generated for the session. The secret reaches the shell without appearing in any environment variable or command-line argument, and is absent from the environment and arguments of external programs bash launches. Bash subshell execution contexts, including command substitutions and shell code running in pipeline segments, may retain the unexported variable. If the shell cannot obtain it, the integration is disabled and Ben does not communicate with the shell unauthenticated. |
+
+## HIST — Command history and output capture
+
+| ID | Requirement |
+|---|---|
+| HIST-1 | Ben keeps a local history of executions for the current session. |
+| HIST-2 | Each execution records: the command text, an execution identifier, the working directory, the start time, the completion time, the exit code, the captured output, and whether the output was truncated. |
+| HIST-3 | Session storage uses the in-memory SQLite database, unless a technical limitation is identified and documented. |
+| HIST-4 | History is bounded. Limits cover the number of retained executions, the output retained per execution, and the total retained output. |
+| HIST-5 | The limits in HIST-4 have built-in defaults, and become configurable later (CFG-3). |
+| HIST-6 | Output is bounded while it is being captured, not only after the command ends. A command that prints without limit must not make Ben's memory grow without limit. |
+| HIST-7 | Execution boundaries are identified by signals from the shell, not by recognizing prompt text. |
+| HIST-8 | Capture accounts for full-screen programs, asynchronous output such as background jobs, terminal control sequences, and the limits of capturing through a PTY. Each limitation that remains is documented. |
+| HIST-9 | Stored output contains no terminal control sequences or session token. Token redaction covers tokens split across PTY reads (TEST-16). |
+| HIST-10 | Captured history stays on the local machine unless sent under SEC-6. |
+| HIST-11 | Editing or redacting context in the Context Editor never changes the stored history. |
+
+## CHAT — Chat Component
+
+| ID | Requirement |
+|---|---|
+| CHAT-1 | The user opens the Chat Component with a key at the shell prompt under SH-4. The default is `Ctrl+Space` (configurable under CFG-6). |
+| CHAT-2 | **General questions.** The user can ask general questions with no shell history, and hold an ongoing conversation. |
+| CHAT-3 | General questions never automatically include shell history, environment variables, working directories, command output or the current command line. |
+| CHAT-4 | The AI may answer with conversational text only, without a recommendation. |
+| CHAT-5 | **Command generation.** The user can describe a task and ask for a command, including after a long conversation. The conversation keeps enough context for this. |
+| CHAT-6 | **Contextual troubleshooting.** The user can ask the AI about earlier commands and their output, for example "why did my last command fail?" or "review my last three commands". |
+| CHAT-7 | When a request needs captured shell context, Ben starts the Context Editor and authorization workflow (CTX, AUTH). |
+| CHAT-8 | The three scenarios happen within one conversation, without the user switching modes explicitly. |
+| CHAT-9 | The user chooses which executions are included in a troubleshooting request. Ben may propose a selection, such as the last execution, but the Context Editor shows exactly what will be sent. |
+| CHAT-10 | The current, unexecuted command line is captured shell context. It is sent only through the Context Editor and authorization workflow. |
+
+## CONV — Conversation lifecycle
+
+| ID | Requirement |
+|---|---|
+| CONV-1 | Opening and closing the Chat Component does not create or end a conversation. |
+| CONV-2 | The user can start a conversation, return to the shell, run commands, reopen the Chat Component and continue the same conversation. |
+| CONV-3 | The user can explicitly start a new conversation. |
+| CONV-4 | The user can clear the conversation history. Clearing removes the conversation's messages, responses, associated `ContextSubmission` records and their conversation timeline entries from Ben's storage (D-14). Original shell execution history remains subject to HIST retention. Cleared material is excluded from future requests. |
+| CONV-5 | A conversation can contain questions, explanations, command recommendations, script recommendations and authorized shell context. |
+| CONV-6 | Shell context sent in an earlier request is not sent again in a later request unless it is approved and authorized again for that request. |
+| CONV-7 | Authorization covers all captured shell context in an outgoing request, including context retained from earlier messages. Original captured context is never silently reattached to a later request. |
+| CONV-8 | Earlier AI responses are sent again as ordinary conversation history, even when they quote or describe context authorized earlier. This behaviour is documented for the user. Starting a new conversation or clearing it removes those responses from later requests. |
+
+## CTX — Context Editor
+
+| ID | Requirement |
+|---|---|
+| CTX-1 | Ben provides a keyboard-driven, in-terminal Context Editor for reviewing captured shell context before it is sent. |
+| CTX-2 | The editor shows the complete outgoing context, including command text and metadata, in a scrollable view. What the user sees is exactly what will be sent. |
+| CTX-3 | The editor supports cursor movement, text selection, text editing, search, undo, redo, cancel, approve, and send. |
+| CTX-4 | The editor supports redaction of a word or token, a line, a selection, and a selection that spans several lines (RED). |
+| CTX-5 | The editor clearly marks truncated output. |
+| CTX-6 | The editor works on a separate working copy. The original history is not changed (HIST-11). |
+| CTX-7 | The editor renders untrusted text safely. Captured escape sequences cannot change the editor, the clipboard or the surrounding terminal. Control characters and invisible formatting characters, such as bidirectional overrides, are shown visibly. |
+| CTX-8 | Cancelling in the editor before transmission closes it and sends nothing (AUTH-10). |
+
+## RED — Redaction
+
+| ID | Requirement |
+|---|---|
+| RED-1 | Redaction replaces the outgoing text itself. It never only hides text on screen. |
+| RED-2 | Redaction uses a replacement pattern. The default pattern is a single asterisk (`*`). |
+| RED-3 | The pattern is repeated and cut off so the result has the same number of characters as the redacted text. Examples: `Password123` with `*` gives `***********`; with `XYZ` gives `XYZXYZXYZXY`. `Hello` with `XYZ` gives `XYZXY`. `AB` with `XYZ` gives `XY`. |
+| RED-4 | An empty pattern is rejected. A pattern containing line breaks or control characters is rejected. |
+| RED-5 | Multiline redaction keeps line breaks. Each line's redacted part is replaced separately. |
+| RED-6 | A "character" is a user-perceived character (an extended grapheme cluster). Redaction never splits one. |
+| RED-7 | The design recognizes that character count, byte length and display width differ, and that length-preserving redaction reveals the original length. |
+| RED-8 | Keyboard shortcuts are provided for redaction, search, undo and redo. The proposed shortcuts are in [ARCHITECTURE.md](ARCHITECTURE.md#keyboard), with their known conflicts. |
+
+## AUTH — Two-step context authorization
+
+| ID | Requirement |
+|---|---|
+| AUTH-1 | Sending captured shell context requires two separate user actions: Approve, then Send to AI. |
+| AUTH-2 | Approve creates an immutable snapshot of the reviewed context. The approved context is read-only. |
+| AUTH-3 | To change approved context, the user returns it to editing, which invalidates the approval. |
+| AUTH-4 | Approval alone never starts an AI request. |
+| AUTH-5 | If the approved context is identical to the original context, Ben shows a warning before sending, and the user must confirm or cancel. Suggested text: "You have not modified or redacted the original command context. By continuing, you confirm that you have reviewed the information and that it contains nothing you wish to keep private from the configured AI provider." |
+| AUTH-6 | The check in AUTH-5 compares the actual outgoing text with the original text. Editing and then undoing every change still counts as unmodified. |
+| AUTH-7 | The design keeps four states distinct: original context, editable context, approved context, and authorization to send. |
+| AUTH-8 | The AI provider integration cannot read shell history directly, and cannot bypass this workflow. |
+| AUTH-9 | An authorization applies to one outgoing request only, and is used up by it. |
+| AUTH-10 | Cancelling before transmission prevents any captured context from being sent. Once transmission begins, cancellation takes effect immediately in Ben and stops further attempts cooperatively (UI-11). The provider may already have received some or all of the context. Keep the possible disclosure visible in the submission record (AUTH-12). |
+| AUTH-11 | The warning in AUTH-5 is always shown. It cannot be turned off (SEC-12). |
+| AUTH-12 | Ben keeps a local record of exactly what context was sent, or may have been sent, in each request, so the user can review it later in the conversation. |
+| AUTH-13 | Automatic retries of a failed request resend exactly the same authorized text, within the same send operation. Sending again after the operation has ended requires the Send to AI action again. |
+| AUTH-14 | Authorization objects cannot be created outside the authorization workflow, and cannot be copied. |
+
+## AIR — AI responses
+
+| ID | Requirement |
+|---|---|
+| AIR-1 | A response contains conversational text and, optionally, a structured list of up to three command choices, the best fit first, each with a short label. |
+| AIR-2 | Ben distinguishes four kinds of response: conversational only, a single command, a compound command, and a script. |
+| AIR-3 | Recommendations come from a structured field in the AI's response. Ben never treats Markdown code blocks in conversational text as recommendations. |
+| AIR-4 | All AI content is untrusted. It is validated before use and rendered safely (SEC-11). |
+
+## CMD — Command recommendations
+
+| ID | Requirement |
+|---|---|
+| CMD-1 | The user can preview a single or compound command recommendation before accepting it. |
+| CMD-2 | Accepting places the command on the shell's command line (SH-5), and nothing else. |
+| CMD-3 | Ben never executes the recommendation (SEC-1). |
+| CMD-4 | Compound commands may contain pipes, conditional operators and several programs. |
+| CMD-5 | Operations too complex to read as one line are recommended as scripts. Ben's instructions to the AI say so. |
+| CMD-6 | A recommendation that fails validation (SH-7), such as one containing a newline, cannot be placed. Ben explains why, and the user may ask for a script instead. |
+| CMD-7 | The key that accepts a recommendation is not Enter, so a repeated or held key cannot execute the placed command. |
+
+## SCR — Script recommendations
+
+| ID | Requirement |
+|---|---|
+| SCR-1 | The AI can return a structured script recommendation. |
+| SCR-2 | Ben shows the complete script in a scrollable Script Editor. |
+| SCR-3 | The user can review and modify the script. |
+| SCR-4 | The user explicitly approves the script. |
+| SCR-5 | Only after approval, Ben writes the script into its private session directory. |
+| SCR-6 | Ben places the script invocation on the command line, for example `bash '/tmp/ben-…/scripts/001.sh'`, under the same rules as commands (SH-5, SH-7, SH-8). |
+| SCR-7 | The user decides whether to run the script. Ben never runs it (SEC-2). |
+| SCR-8 | The Context Editor and the Script Editor share text-editing code where practical. Their authorization rules stay separate. The Context Editor protects information leaving Ben. The Script Editor lets the user inspect instructions coming from the AI. |
+
+## TMP — Temporary script storage
+
+| ID | Requirement |
+|---|---|
+| TMP-1 | Each session has its own private directory, with a name that cannot be predicted. |
+| TMP-2 | On Unix, directories are created with mode `0700` and scripts with mode `0600`. |
+| TMP-3 | Scripts are written only after approval (SCR-5). |
+| TMP-4 | An approved script is never overwritten. Each approval creates a new file. |
+| TMP-5 | Script paths in the placed invocation are quoted safely. |
+| TMP-6 | File creation is protected against predictable names, symbolic link attacks and unsafe replacement. A file is only ever created new, never opened if it already exists. |
+| TMP-7 | The session directory is removed when the session ends normally. |
+| TMP-8 | Directories abandoned by an abnormal exit are detected and removed safely on a later start. Only directories owned by the current user, whose Ben process no longer runs, are removed. |
+| TMP-9 | Cleanup never breaks a script that a running process still needs. Platform behaviour for this is documented. |
+| TMP-10 | Unix permissions and bash behaviour are not assumed on Windows. Platform-specific code is isolated. |
+
+## CFG — Configuration
+
+| ID | Requirement |
+|---|---|
+| CFG-1 | Settings are held in strongly typed structures with built-in defaults where a default makes sense. `ben --help`, `ben get` and `ben set` work without a configuration file, before setup is complete. A normal launch needs a saved `default-model` and API key, and otherwise stops before starting bash with the commands that set them up. |
+| CFG-2 | The user configuration file is `~/.ben.rc`, in TOML. `ben get <property>` prints a saved value, or exactly `<Not Set>`, and `ben set <property> [value]` saves one, asking for it when no value is given. |
+| CFG-3 | Configurable categories may include history limits, the redaction pattern, editor display, key bindings, the AI provider, presentation sizes and whether scripts are enabled. |
+| CFG-4 | The configuration file is parsed as data. It is never executed. |
+| CFG-5 | API credentials are never stored as plain text in the configuration file. |
+| CFG-6 | Key bindings are configurable, including the key that opens the Chat Component. |
+| CFG-7 | Mandatory approval, explicit authorization, the unmodified-context warning, and the ban on automatic execution are not configurable (SEC-12). Settings that would weaken them do not exist. |
+| CFG-8 | An invalid configuration file (not valid TOML, or holding an unknown setting or an invalid value) is reported clearly, naming the file. A normal launch then stops with a nonzero status, and `ben set` leaves the file unchanged. Ben never starts with weaker security. |
+
+## UI — Presentation
+
+Ben actions are keyboard-only (D-18). The status line shows available keys. Confirmations are in-terminal prompts answered with the keyboard.
+
+| ID | Requirement |
+|---|---|
+| UI-1 | The Chat Component is part of the terminal experience, not a separate application. |
+| UI-2 | It has a compact default presentation and an expanded presentation for long conversations. |
+| UI-3 | Responses scroll. |
+| UI-4 | Recommendations are shown in a command or script preview. |
+| UI-5 | An activity indicator is shown while Ben waits for the AI. Waiting never blocks the Shell Component or the Chat Component. |
+| UI-6 | The keyboard moves focus between the Shell Component, the Chat Component, and the preview or editors. |
+| UI-7 | Returning focus to the shell keeps the conversation. |
+| UI-8 | After a full-screen program exits, Ben restores the presentation that was active before it started. |
+| UI-9 | The components are always called the Shell Component and the Chat Component. |
+| UI-10 | Ben is not required to show the Chat Component together with a full-screen program. While one is active, it may use the whole terminal, and the Chat Component key is passed on to it. |
+| UI-11 | The user can cancel a running AI request. Cancelling takes effect for the user immediately. |
+| UI-12 | When Ben exits, it ends AI requests, restores the terminal and removes its private directory without waiting indefinitely. |
+
+## PLAT — Platforms
+
+| ID | Requirement |
+|---|---|
+| PLAT-1 | Ben targets Linux, macOS and Windows. |
+| PLAT-2 | On a platform or shell where a feature is not yet supported, Ben reports this clearly. It never falls back to behaviour that weakens a SEC rule. |
+| PLAT-3 | The minimum supported shell versions are documented, and checked at startup where practical. |
+
+## TEST — Testing
+
+Security-sensitive behaviour is tested below the user interface wherever practical. Each item lists the requirements it covers.
+
+| ID | Behaviour under test | Covers |
+|---|---|---|
+| TEST-1 | General questions are sent with no shell context. | CHAT-2, CHAT-3 |
+| TEST-2 | A conversation continues after the Chat Component is hidden and reopened. Clearing deletes its messages, responses, message timeline entries and any context submissions, preserves shell history and excludes cleared material from later requests. | CONV-1, CONV-2, CONV-4 |
+| TEST-3 | A command is generated after a long conversation, with the earlier turns included. | CHAT-5 |
+| TEST-4 | Captured output is linked to the right execution. | HIST-2, HIST-7 |
+| TEST-5 | History limits and output truncation are applied, including during capture. | HIST-4, HIST-6 |
+| TEST-6 | The redaction pattern is repeated and cut off correctly. | RED-3, RED-4 |
+| TEST-7 | Editing is Unicode-safe, by grapheme cluster. | RED-6 |
+| TEST-8 | Multiline redaction keeps line breaks. | RED-5 |
+| TEST-9 | The original history is unchanged after editing. | HIST-11, CTX-6 |
+| TEST-10 | Modifying context invalidates its approval. | AUTH-3, SEC-9 |
+| TEST-11 | Unmodified context requires the extra confirmation. | AUTH-5 |
+| TEST-12 | Editing and then undoing every change still requires the confirmation. | AUTH-6 |
+| TEST-13 | With the recording provider and controlled transport, cancellation before transmission sends no context, including at the pre-send warning. Once transmission starts, cancellation returns the UI to idle, ignores late results, prevents subsequent retry attempts and preserves a record of possible disclosure. | AUTH-10, AUTH-12, CTX-8, UI-11 |
+| TEST-14 | Context cannot be sent without authorization. | SEC-6, AUTH-8 |
+| TEST-15 | Context from an earlier request is not sent again. | CONV-6, CONV-7, AUTH-9 |
+| TEST-16 | Terminal control sequences are handled safely in storage, the editors and the chat. Capture redacts the session token before retaining or storing output. Test each split within a token across consecutive PTY chunks, including one-byte chunks, and confirm that stored output and the context derived from it contain no token. | HIST-9, CTX-7, AIR-4 |
+| TEST-17 | Placing a command never executes it, and invalid command text is rejected. | SH-5, SH-7, SEC-3 |
+| TEST-18 | A script file is created only after approval. | SCR-5, TMP-3 |
+| TEST-19 | Placing a script invocation never executes it. | SCR-6, SCR-7 |
+| TEST-20 | The private directory is created securely and cleaned up. | TMP-1 to TMP-9 |
+| TEST-21 | Unsupported platforms and shells behave as documented. | PLAT-2 |
+| TEST-22 | Line-editing keys are never sent while a program is running. With shell focus, the activation key opens Chat only at the prompt outside bracketed paste and passes through unchanged while executing, in the unknown state or within a paste. | SH-4, SH-8 |
+| TEST-23 | Forged Ben messages in command output are rejected. The session token is absent from the environment and arguments of bash and external programs it launches, including under `set -a`. Bash subshells may retain the unexported variable. Its one-time file is deleted before `~/.bashrc` runs. A missing or invalid token file disables the integration. | SEC-10, SH-10 |
+| TEST-24 | A retried request sends a byte-identical body. Sending after a failure needs a new Send to AI action. | AUTH-13 |
+| TEST-25 | Authorization objects cannot be copied or built outside the workflow (compile-time checks: `static_assert` on type traits, and build tests that must fail to compile). | AUTH-14 |
+| TEST-26 | The context in the request body equals the approved text, byte for byte. | CTX-2, SEC-8 |
+| TEST-27 | Later requests do not contain context authorized for earlier requests. Earlier AI responses do appear. | CONV-7, CONV-8 |
+| TEST-28 | AI requests do not block input or display, can be cancelled, and do not delay exit. | UI-5, UI-11, UI-12 |

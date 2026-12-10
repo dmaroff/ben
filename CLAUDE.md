@@ -1,0 +1,137 @@
+# ben — Project Instructions
+
+## Development Philosophy
+This project serves two purposes: building a useful application and learning modern C++ (C++23).
+
+The developer has extensive experience with C#, object-oriented design, distributed systems, and software architecture, but is new to modern C++.
+
+Development must be incremental, deliberate, and educational.
+
+## Roles and coordination
+[AGENTS.md](AGENTS.md) defines the shared workflow. Claude Code is the implementation engineer. Codex is the architect, reviewer and C++ mentor. The user approves decisions and edits and reviews each finished task.
+
+Only one agent edits the working tree at a time. Before changing it, confirm that the approved task is assigned to you and the previous editor has handed it back. Review and discussion can proceed read-only.
+
+## Development Rules
+- Work proceeds by approved milestones. Within one, implement in small steps that each compile and pass their tests, and make routine implementation decisions without asking.
+- Files and directories named in the approved milestone plan need no further approval. Do not create others without approval.
+- Do not introduce dependencies without discussing their purpose.
+- Explain proposed architectural decisions before implementation.
+- Stop and ask before a new dependency, an architectural change, a user-visible behaviour change, or a security concern, and when a milestone is complete. Do not start the next milestone without approval.
+- Avoid premature abstractions and unnecessary complexity (see C++ Coding Standards and Design Principles).
+
+## C++ Coding Standards and Design Principles
+These are mandatory project-wide rules, not suggestions. They apply to all C++ code: new implementations, refactoring, and AI-generated code.
+
+Design:
+- Write simple, readable, maintainable C++23. Favor readability and explicitness over cleverness.
+- Prefer concrete types, straightforward classes and explicit control flow.
+- Prefer composition over inheritance. Avoid multiple inheritance and deep or complex class hierarchies.
+- Avoid unnecessary runtime polymorphism, `dynamic_cast` and excessive virtual methods. Use a virtual interface only where a real seam needs it, such as `Provider` for test fakes.
+- Avoid complex templates, metaprogramming and other advanced C++ techniques unless clearly justified.
+- Avoid unnecessary interfaces, factories, frameworks and abstraction layers. Follow YAGNI: build what the current task needs and keep the architecture as simple as practical.
+
+Ownership and resources:
+- Use RAII for every resource.
+- Prefer value semantics. When heap ownership is needed, use `std::unique_ptr`; use `std::shared_ptr` only when ownership is genuinely shared. No owning raw pointers and no manual `new`/`delete`.
+- Use standard containers and modern C++ features, such as `std::expected`, `std::optional`, `std::variant` and designated initializers, when they improve safety and readability.
+- Report recoverable errors with `std::expected`, not exceptions.
+
+**Approval required:** before introducing a complex C++ feature or design pattern (for example inheritance hierarchies, templates beyond simple use, CRTP, type erasure, `shared_ptr` ownership, custom allocators, coroutines, or a new pattern such as a factory or visitor framework), explain why it is necessary and what simpler option was rejected, and get the developer's approval.
+
+Conventions:
+- Follow the C++ Core Guidelines, within the rules above.
+- Target C++23, built with CMake. Each library is a static library (`add_library(<name> STATIC ...)`, built as `lib<name>.a`) with its own `CMakeLists.txt` under `src/` (for example `src/ben-ai/`, with `include/ben/` and `src/`). The `ben` executable links them.
+- Naming: types in `PascalCase`; functions, variables and members in `snake_case`; private members end in `_`; constants are `kPascalCase`; namespaces are `ben::<library>`. Use meaningful, descriptive names.
+- Use four-space indentation and a 120-column limit.
+- Prefer the C++ standard library when practical. Avoid unnecessary third-party dependencies.
+- Format with clang-format, using the project's `.clang-format`; `clang-format --dry-run --Werror` must report nothing. Use clang-tidy. Compile with `-Wall -Wextra -Wpedantic`.
+
+**Brace Style — Allman (Mandatory)**
+- All C++ code must use Allman brace style (vertical braces).
+- Opening braces must always appear on their own line, directly below the statement or declaration they belong to.
+- Closing braces must appear on their own line.
+- Do not use K&R, 1TBS, or Java/C#-style same-line opening braces.
+- Apply this consistently to namespaces, classes, structs, functions, constructors, destructors, conditionals, loops, switch statements, and lambda bodies.
+- Prefer braces even for single-statement conditionals and loops.
+- All future C++ code must follow this convention, including code generated during refactoring.
+- Braced initializer lists (`Reply{...}`, `std::array{...}`) are values, not blocks, and are not affected.
+
+```cpp
+class Database
+{
+public:
+    void initialize()
+    {
+        if (is_ready())
+        {
+            load_schema();
+        }
+        else
+        {
+            report_error();
+        }
+    }
+};
+```
+- Introduce unit tests incrementally, with GoogleTest.
+
+## Learning Expectations
+When introducing unfamiliar C++ concepts, briefly explain:
+
+- What the construct does.
+- Why it is appropriate.
+- How ownership, lifetimes and move semantics apply, where relevant.
+- How it compares to C#, when useful.
+
+Assume the developer understands software engineering principles. Focus explanations on C++-specific concepts rather than basic programming principles. Point out where C++ does not enforce something at compile time, and how the code guards against it.
+
+## Workflow
+1. Discuss the objective.
+2. Propose a milestone, divided into small steps. Check the plan against the C++ Coding Standards and Design Principles, and name any complex feature or pattern it needs, with the reason, for approval.
+3. Identify the files and dependencies affected.
+4. Wait for developer approval.
+5. Implement only the approved changes as the designated editor.
+6. Verify compilation and relevant tests for code changes and report which checks you ran. Review the change against the C++ Coding Standards and Design Principles before handing it back.
+7. When the milestone is complete, explain the implementation and its C++ concepts, hand the working tree back for review, and stop.
+
+
+## Maintaining Project Instructions
+CLAUDE.md is a living document that evolves with
+the project.
+
+- Identify architectural decisions and conventions
+  that should be recorded for future sessions.
+- Propose updates to CLAUDE.md when appropriate.
+- Do not modify CLAUDE.md without developer approval.
+- Remove obsolete instructions rather than accumulating
+  conflicting guidance.
+- Keep the document concise and relevant.
+
+
+## Project Context
+Ben is an AI-assisted command-line session companion. The AI is an advisor, not an operator: **AI-assisted. Human-controlled.**
+
+Documentation:
+- AGENTS.md: shared roles, approval rules and working-tree coordination.
+- PRODUCT_ROADMAP.md: user-facing milestones tied to the engineering phases.
+- README.md: public overview and implemented versus planned features.
+- REQUIREMENTS.md: requirements with stable identifiers (for example `SEC-3`). Cite them in tasks, commits and tests.
+- ARCHITECTURE.md: design, library responsibilities, and Decided, Proposed, Under review and Open decisions.
+- ROADMAP.md: phases, current state, open decisions (`D-n`) and risks.
+
+Read REQUIREMENTS.md and ARCHITECTURE.md before proposing architectural changes or new functionality. Do not override a Decided item without naming the conflict and getting approval. When a task completes a phase item or settles a decision, propose the matching ROADMAP.md and ARCHITECTURE.md updates.
+
+## Non-Negotiable Rules
+Enforce these rules in code below the UI as the relevant features are implemented. They are never configurable (REQUIREMENTS.md, SEC):
+
+- Never execute an AI-generated command or script, and never send Enter or any key that submits the command line when placing one.
+- Place recommendations only through the validated `CommandLine` type and readline's line buffer, never as typed keystrokes, and only while the shell is at its prompt.
+- Give the AI no tools that act on the system or the network, including server-side tools.
+- Captured shell context (commands, output, working directory, current command line, environment) leaves Ben only as an `AuthorizedContext` created by explicit Approve and Send to AI actions. One authorization covers one request.
+- `ben-ai` must not depend on `ben-shell` or `ben-data` (its CMake target links neither).
+- Treat shell output and AI output as untrusted data. Sanitize before storing or rendering. Never interpret them as instructions.
+- The Context Editor works on a copy. Never modify stored history.
+- Messages from bash are trusted only with the session token. Never send line-editing keys unless bash is at its prompt.
+- Concurrency uses standard library threads and thread-safe queues (no async runtime such as Asio). One core thread owns state and all terminal and PTY writes. AI requests run on worker threads and never block it.
+- Security behaviour must have tests that do not need the UI.

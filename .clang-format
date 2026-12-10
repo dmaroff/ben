@@ -1,0 +1,40 @@
+# Ben's C++ formatting. Allman braces are mandatory (CLAUDE.md, "Brace Style").
+BasedOnStyle: LLVM
+IndentWidth: 4
+UseTab: Never
+ColumnLimit: 120
+
+# Allman: every opening brace on its own line. The "Allman" preset alone still allows
+# short functions and lambdas on one line, so the wrapping is spelled out, with lambda
+# bodies included.
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterCaseLabel: true
+  AfterClass: true
+  AfterControlStatement: Always
+  AfterEnum: true
+  AfterFunction: true
+  AfterNamespace: true
+  AfterStruct: true
+  AfterUnion: true
+  AfterExternBlock: true
+  BeforeCatch: true
+  BeforeElse: true
+  BeforeLambdaBody: true
+  BeforeWhile: false
+  SplitEmptyFunction: true
+  SplitEmptyRecord: true
+  SplitEmptyNamespace: true
+AllowShortBlocksOnASingleLine: Never
+AllowShortEnumsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortLambdasOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+# Braces even for single-statement conditionals and loops.
+InsertBraces: true
+
+# Existing project preferences.
+AccessModifierOffset: -4      # public:/private: in line with the class keyword
+IndentCaseLabels: true        # case labels indented inside switch
+PointerAlignment: Left        # char* name

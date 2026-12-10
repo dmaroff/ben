@@ -1,0 +1,768 @@
+# Ben Architecture
+
+Status labels:
+
+- **Decided** means agreed, and implemented or ready to implement.
+- **Proposed** means the direction is recommended but not yet approved, or needs prototyping.
+- **Under review** means an earlier decision that conflicts with the requirements. The conflict and a recommendation are given. The decision stays in force until the developer resolves it.
+- **Open** means no decision yet. Open decisions are tracked in [ROADMAP.md](ROADMAP.md#open-decisions) as `D-n`.
+
+**Implementation.** Ben is written in C++23 and built with CMake (D-22). Where a design is already implemented, this document says so and names the code; every other Decided item is ready to implement, and the tests it lists are the tests it needs. Where C++ cannot enforce a rule at compile time, this document says how Ben enforces it instead. Third-party libraries are listed in [C++ libraries](#c-libraries). Current progress is in [ROADMAP.md](ROADMAP.md#current-state).
+
+Requirement identifiers, such as `SEC-3`, refer to [REQUIREMENTS.md](REQUIREMENTS.md). The product vision is in [README.md](README.md).
+
+## Purpose
+
+Ben is an AI-assisted command-line session companion. It runs the user's shell inside a pseudo-terminal (PTY), observes the session locally, and provides a Chat Component on request. The AI is an advisor. It never operates the shell.
+
+## Security Model
+
+This section explains how the SEC requirements are enforced by structure, not only by user interface behaviour.
+
+### Trust boundaries
+
+| Source | Trust | Handling |
+|---|---|---|
+| User keystrokes | Trusted | Relayed to the shell, or handled by Ben's own components. |
+| Shell output (PTY) | Untrusted (SEC-10) | Displayed through the terminal as before. Stored only after sanitizing (HIST-9). Ben messages inside it are accepted only with the session token. |
+| Captured history | Sensitive | Stays local (HIST-10). Leaves Ben only as an `AuthorizedContext`. |
+| AI responses | Untrusted (SEC-11) | Rendered after sanitizing. Recommendations are validated before use and never executed. |
+| Configuration file | Trusted data | Parsed as TOML, never executed (CFG-4). Security rules are not represented in it (CFG-7). |
+
+### Enforcement points
+
+1. **No execution path (Decided).** The only route from AI output to the shell is `CommandLine`, a validated type that rejects unsafe text instead of changing it (SH-7). Ben places a `CommandLine` through readline's line buffer (`READLINE_LINE`), never by typing it as keystrokes. Readline's line buffer cannot run anything until the user presses Enter (SEC-1, SEC-3).
+2. **Single PTY writer (Decided).** One owner, on the core thread, writes to the shell's input. It forwards user keys, and sends only the fixed line-access trigger keys of its own. It sends those only while the shell is at its prompt (SH-8), and holds user keys until the operation completes. It has no function that writes arbitrary bytes on Ben's behalf.
+3. **Dependency boundary (Decided).** `ben-ai` does not depend on `ben-shell` or `ben-data`. Its CMake target does not link them and its headers do not include theirs, so it cannot read history or the shell, and cannot bypass authorization (AUTH-8). C++ does not stop a source file from including another library's header, so a build check fails if `ben-ai` includes a `ben-shell` or `ben-data` header or links either target.
+4. **Type-level authorization (Decided).** An outgoing request can contain shell context only as an `AuthorizedContext`. That type cannot be built outside `ben-ai`'s authorization module, cannot be copied, and is moved into exactly one send operation (AUTH-9, CONV-6). See [Context Authorization](#context-authorization).
+5. **No AI tools (Decided).** Requests declare no tools of any kind, including provider-side tools such as web search, web fetch and code execution. Instructions planted in shell output could otherwise use them to send data out (SEC-4).
+6. **Authenticated control channel (Decided).** Messages from bash to Ben carry a per-session token. See [Session token](#session-token).
+7. **Not configurable (Decided).** The configuration types have no fields for the SEC rules (SEC-12, CFG-7).
+
+Limits of enforcement: the type system controls how values are built and moved. In C++ a moved-from object still exists and can be used, so the authorization types also check at run time that they have not been moved from (see [Context authorization](#context-authorization)). Neither language can stop Ben's own code from copying captured text into an ordinary user message string. That remains a review and test responsibility (TEST-14, TEST-15). The dependency boundary in point 3 keeps the code where that mistake is possible small: only the binary sees both the history and the AI client.
+
+## Process Model
+
+- **Decided:** Ben runs as an application started from the user's login shell, not as the login shell itself. Bash stays the login shell, so profile loading and login behaviour are unchanged. Making Ben the login shell is deferred until it is stable enough to replace bash.
+- **Decided:** Ben wraps a single, long-lived bash process. Environment variables, aliases, functions, history and the working directory persist across commands, exactly as they do in a normal bash session.
+- **Decided:** Ben does not parse or execute shell syntax. Bash handles pipes, redirection, globbing, job control and expansion.
+- **Decided:** Ben does not echo the command line. Bash echoes it, so Ben's output matches a normal bash session.
+- **Decided:** Ctrl+C is forwarded to bash. It stops the running command and Ben stays open. Ben does not exit on Ctrl+C.
+- **Decided:** Command output is streamed as it arrives, character by character. It is not buffered by line.
+- **Decided:** Bash runs inside a PTY (POSIX `forkpty`), with the terminal in raw mode (`termios`). Window size changes are passed on (`SIGWINCH`). On `SIGTERM` or `SIGHUP`, bash is stopped and the terminal is restored.
+- **Decided:** Bash starts with `--init-file`, pointing at Ben's integration script. The script takes the session token first, then reads the user's `~/.bashrc`, then installs Ben's bindings.
+- **Proposed:** Ben reads execution metadata through hidden escape sequences emitted by bash. See [Execution Capture](#execution-capture).
+
+## Sessions
+
+- **Decided:** One Ben process owns one session, and the session's database lives only as long as that process.
+- **Proposed:** One session has at most one active conversation at a time. Starting a new conversation ends the current one (CONV-3).
+- **Open:** Whether Ben will later manage several sessions at once, such as tabs or split shells. The design should not block it, but no registry is built yet.
+
+## Runtime and Concurrency
+
+- **Decided:** Ben uses standard library threads and channels, with no async runtime: `std::thread` (or `std::jthread`) and a small bounded queue guarded by `std::mutex` and `std::condition_variable`, not Asio. Ben has a handful of long-lived blocking sources (keyboard, PTY, signals) and at most one AI request at a time. Threads model that directly, with no runtime dependency.
+- **Decided:** One core thread owns the application state: the SQLite connection, the conversation, the prompt state, the focus, the single PTY writer, and all writes to the real terminal. Other threads only produce events and send them to the core thread over one channel. This keeps the SQLite connection, which must not be shared between threads, on one thread, puts every security decision in one place, and keeps shell output and Ben's own drawing in order. In C# terms, it resembles one consumer reading a `Channel<T>`, or a UI thread with a `SynchronizationContext`.
+
+  | Thread | Lifetime | Sends to the core thread |
+  |---|---|---|
+  | Keyboard reader | Session | Raw input bytes |
+  | PTY reader | Session | Output chunks, with Ben messages already separated out |
+  | Signal handler | Session | Resize and termination signals |
+  | AI worker | One AI request | Progress, the final response, or an error |
+
+- **Decided (Phase 1, task 5, step 1):** the main thread is the core. The keyboard reader and the PTY reader send it `Input`, `Output` (already filtered) and `OutputClosed` events over a bounded channel of 64 events, so a producer waits when the core falls behind. When bash's output ends, the PTY reader sends any bytes still held by the filter, then `OutputClosed`. At first the signal handler does not use the channel: it resizes the PTY and stops bash directly, which ends the output and so the core loop.
+- **Decided: a core-owned PTY writer thread.** A write to the PTY blocks once about 17 KB of input is waiting unread (measured on Linux: 16,896 bytes in canonical mode, 20,480 in raw mode), which happens whenever the running program does not read its input. If the core wrote directly, a large paste while a program prints continuously would block the core, the bounded channel would fill, and the program would block on its output: Ben would freeze. So the core sends the bytes to a small writer thread instead. Only the core can do so: the handle, `PtyInput`, is move-only, is created only by `spawn_pty_writer`, and is moved into the core loop. The core still decides every write and their order, so it remains the single PTY writer. A blocked write stalls only the writer thread, and output keeps being displayed. Its queue is unbounded, but holds only what the user types or pastes.
+
+- **Decided:** The core thread waits on its queue with a timeout, so it also wakes on a timer to animate the activity indicator (UI-5) and to expire line-operation timeouts.
+- **Decided (D-20): terminal input by focus.**
+  - While the Shell Component has focus, keyboard input passes through as raw bytes, unchanged. Converting the bytes to key events and back would lose information, for example in bracketed paste and mouse reports.
+  - Ben recognizes its activation key in that byte stream only while the prompt state is `AtPrompt`, that is, while bash is reading a command line. In every other state (`Executing`, `Unknown`) the key is forwarded to the program like any other byte. An interactive program that owns the terminal (`vim`, `less`, `python`, `ssh`, `tmux`) therefore always receives it (D-17). Only token-authenticated messages change the prompt state, so output cannot trick Ben into intercepting keys.
+  - Inside a bracketed paste, the key is never intercepted. SH-4 permits opening Chat from shell focus only under these prompt-state and paste rules.
+  - While one of Ben's components has focus, Ben decodes the keys itself (how is open for Phase 2).
+  - **Preview deviations (temporary, Chat preview).** D-20 itself is unchanged. While the preview exists, and only when it is turned on:
+    - The activation key is `Ctrl+]`, not the documented default `Ctrl+Space` (see "Execution Capture"). Which key is permanent is open.
+    - Readline, not Ben, recognizes the key at the prompt and reports it. Ben recognizes it in the byte stream only to start holding input, under the same rules (`AtPrompt`, outside a bracketed paste), and only after bash has said the key is bound.
+    - The preview's input comes from the raw keyboard reader, and the preview decodes its few keys itself. A separate event reader that reads standard input on its own would compete with that single reader. How Ben's components decode keys is open for Phase 2.
+
+### AI requests never block the terminal
+
+- **Decided:** Each AI request runs on its own worker thread. The core thread hands the worker the prepared request, a cancellation flag (a `std::stop_token`, or a shared `std::atomic<bool>`) and a channel sender, then returns to its event loop at once. The shell and the Chat Component stay responsive while the request runs.
+- **Decided:** One request at a time per conversation. While it runs, the user can keep typing the next message, and can cancel. Sending is disabled until the request ends.
+- **Decided: streaming transport.** Requests use the Messages API's streaming mode (server-sent events). The worker reads the response body incrementally through the HTTP library (libcurl), and parses the event lines itself. No event-stream parsing library is needed: each event is one line with a `data:` prefix, holding a JSON value. Streaming is used for cancellation and for long responses, which would otherwise hit read timeouts. The Chat Component still shows the response only once it is complete and validated (D-11). Showing text while it arrives can be added later without changing the transport.
+- **Decided: cancellation.** Cancelling takes effect for the user immediately. The core thread marks the request cancelled, returns the Chat Component to idle, and from then on ignores any event carrying that request's identifier. Cancellation before transmission prevents the request from being sent. The worker checks the flag at the transmission boundary, before retry attempts, during retry waits and between stream events. Once transmission begins, cancellation is cooperative. The worker drops the response and closes the connection when it observes cancellation. The provider may already have received data or begun processing it (AUTH-10, TEST-13). The worst-case delay before the connection closes is the time to the next stream event, or the read timeout. The API sends periodic `ping` events, which keeps this delay short.
+- **Decided: orderly shutdown.** When Ben exits, the core thread:
+  1. sets every worker's cancellation flag;
+  2. waits briefly (bounded, about one second) for workers to report;
+  3. restores the terminal and removes the session directory, whether or not the workers have finished;
+  4. exits.
+
+  A worker that is still blocked in a read ends with the process. Results that arrive during shutdown are never stored: once the core thread has dropped its receiver, the worker's send fails and the worker stops.
+
+## Shell Integration
+
+### Readline line access
+
+- **Decided:** Ben reads and replaces bash's command line through two key bindings in `shell/readline-integration.bash`. `Ctrl+X Ctrl+A` sends the current line. `Ctrl+X Ctrl+B` replaces it. Ben writes a command (`read <n>` or `replace <n> <hex>`) to a named pipe, then sends the key. Bash replies with an OSC 7777 message carrying the request number, the line as hex, and the cursor position.
+- **Decided (Phase 1, task 5, step 2): non-blocking requests, owned by the core.** `LineAccess` never waits, and the core loop owns it. `start_read` and `start_replace` write the command and then the key, and record one pending request with a deadline. The key goes through `PtyInput`, the same queue as the user's keys, and is sent only if the command was written, so a key never reaches bash without its command. A closed writer queue is reported as a write error. A second request while one is pending is refused (`Busy`). `handle_payload` checks the deadline first, so an expired request cannot succeed. It then completes the request only with an authenticated, well-formed reply carrying its number. While a request is pending, the core waits for events no longer than its deadline, and checks the deadline after every event, so continuous output cannot postpone a timeout. If bash's output ends while a request is pending, the request ends at once as `ShellExited`. The first caller is the Chat Component.
+- **Decided: suspension after a timeout.** Once a request's key has been handed off, Ben cannot take it back: it may wait in the writer queue, in a blocked write, or in the terminal's input buffer. So when a request times out, or its key cannot be handed off, line requests are suspended for the rest of the session. Every later request fails with `Suspended` and sends nothing. A late reply, even an authenticated one, does not resume them, and the command pipe is not drained.
+- **Limitation (review before adding a live replacement caller):** bash can still act on a delayed key. If a replace request times out and its key reaches readline later, bash still finds the command in the pipe and replaces the line, possibly after the user has typed something else. An authenticated late reply would show that this happened, but nothing can undo the edit. The request number identifies the reply; it does not prevent the edit. `start_replace` therefore gets no caller until this is reviewed. Revisit this before Phase 4 places commands. A delayed key that reaches a program instead of readline is a separate risk, handled by prompt-state tracking (task 6).
+- **Decided (implemented in `ben-shell`, `src/readline/filter.hpp`):** The output filter removes well-formed OSC 7777 messages from the display. Anything malformed passes through unchanged, so no output is lost silently. A well-formed message with a wrong or missing token is still removed from the display, and its content is discarded.
+- **Decided: vi mode.** Bindings are installed in the `emacs`, `vi-insert` and `vi-command` keymaps explicitly. `bind -x` without `-m` binds only the current keymap, so users with `set -o vi` would otherwise lose the bindings in command mode. Tests cover all three keymaps, including after switching modes at the prompt.
+- **Decided: bash version check** (implemented in `ben-shell`, `src/bash_version.hpp`, and called first by `run`). The first thing `run` does is check the bash version. It runs `bash --norc --noprofile -c` to print `BASH_VERSINFO` and `BASH_VERSION`, with `BASH_VERSINFO` read for the comparison and `BASH_ENV` removed from its environment. Below the minimum, Ben exits with status 1 before it reads the terminal size, creates the session directory or token file, or enters raw mode (PLAT-3). The messages are `bash was not found. Ben needs bash 4.4 or later on PATH.` and `bash <version> is too old. Ben needs bash 4.4 or later. Install a newer bash and put it first on PATH.` The integration script checks the same minimum as a backstop, in case a different `bash` is started than the one checked. On an older bash it prints `ben: shell integration disabled: bash <version> is older than 4.4`, still reads `~/.bashrc`, and returns before the newer syntax is parsed, so nothing is opened or bound. The minimum is 4.4: `READLINE_LINE` needs 4.0, `{var}<>` file descriptor allocation needs 4.1, and `local -` and `PS0` need 4.4. Tested: the version boundary (3.2 and 4.3 rejected, 4.4 and 5.0 accepted, unparsable output rejected), both messages (a missing program and a stand-in old bash), programs that cannot run or do not answer, and the installed bash. The script's backstop can only be reviewed, unless a bash older than 4.4 is installed.
+- **Decided: the cursor is a byte offset in the protocol.** Observed on bash 5.2.21 under `C.UTF-8`: `READLINE_POINT` counts characters in the active locale, not bytes. With the cursor before the `a` of `é€a`, bash reports 2, while the byte offset is 5. Only bash knows its locale, so the integration script converts, and the protocol and `BashLineMessage::cursor` stay in bytes:
+  - when sending, the script takes the text before the cursor in the active locale (`${READLINE_LINE:0:READLINE_POINT}`), then measures it under a function-local `LC_ALL=C`, where `${#var}` counts bytes. Bash restores the locale when the function returns;
+  - when replacing, it sets `READLINE_POINT` to the new line's length in characters (`${#line}`), which puts the cursor at the end.
+
+  A test with `LC_ALL=C.UTF-8` must check both directions (5 mid-line, 6 at the end after replacing `é€a`), and fail if another bash version behaves differently. In the C locale, readline by default treats bytes above 0x7F as Meta keys, so non-ASCII text cannot be typed there.
+
+### Session token
+
+**Threat model.** The attacker controls bytes that appear in the PTY's output, but cannot run code as the user. Examples include:
+
+- a file shown with `cat`;
+- a crafted commit message in `git log`;
+- a malicious file name;
+- an HTTP response printed by `curl`;
+- output from a remote host reached through `ssh`.
+
+Without authentication, such output could forge Ben's messages:
+
+| Forged message | Effect |
+|---|---|
+| A reply to a read request | A false "current command line". It would appear in the Context Editor, where the user sees it. |
+| A `prompt` message | Ben believes bash is at its prompt while a program runs. Ben would then send its trigger keys into that program, breaking SH-8. |
+| Boundary messages | Output linked to the wrong execution, and false exit codes or working directories in the history. |
+
+Request numbers are sequential, so they offer no protection.
+
+**Out of scope.** Code running as the same user. Such code can read Ben's session directory, write to the terminal, or attach a debugger where the system allows it. The token does not and cannot defend against it. Ben is not a sandbox.
+
+**Design (Decided).**
+
+1. Ben generates 128 random bits for each session from the operating system's secure random source (`getrandom(2)` on Linux), encoded as 32 lowercase hex characters. If generation fails, Ben does not start bash.
+2. **Delivery through a one-time file (D-16).** `SessionToken::deliver` writes the token and a newline to `session-token` in the session directory through `SessionDir::create_private_file`: exclusive creation (`O_CREAT | O_EXCL | O_NOFOLLOW`, so an existing file or symbolic link is never opened), mode `0600`, inside the `0700` directory. Bash receives only the file's path, in `BEN_SESSION_TOKEN_FILE`. The token is never in an environment variable or a command-line argument. If the file cannot be created, Ben does not start bash. The file is only a delivery mechanism: Ben and bash keep the token in memory for the whole session.
+3. **Bash takes the token before anything else runs**, in `__ben_take_token`, before sourcing `~/.bashrc`:
+   - tracing (`set -x`) and automatic export (`set -a`) are turned off for the function (`local -` restores them afterwards);
+   - the path must name a regular file, not a symbolic link;
+   - the token is read with a redirection (`read < file`), by bash itself, so no other program sees it;
+   - it must be exactly 32 lowercase hex characters;
+   - the file is deleted (`rm -f`), and the deletion is checked;
+   - only then is the token stored in `__ben_session_token`.
+
+   The variable is then made unexported (`export -n`, which also holds under `set -a`) and read-only (`readonly`), so `~/.bashrc` cannot change or unset it. `BEN_SESSION_TOKEN_FILE` and `BEN_COMMAND_FIFO` are unset, so Ben's variables do not enter the environment of external programs launched by bash. Bash subshell execution contexts can still retain unexported variables (limitation 2). All of Ben's names in bash start with `__ben_`, and none is exported, even when `set -a` is on. Bash exports functions under `set -a` too, so the script un-exports its functions as well (`export -nf`).
+4. **Initialization fails closed.** If any step in point 3 fails, bash prints `ben: shell integration disabled: <reason>` (never the token or the file's contents), leaves the token empty and read-only, does not open the command pipe, and installs no bindings. Bash then neither sends nor accepts Ben messages. Ben's pipe writes are non-blocking, so with no reader they fail at once with an error instead of waiting, and every reply is authenticated, so nothing unauthenticated is ever accepted. A file that does not hold a valid token is left in place: bash deletes only what it has read successfully, and the session directory's removal takes the rest. When `LineAccess` is wired into `run` (Phase 1, task 5), such an error must be reported as "the shell integration is unavailable".
+5. Every message bash sends starts with the token: `token=<hex>;request=<n>;line=<hex>;point=<n>`. The output filter removes every well-formed message from the display, whatever its token. `SessionToken::authenticate` checks the token, which must be the first field. It is the only way to create an `AuthenticatedPayload`, and `BashLineMessage::parse` accepts only that type. Forged, malformed and unauthenticated messages are therefore discarded before parsing, and cannot change any state. Request numbers still pair each reply with its request, and stale replies are discarded as before.
+6. Pipe commands carry the token too (`<token> read <n>`), and bash ignores commands without it. The pipe is already private (`0600` in a `0700` directory), so this is defence in depth.
+7. The token never leaves `SessionToken` except to bash. The type has no output of its contents (no `std::formatter`; its `operator<<` prints `SessionToken(<hidden>)`), and it cannot be copied (deleted copy constructor and copy assignment), so it cannot be logged, put in an error message or copied by accident. Errors from `deliver` come from the file system and name no contents. `SessionToken::redact` replaces the token with a placeholder. Execution capture is planned for Phase 5. It must redact tokens in the output stream before buffering history or storing it, including tokens spanning PTY chunks (TEST-16). The redaction helper alone does not provide this guarantee.
+8. **The token is never printed outside a message.**
+   - Bash expands the token only inside functions that turn off tracing first (`local -; set +x`), so `set -x` in `~/.bashrc` cannot print it. Top-level code, which may be traced, tests only its length (`${#__ben_session_token}`).
+   - Bash sends no reply for a line over 8000 bytes. The hex-encoded message would exceed the filter's 16 KiB limit, and the filter displays oversized messages unchanged, token included.
+   - Pipe fields are read straight from the pipe, not through a here-string, which bash may back with a temporary file.
+
+**Verification (TEST-23).** The tests needed:
+- Unit tests: generation, the hidden printed form, delivery (a `0600` file holding the token, only its path passed, the token in no variable or argument of the command, an existing file never replaced and the error free of the token), exclusive private file creation that never writes through an existing file or link, authentication against missing, empty, different, shortened, extended, uppercase and misplaced tokens, redaction, and `LineAccess` with forged, wrong-token, malformed, fragmented (one byte per chunk) and stale replies.
+- Against real bash:
+  - the token file is gone before `~/.bashrc` runs;
+  - the variable is read-only and unexported, and `~/.bashrc` cannot replace or unset it;
+  - external programs do not receive the token, Ben's variables or Ben's functions through the environment, whether started from `~/.bashrc` or from the prompt, with and without `set -a` (also turned on through `SHELLOPTS` before the script runs). This is checked with `env`, with `/proc/self/environ` on Linux, and with `${__ben_session_token-unset}` in a child bash;
+  - the token is not in bash's arguments (`ps`, `/proc/<pid>/cmdline`) or initial environment (`/proc/<pid>/environ`);
+  - setup fails closed, with a reason and without the token, when no file is given, the file is missing, it is a symbolic link, or its contents are not a valid token (empty, too short, too long, uppercase, extra text). Ben's read then fails with an error, and the key does nothing;
+  - output that imitates replies (`cat` of a crafted file) is ignored and hidden;
+  - pipe commands without the token, or with a wrong one, are ignored;
+  - `set -x` does not reveal the token, including through top-level code such as `[ -n "$__ben_session_token" ]`, which would be traced;
+  - an oversized line is not sent.
+- A Linux test records the same-user exposures below. If they change, the test fails and this section must be updated.
+- Observed on Linux (kernel 6.8, Yama `ptrace_scope` 1): a program started from the shell can open `/proc/<bash pid>/environ` but not `/proc/<bash pid>/mem`.
+
+**Environment variable versus one-time file, compared on Linux.**
+
+| | Environment variable | One-time file (chosen) |
+|---|---|---|
+| Inherited by programs started from the shell | No, after `unset` | No |
+| Readable later by programs started from the shell | Yes, through `/proc/<bash pid>/environ` and `ps e`, for the whole session | No. The file is gone. Bash's memory needs ptrace access, which Yama (`ptrace_scope` 1, the default on Ubuntu and others) denies to programs that are not bash's ancestors |
+| Readable by other processes of the same user | Yes, for the whole session | Only during the few milliseconds before bash deletes the file, or through ptrace where allowed |
+| Readable by other users | No | No (`0600` in a `0700` directory) |
+| Written to a file system | No | Yes, briefly. In the system temporary directory, which may be on disk (it is on the developer's machine), until bash deletes it. A crash before deletion can leave it behind |
+| Held in bash's memory | Yes | Yes |
+| Works where `/proc` and Unix environment semantics do not apply | The value must cross every process boundary | Only a path crosses. See the platform notes below |
+
+The file trades a short-lived file for a session-long, readable environment entry. The remaining file-system exposure is reduced further once the session directory moves to `$XDG_RUNTIME_DIR` (in memory, per user) as already planned for TMP.
+
+**Limitations.**
+
+1. **A short window on the file system.** Between Ben writing the file and bash deleting it, which is the start of bash's initialization, the token is in a file that the same user can read. Where the session directory is on disk, the data may reach the disk before deletion. Deleting a file does not erase its blocks. Phase 8 plans to prefer `$XDG_RUNTIME_DIR` on Linux when available. This reduces disk exposure on systems where that directory is backed by memory.
+2. **The shell itself can reveal it.** Subshells, command substitutions and pipelines are copies of bash, so they hold unexported variables too. `set` and `declare -p` print all shell variables, including the token, to the screen. These are actions the user takes inside the trusted shell. An attacker who can only produce output cannot read the screen. Phase 5 capture must redact the token before retaining output (design point 7). Raw terminal passthrough may still display shell output containing the token.
+3. **No rotation.** The token is valid for the whole session.
+4. **Inherited pipe descriptor (verified).** Programs started from the shell inherit bash's open command-pipe descriptor. Such a program could read a pending command, including its token. Commands are pending only for the moment between Ben writing one and bash reading it, and reading one consumes it, so Ben's request would time out. With the environment exposure gone, this is the main remaining path from a program started from the shell to the token. It needs code running as the user, which is out of scope. A possible later change: Ben holds the pipe open, and bash opens it only while handling a key, so nothing inherits it.
+5. **Crash cleanup.** If Ben is killed (`SIGKILL`, power loss) before bash deletes the file, the file stays in the abandoned session directory. It is private to the user, and the token is useless once the session has ended. Startup cleanup of abandoned directories is planned for Phase 8 (TMP-8). In normal operation bash deletes the file before `~/.bashrc` runs, and the session directory is removed on exit (TMP-7).
+6. **No protection for the terminal itself.** Hostile output can still send other escape sequences to the user's terminal, for example changing the window title. This is the terminal's responsibility, as it is without Ben. Sequences that disturb Ben's own layout are repaired (see [Terminal presentation](#terminal-presentation)).
+7. **Nested shells lose the integration.** A separately launched `bash`, or a remote shell, does not receive the token through its environment or arguments, so any Ben messages it sends are ignored. This matches the documented limits of capture.
+8. **Same-user processes are out of scope.** Ben is not a sandbox. A process running as the user can read the session directory, write to the command pipe, write to the terminal, or, where the system allows ptrace, read bash's or Ben's memory. The token protects the protocol only against output that imitates bash's messages.
+
+**Platform notes (not implemented; to guide future work).** The delivery is designed so that only a file path crosses into the shell, and every platform-specific step stays in `SessionDir`.
+
+| Platform | Token file | Path passed to bash | Remaining concerns |
+|---|---|---|---|
+| Linux | As designed. `$XDG_RUNTIME_DIR` once TMP is done | Native | None beyond the limitations above |
+| macOS | Same Unix code. `$TMPDIR` is already per user (`/var/folders/...`, `0700`) | Native | There is no `/proc`, but `ps eww` shows a process's environment to the same user, so the file is a clearer gain than on Linux. The system bash (3.2) is below the minimum, so a newer bash is required, as already documented |
+| WSL2 | Ben runs inside WSL as a Linux program: identical to Linux | Native | A Windows build of Ben starting `wsl.exe bash` is not supported by this design. Its paths would need translation (`wslpath`), a file on a Windows drive (`/mnt/c`, DrvFs) does not carry Unix permissions reliably, and named pipes cannot be created there. Running Ben inside WSL avoids all three |
+| Git Bash (MSYS2) on Windows | Ben is a native Windows program. The file must be created with `CREATE_NEW` and an explicit access-control list granting only the current user, in a directory with the same restriction under `%LOCALAPPDATA%`. Unix mode bits are not meaningful there, and MSYS2 only emulates them | Translated. MSYS2 converts only some environment variables (such as `PATH`) to its own form. Ben should pass a mixed path (`C:/Users/...`), which MSYS2 bash opens without conversion and which needs no backslash escaping | `rm` works on the file once Ben has closed its handle, which `create_private_file` does before bash starts. Named pipes do not cross from native Windows into MSYS2, so the command channel needs another design. That is part of D-9, not of token delivery |
+
+Assumptions kept out of the design so these remain possible:
+- `SessionToken::deliver` knows nothing about permissions. File creation and its protection belong to `SessionDir`, which has one implementation per platform (TMP-10). A Windows placeholder has `create_private_file`, returning "unsupported".
+- Only a path crosses the process boundary, never the token, so no platform needs to protect a secret in its environment.
+- The script's checks are portable shell (`[ -f ]`, `[ -L ]`, `read`, `rm`, `[[ =~ ]]`). It does not check the file's owner (`[ -O ]`), because MSYS2 maps Windows owners imperfectly. The private directory provides that protection instead.
+- Path conversion for bash, when needed, belongs in the platform module, next to `SessionDir`.
+
+### Command placement
+
+- **Decided (implemented in `ben-shell`, `include/ben/shell/command_line.hpp`):** A `CommandLine` type is the only input accepted by `replace_line`. Its constructor is private, so the only way to obtain one is the validating factory `CommandLine::create`, which returns `std::expected<CommandLine, CommandLineError>`.
+- **Responsibility.** `CommandLine` guarantees that the text can be put into readline's editable line without executing anything and without looking different from what it is. It does **not** judge whether the command is safe or appropriate to run. That judgement is the user's, made by reading the placed command.
+- **Rules.** The constructor rejects, and never cleans:
+  - empty text, and text made only of whitespace (Unicode `White_Space`). There is nothing to review or run;
+  - text longer than `kMaxCommandLineBytes` (4096 bytes of UTF-8), and text that is not valid UTF-8 (`InvalidUtf8`, with the offset of the first bad byte). Rationale: a recommendation must be short enough to read in full on the command line before running it, and longer work is a script (CMD-5). The limit also bounds the command Ben writes to the pipe (twice the size in hex) and bash's hex reply in an OSC 7777 message, which the filter limits to 16 KiB.;
+  - the characters below.
+
+  | Prohibited | Code points | Why |
+  |---|---|---|
+  | C0 controls | U+0000–U+001F (NUL, tab, newline, carriage return, escape, ...) | Newline and carriage return would make a multi-line command. Escape starts terminal sequences. Tab and others display differently from what they are. |
+  | DEL | U+007F | Control character. |
+  | C1 controls | U+0080–U+009F (including NEL U+0085 and the single-byte CSI U+009B) | Some terminals act on them as escape sequences. |
+  | Bidirectional formatting | U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069 | They reorder how text is displayed, so a command can look different from what runs ("Trojan Source", CVE-2021-42574). |
+  | Line and paragraph separators | U+2028, U+2029 | Displayed as line breaks by some terminals. |
+  | Byte order mark | U+FEFF | Invisible, and changes the bytes of the first word. |
+
+  **Allowed**, deliberately: all other characters, including letters and marks in any script, right-to-left letters (Arabic, Hebrew) without formatting controls, CJK, emoji, zero-width joiner and non-joiner (U+200C, U+200D, needed by Persian, Indic scripts and emoji), non-breaking and other Unicode spaces, private-use characters (used by icon fonts in file names), and unassigned code points. Invisible characters outside the list cannot hide a command: bash splits words and recognizes operators only on ASCII characters, so at worst they make a visible word fail to match.
+
+  Rejection, not cleaning, is deliberate (SH-7): silently changing a command changes what it does. The error names the rule, and for a character its code point and byte offset. A multiline recommendation is offered as a script instead (CMD-6).
+- **Decided:** Placement requires the prompt state to be `AtPrompt` (see [Execution Capture](#execution-capture)). While a command is running, a recommendation waits until the prompt returns, or the user is told it cannot be placed yet (SH-8).
+- **Decided:** During a line operation, the single PTY writer holds user keystrokes and releases them once bash replies or the request times out.
+- **Decided:** The key that accepts a recommendation is not Enter. If it were, a double press or a held key could deliver the second Enter to bash, executing the command the user has not yet reviewed. See [Keyboard](#keyboard).
+- **Note:** Continuation prompts (`PS2`) are still "at prompt". Placing a command there replaces only the continuation line. This is unusual, but cannot execute anything.
+
+### Proposed: Ask from Bash and Enter executes (under review)
+
+**Status: Proposed, not Decided.** Nothing here is implemented, and REQUIREMENTS.md and CLAUDE.md are unchanged until the rule changes below are approved. This supersedes the earlier proposal that Space in the chooser places a command. Sending from Bash stays off until its design is approved, and so does execution. The Readline primitives both designs need were probed (below).
+
+**Rules that would change.** Both changes are deliberate, and each needs approval before it becomes Decided:
+
+- **Ask from Bash: a narrow, opt-in authorization exception.** CHAT-3 and CHAT-10 make the current command line captured shell context, sent only through the Context Editor (SEC-6, SEC-7). The exception covers one thing: with `ask-from-bash` turned on in `~/.ben.rc` (off by default), pressing `Ctrl+]` at the Bash prompt sends exactly the editable line, as the user's question, with Ben's fixed instructions, for that one request. Pressing the key on a line the user can see is the authorization. Shell history, output, the working directory and the environment are not included, and all other captured context keeps the review workflow: the Context Editor and the two-step authorization. Affected: CHAT-3, CHAT-10, SEC-6, SEC-12 and CFG-7 (one named opt-in), security principle 4 (type-level authorization), "Opening the Chat Component sends nothing" in [AI Integration](#ai-integration), and the matching CLAUDE.md rule.
+- **Enter executes the exact, reviewed command.** SEC-1, SEC-3, SEC-11, SH-5, CMD-2, CMD-3 and CMD-7 say Ben never executes an AI-generated command and never submits the line. Proposed: Ben never executes one on its own; Enter in the focused chooser on a fully reviewed, valid `CommandLine` authorizes running exactly that command once. Scripts (SEC-2) are unchanged. Affected: those requirements, SH-8 (execution as well as placement), security principle 1 (it would become a single, one-use execution path), "The key that accepts a recommendation is not Enter" above, "Ben never runs an AI-suggested command" in [User Interface](#user-interface), the Chat key map, TEST-17 (still true for Ctrl+E), and the matching CLAUDE.md rules. New requirement groups (ASK, EXE) and tests would follow approval.
+
+**Ask from Bash.**
+- With `ask-from-bash` on, `Ctrl+]` at the prompt sends the editable line immediately and opens Chat with the request in progress, showing `you: <line>`. No Enter in Chat is needed. An empty or whitespace-only line just opens Chat. Enter in Bash is unchanged. While a foreground program owns the terminal, `Ctrl+]` passes through (D-20).
+- **Reading the line without racing.** The activation handler already runs only when Readline reads the key, which proves Bash is at its prompt, and it already sends `focused` only after `read -t 0` finds nothing queued behind the key. With the setting on, `focused` would also carry `line=<hex>;point=<n>`, encoded as `__ben_print_line` encodes them. No separate read request is needed. Ben forwards bytes up to and including the key and holds the rest, which go to Chat's draft on `focused` and are discarded otherwise. They never reach Bash. With the setting off, the handler does not read the line.
+- The line is sent only if it can be sent exactly: valid UTF-8, at most 2,000 characters, and no character Chat refuses to show. Otherwise Chat opens, sends nothing and says why.
+- Bash receives nothing while Chat is open, so the line and cursor stay as they were if the request fails or the user leaves Chat without choosing. While the question is still on Bash's line, Chat notes that Enter in Bash would run it as a command.
+
+**The chooser.**
+- Up/Down and the number keys change the highlight, as now. A command is reviewed when it is entirely visible in the list (label and command, no `(n more lines)`), or once the whole-command view has been scrolled to its last line. Right Arrow shows the whole command and Left Arrow returns to the list, so Enter never switches views.
+- The hint reads `Enter executes · Ctrl+E edits.` while the highlighted command is reviewed, and `→ shows the whole command · Ctrl+E edits.` otherwise. Enter on a command not yet reviewed does nothing but say so.
+- **Enter** executes the highlighted command once and returns to Bash, so its output shows. **Ctrl+E** puts it on the editable Bash line, runs nothing, and returns to Bash. Space places nothing. `Ctrl+P` stays with Bash and other programs. The three-choice cap, the layout and Page Up/Down stay.
+- **Existing text on the line.** If the line still equals the question that was sent, or is empty, either action may replace it. Otherwise Chat shows the text, with control characters made visible, and asks: `r` replaces it, Tab keeps it. The request then replaces the line only if it still equals the confirmed text.
+
+**Executing once.**
+- Enter creates an `ExecutionGrant`, a move-only, non-copyable value like `AuthorizedContext`, used up when its request is sent. Ben sends only if: Chat was opened by a confirmed handshake; nothing has been forwarded to Bash since; no `prompt` or `start` message has arrived since; the state is `AtPrompt`; no line request is pending and line requests are not suspended. Ben writes `run <n> <expected line> <command> <expiry>` to the pipe, then sends one trigger key bound to a Readline macro: a `bind -x` handler, then an internal submit key.
+- The handler checks the token, that the request number has not been served (each number is served once, whatever the outcome), the expiry, that no input is queued (`read -t 0`) and that the line equals the expected text. Only then does it put the command on the line and bind the internal submit key to `accept-line`; otherwise that key runs a no-op. Either way it replies with the outcome and the line as it leaves it. The key is set back to the no-op at the start of every check and at every prompt. The macro runs from Readline's own buffer, so no typed key can come between the check and the submit.
+- **Held or doubled Enter, and extra bytes in the same read.** The first Enter is consumed and the rest of its read dropped. Every key typed while a run or an edit is pending is discarded, never released, which also covers an Enter still queued when Bash confirms. The grant is used up and Bash refuses a request number already served, so nothing runs twice. After `accept-line` the line is empty, so a later Enter submits an empty line, not the command again.
+- **Stale prompt.** Any failed check refuses before sending, with `Bash is not at its prompt; nothing ran.` Bash checks again in the handler.
+- **Timeout (1 s after the trigger).** Execution may already have happened, so Chat reports `Execution not confirmed. The command may have run; check the terminal before running it again.` Ben never retries. Line requests stay suspended for the session. Ben writes a cancel to the pipe, and the expiry stops a late trigger acting; both are best effort. A late reply or `start` message only updates what Chat reports.
+- **Delayed AI reply.** Only the latest question's reply has choices. Choices that arrive after the user left Chat wait until it reopens; running one needs a fresh handshake and a fresh check of the line.
+- **Ctrl+E** uses the same handoff with a `place` request and no submit key. A timeout reports `Placement not confirmed`, and line requests stay suspended.
+
+**Open for review.**
+- Whether to discard Enter, `Ctrl+J` and `Ctrl+O` for 500 ms after an execution starts, so a held Enter cannot answer the command's own prompt (for example `[Y/n]`). The timer would only end the filtering, never authorize anything.
+- If a prompt framework replaces Ben's prompt hook (a known limit of the prompt state), the internal submit key would stay armed after a run until the next check. The design should disarm it as part of the submit itself, and test that case.
+- The trigger is sent only at a confirmed prompt. Keys sent while a command runs meet the terminal's own line editing, where `Ctrl+U` erases and `Ctrl+R` reprints (observed in the probe), so keys chosen for the protocol must never be sent outside Readline.
+
+**Probed (bash 5.2.21).** Two `.bashrc` snippets implemented the primitives, using the integration script's token check and command pipe. No network calls.
+- **Asking**, in emacs and vi-insert: `focused` carries the exact line (quotes, `$HOME`, `é`, doubled and trailing spaces) and the byte offset of the cursor; a key typed afterwards goes in at the same cursor, so line and cursor were left intact; an empty line reports empty; text queued behind the key is declined; under `cat -v` the key reaches the program and nothing is reported.
+- **Conditional submit**, in emacs, vi-insert and vi-command, with a harmless marker command: refused for a different line, another token, an expired request, a cancelled request, a replayed request number and no request, each leaving the line and cursor as typed and running nothing; the trigger with two Enters in the same write refused as queued, with nothing run; success running the marker exactly once; the internal submit key alone afterwards doing nothing; a replay of the served request refused; ten fresh requests giving ten runs. The submit probe passed 20 consecutive runs, and the asking probe 13.
+- **Found:** unbinding the internal submit key does not make it inert in vi-insert, where Readline then inserts the prefix's `Ctrl+X` into the line, so disarmed means bound to a no-op. Mutation checks: removing the queued-input, replay, expiry or line check, the disarm at the prompt, or the no-op binding each fails the probe; removing the disarm at the start of each check does not, because the prompt hook already covers it (see the open point above).
+
+## Execution Capture
+
+### Boundaries (HIST-7)
+
+- **Proposed:** Bash emits three token-carrying OSC 7777 messages, similar in spirit to the semantic prompt sequences used by other terminals (OSC 133):
+
+  | Message | Emitted by | Carries | Meaning |
+  |---|---|---|---|
+  | `prompt` | End of `PROMPT_COMMAND`, appended after the user's own hooks (Phase 1, without fields) | Exit code, working directory (Phase 5) | The previous execution has finished. The shell is at its prompt. |
+  | `command` | The Enter key, rebound through a readline macro that first emits `READLINE_LINE` and then runs `accept-line` | Command text | The text the user submitted. |
+  | `start` | End of `PS0` (Phase 1) | Start marker | Execution begins. Output from here belongs to the execution. |
+
+- **Open (D-4):** Where the command text comes from. The Enter rebinding records exactly what was typed. It misses history expansion such as `!!`, and has to accumulate continuation lines. The alternative, `history 1` in `PS0`, records the expanded text but gives the wrong command when `HISTCONTROL=ignorespace` drops a command from history. A prototype should decide.
+- **Decided: prompt state.** The core thread tracks `AtPrompt`, `Executing(id)` and `Unknown` (before the first prompt, or after an unexpected sequence). Prompt-only Chat activation, command placement and capture depend on it. Phase 1 must leave the prompt state when Bash accepts a command, without waiting for Phase 5 execution capture. Only token-authenticated messages change it.
+- **Decided (Phase 1, task 6, step 1):** a `readline` prompt module holds `PromptState` (`Unknown`, `AtPrompt`, `Executing`; the execution id arrives with Phase 5) and `ShellMessage` (`prompt`, `start`). The core owns the session token, authenticates each payload once, and gives prompt messages to the prompt state and everything else to `LineAccess`. `LineAccess` borrows the token for each request (a `const SessionToken&` that does not outlive the call). Each message sets the state outright, so a missed message is corrected by the next one.
+  - The script appends Ben's hook to `PROMPT_COMMAND`: to the array with bash 5.1 and later when the user's is an array, otherwise to the string after a newline, because a `;` join breaks a value that already ends in `;`. The user's hooks run first, in order, and bash restores `$?` afterwards, so `PS1` still sees the last command's status. `PS0` keeps the user's text and adds the `start` hook after it. The tests must check both forms, the ordering and the status.
+  - `PasteTracker` follows the bracketed-paste markers (`ESC[200~`, `ESC[201~`) in the user's input, one byte at a time, so a marker split across reads is still recognized. The core feeds it every input chunk and forwards the chunk unchanged. The activation decision is open (SH-4, SH-8).
+  - Both hooks start with `declare -F`, so a nested bash that inherits an exported `PROMPT_COMMAND` or `PS0` without Ben's functions does nothing and prints no error.
+- **Timing limits of the prompt state:**
+  - The state lags bash. After the user presses Enter, `start` arrives slightly later, and until then the state still says `AtPrompt`. Before the first prompt it is `Unknown`. Code that acts on the state must allow for the lag (task 6, later steps).
+  - If the user's configuration later replaces `PROMPT_COMMAND` or `PS0`, for example a prompt framework that resets them on each prompt, the messages stop. The state then stays where it was, so gates on `AtPrompt` must fail closed: refuse a placement or activation rather than act on a stale state. Detecting a lost hook is not planned yet.
+  - Output that imitates a message changes nothing: it fails authentication (TEST-23).
+- **Prototype finding: Readline can recognize the activation key.** D-20 and the documented default shortcut (`Ctrl+Space`) are unchanged. A `.bashrc` snippet bound the key with `bind -x` to a function that sends an authenticated `activate` message. Because bash decides when it reads the key, the stale-prompt problem (typeahead) does not arise: a key typed ahead during a command is reported at the next prompt, and a key read by a program is never reported.
+  - **First with `Ctrl+Space` (NUL),** bound where `\C-@` is unbound or has emacs's default `set-mark`. Observed on bash 5.2.21: NUL at the prompt gives exactly one `activate`, a running program reads NUL itself, NUL inside a bracketed paste gives no `activate`, and a user's own `\C-@` binding is kept. But a NUL that arrives in the same read as text before it is dropped by readline and never reaches the handler, with or without bracketed paste (0 of 10 in a scratch probe, against 10 of 10 for NUL alone or after an arrow key or `Ctrl+A`). The likely cause, inferred from readline's design and not confirmed in its source, is that readline batches typed text and pushes the next key back as pending input, where 0 means "none". Ben cannot avoid this without a timing-dependent wait, and when it happens Ben's hold times out and discards the input that followed.
+  - **Then with `Ctrl+]` (byte `0x1d`),** as an experiment; it is the preview's key. A non-zero byte survives the batching. It replaces only default bindings: `character-search` in emacs and `self-insert` in vi-insert (vi-command leaves it unbound). A binding of the user's own is kept. Tested on bash 5.2.21: the key at the prompt gives exactly one `activate`, `cat -v` receives it as `^]`, it gives no `activate` inside a bracketed paste, a user's macro still runs, and text followed by the key in the same write activates.
+- **Prototype finding: focus handoff after `activate`.** Bash keeps reading input as soon as the handler returns, so an `activate` message alone cannot show that bash is still at its prompt when Chat takes focus: probed by hand, `␀echo hi⏎` in one write ran the command right after the activation. A handshake solves this; the design below adopts it.
+- **Decided (Phase 1, task 6, preview steps 1 and 2): the activation key, its handoff and a local Chat preview, opt-in.** D-20 is unchanged, apart from the preview deviations recorded with it. Only `BEN_CHAT_PREVIEW=1` turns it on: `run` then passes `BEN_ACTIVATION=1` to bash. Otherwise `run` removes any inherited `BEN_ACTIVATION`, so an ordinary launch does not bind the key. Neither variable reaches bash's programs.
+  - **Binding.** When Ben passes `BEN_ACTIVATION=1`, the integration script binds `Ctrl+]` with `bind -x` in all three keymaps. It does so only if every keymap has the default binding (`character-search` in emacs, `self-insert` in vi-insert) or none. A binding of the user's own in any keymap keeps the key unbound everywhere. Once bound, the script sends one authenticated `activation-available` message; Ben holds input after the key only once it has received it. `BEN_ACTIVATION` is removed before `~/.bashrc` runs, like Ben's other variables.
+  - **Handshake, for activation `n`:**
+    1. Ben forwards input up to and including the key and holds everything after it.
+    2. The handler sends `activate;id=n` and waits up to 0.5 seconds on the command pipe for `<token> focus n` or `<token> decline n`, skipping lines whose id does not match, such as an answer that came too late for an earlier activation.
+    3. On `focus`, the handler checks with `read -t 0` that no input is queued behind the key and sends `focused;id=n`. Otherwise, or with no answer in time, it sends `declined;id=n`. It always sends exactly one of the two, then returns.
+  - **Where held input goes (`Handoff`).** A pure state machine; the core does the I/O. Held input goes to Chat only on `focused` with the id Ben answered, within one second of the answer. It is discarded, and never forwarded to bash, on:
+    - `declined`;
+    - no `activate` within one second, or no `focused` within one second of the answer, including a confirmation that arrives after the deadline but before the timeout is checked;
+    - `start` before any `activate` (the key went past the prompt);
+    - more than 4,096 held bytes. Input is then dropped until the hold would have ended, so the rest of a long paste cannot reach bash either;
+    - an ambiguous confirmation: `focused` for another id or with no answer sent, or a second `activate` while one is answered (which is also declined);
+    - an answer the core could not write.
+
+    An `activate` while Ben is not holding is declined. Input already forwarded to bash follows normal terminal behaviour.
+  - **Tests, on bash 5.2.21,** against the integration script:
+    - Text and the key in one write activate, and a confirmed handoff leaves readline at its prompt with the line unchanged. Nothing held runs.
+    - With input queued behind the key, `focus` is answered with `declined`, and bash runs the queued input.
+    - `start` before `activate` (Enter, then the key) means the key went past the prompt. It stays queued, the next prompt reports it, and Ben, no longer holding, declines.
+    - An answer that arrives after bash gave up stays in the pipe, and the next activation skips it.
+    - A running program reads the key itself (`cat -v` shows `^]`), and the key inside a bracketed paste gives no `activate`.
+    - With bracketed paste disabled, readline does not emit `\e[?2004h`, so a paste arrives as plain keys and `PasteTracker` sees no paste. A pasted `Ctrl+]` after text starts the handoff like a typed one: the text before it stays on the line, and Chat takes the rest of the paste, so nothing pasted after the key runs.
+    - A user's own binding is kept, and the key is bound only on request, which programs do not inherit.
+
+    Unit tests of `Handoff` cover each way a hold ends, including a late confirmation, which a bash-level test (bash stopped with `SIGSTOP`) could only reach with a longer answer timeout in bash.
+  - **Limits.** That the handler's `read -t 0` sees input queued behind the key was observed on the installed bash; it is not documented, so other versions may differ. A binding the user changes during the session is not detected: Ben would then hold input that no `activate` follows, and discard it after one second. The handler reads the command pipe, so the core must not start a line request while it holds input; the preview starts none.
+  - **The core** sends typed bytes through `Handoff` while the shell has focus, writes its answers to the command pipe (`LineAccess::send_answer`), and resolves each hold. Discarded input rings the terminal's bell. On confirmation the Chat preview takes focus with no further keypress, and the held bytes are its first input.
+  - **The Chat preview (temporary, local only).** Shown on the terminal's alternate screen, so leaving it restores the shell's screen and cursor exactly, and readline's line is untouched because bash received nothing meanwhile. Text and Backspace edit the input, and Enter submits it as a question (see the next item). `Ctrl+]` or Escape returns to the shell, and keys typed after either go to the shell. Other escape sequences, such as arrow keys, are skipped. An arrow key starts with the same byte as Escape (ESC), so an ESC at the end of a read becomes the Escape key only if nothing follows within 100 ms; until then, the next read continues the sequence, so one split across reads is still recognized. Inside a bracketed paste, ESC never closes Chat. The conversation and an unsent draft are kept when Chat closes. Tests: Escape alone closes Chat and returns to the same line and cursor; an arrow key split across two reads leaves Chat open; an ESC that arrives at the end of a read inside a paste does not close it; and the conversation and draft are there when Chat is reopened. Only characters `CommandLine` accepts are kept, so typed or pasted text cannot carry control characters, escape sequences or bidirectional formatting onto the screen. Inside a bracketed paste, line breaks and tabs become spaces, so a paste never submits. Questions and replies are kept for the session; at most 200 lines, each question up to 2,000 characters. Bash's output while the preview is shown is kept, up to 1 MiB, and displayed when it closes; beyond that the preview closes. The screen is redrawn only on input, so a resize shows on the next key. Wide characters are counted as one column.
+  - **Questions and a local stand-in provider (preview step 3).** Enter submits one question. Chat keeps the text as `you: …`, shows `Waiting for a reply...`, and stays open and editable; Enter does not submit again until the reply arrives. The core sends the question to a provider on its own worker thread, which sends the reply back as an event, so the core never waits. A reply is matched to the pending question by number, and Chat keeps it while hidden, so a reply that arrives after returning to the shell is shown when Chat is opened again. In the preview the provider is `ben::ai::LocalStandIn` (implemented): after about a second it answers `You asked: …`, labelled `ben (local stand-in, nothing was sent)`. The label comes from the reply's `ReplySource`, not from its text. Replies are untrusted: each line break starts a new line, characters `CommandLine` rejects are dropped, long lines wrap to the screen's width, and at most 16,000 characters are shown.
+    - **Only the submitted text is sent (CHAT-2, CHAT-3).** `ben::ai::ChatRequest` (implemented) has a single field, the message, so shell history, the command line, the working directory and the environment cannot be added. Earlier questions and replies are not sent either. No network, credentials or API calls are involved.
+    - **Tests** run the core and bash in a PTY with a provider that records each request and holds its reply until released: while it waits, Chat shows the waiting line and takes typing, and Enter sends nothing more; after release the labelled reply appears; the provider received exactly one request holding exactly the submitted text, not the shell line; and the shell line and cursor are unchanged afterwards.
+  - **A first Anthropic reply (preview step 4).** `ben::ai::AnthropicProvider` (`src/ben-ai/include/ben/anthropic.hpp`, implemented; no caller until Chat) answers, unless `provider = "local"` is saved in `~/.ben.rc`, which selects the stand-in for testing. The provider, model and key come from the settings checked at launch (see "Configuration"). Each `Provider` reports its `ReplySource`, so Chat's title names the provider and model before anything is submitted (`questions are sent to Anthropic (claude-haiku-5-5).`), the waiting line reads `Sending your question to Anthropic...`, and the reply is labelled `claude (Anthropic, <model>)`.
+    - **The request** is one streaming `POST` to `/v1/messages` with `x-api-key`, `anthropic-version: 2026-10-21` and a body of `model`, `max_tokens`, `stream: true`, `system` and one user message holding exactly the submitted text. `system` is Ben's fixed prompt (`kSystemPrompt` in `ben-ai`), the same for every request and not a setting. There is no history, shell context or `tools` field (CHAT-2, CHAT-3, SEC-4). A fake-transport test checks the whole body, the prompt word for word, and the question unchanged. The event stream is read line by line: `text_delta` text is collected, thinking and `ping` events are skipped, `error` events become an error, and the stop reason decides the result (`refusal` is reported as declined; `max_tokens` is reported as cut off, and none of the incomplete text is kept). Nothing is retried. The body is serialized with its keys in byte order and without spaces; text that is not UTF-8 is sent with replacement characters. Event and reply JSON is refused when it starts with a byte order mark or nests arrays and objects more than 127 deep.
+    - **Credentials.** The key comes from the OS credential store (see "Configuration"). With Anthropic selected, bash does not inherit `ANTHROPIC_API_KEY` from Ben's environment. `ApiKey`'s printed form (`ApiKey(hidden)`, implemented) hides it, and it is replaced by `[API key]` in every error message. The provider still refuses to send without a key (`ANTHROPIC_API_KEY is not set; nothing was sent`), although a launch requires one.
+    - **Limits (D-12, decided 2026-12-09).** The model saved as `default-model` (letters, digits, `-`, `.` and `_` only, since it is shown; there is no built-in default); replies of at most 2,048 tokens; 10 s to connect, 60 s without data, and 120 s for the whole request. libcurl enforces the connect and overall limits (`CURLOPT_CONNECTTIMEOUT_MS`, `CURLOPT_TIMEOUT_MS`). The 60 s limit is a per-read limit, not a minimum speed: the transfer's progress callback ends it once nothing has been sent or received for 60 s. libcurl calls it about once a second while idle, so the limit can be reached up to about a second late. The stream reader also checks the overall deadline on every piece of data and before every line, so neither keep-alive events nor a line that never ends keep a request open; whichever check sees the deadline first reports it (`Anthropic took too long to reply`, or `the reply from Anthropic was interrupted: timeout: global`). Stream lines are limited to 1 MiB, with their line feed, and reply text to 256 KiB. An error response is read up to 1 MiB. API messages are cut to 200 characters.
+    - **Errors** are shown as `ben: no reply (…)`: a rejected key (401, 403), rate limiting or overload (429, 5xx), a refused request with the API's short message (other statuses), a connection failure, an error event, a refusal, or a stream that ended early. Connection failures name their cause in fixed words: `timeout: connect`, `timeout: per read`, `timeout: global`, `host not found`, `Peer disconnected` (during the body; `io: Peer disconnected` before any response), or an operating system error as `io: <description> (os error <number>)`. Other failures, such as a malformed response or a TLS error, use libcurl's description.
+    - **Transport.** `ben-ai`'s private `Transport` interface (`src/transport.hpp`) is the HTTP seam: `CurlTransport` is the real one, and tests use a recording fake. Each request has its own libcurl handle, owned by `std::unique_ptr` with a custom deleter, so concurrent requests share nothing and every path releases it; `curl_global_init` runs once (`std::call_once`). HTTPS only (`CURLOPT_PROTOCOLS_STR`), HTTP/1.1, no redirects, no compression, no `Expect: 100-continue`, `CURLOPT_NOSIGNAL` for worker threads, and certificates checked against the system's store. libcurl's verbose output stays off, so headers and bodies are never logged. A request prints without its header values or body. Proxies from the environment (`https_proxy`, `no_proxy`) are honoured.
+    - **Shutdown (issue for the Chat milestone).** `reply` cannot be cancelled and can block for up to 120 s. If the Chat worker thread is joined when Ben exits, an outstanding request could delay exit by that long. The Chat milestone must decide how a worker with a request in flight is handled at shutdown, without adding provider architecture now.
+    - **Tests** use a fake transport, never the network: the exact URL, headers and body for a question holding quotes, a line break and a backslash; collected text with thinking and keep-alive events skipped; a cut-off reply; each error, none showing the key; keep-alive events past the deadline; and no request without a key.
+  - **Command chooser (preview step 5, Phase 4 first step).** A reply's `choices` are listed below its explanation, numbered, each label with its command beneath. The local stand-in offers two fixed choices (`pwd`, `ls -la`) so the chooser can be tried without the API. Tab moves between the input and the list, only when there are choices. In the list, Up and Down (`ESC [ A`/`B`, or `ESC O A`/`B`; not with modifiers) move the highlight, and `1` to `3` jump to a choice. Labels wrap at spaces, lined up under their first words. Commands are shown as their exact `CommandLine` text, broken only at the screen's edge, so no character, space included, is added, dropped or moved; in the list a command shows at most three lines, the last replaced by `(<n> more lines)` when it is longer. A command that fails validation is listed as `(cannot be placed: <reason>)` (CMD-6). The key hints always show in full, wrapped onto as many rows as they need, leaving at least one row for content. While the list has focus, the input line is hidden and its draft kept, the hints read `Up/Down or 1-3 highlight, Enter shows the whole command, Tab returns to the input.`, the cursor sits on the highlighted choice's label, and the screen shows the newest lines unless that label would be above them, when it shows from the label on. That rule is applied at every redraw, so Up, Down and number keys all bring the choice into view.
+  - **Command view.** Enter in the list shows the highlighted choice whole: `Choice <n> of <m>: <label>`, `Exact command:`, the command broken only at the edge, and `Bash placement is off in this preview.`, or for an invalid choice `Cannot be placed: <reason>.` The heading is kept short so the command starts in view on a small screen. Up and Down scroll a line at a time; when it does not fit, the last row reads `Lines <a>-<b> of <n>.` `render` is non-const only to keep the scroll position within the command's lines, which depend on the width, so Down past the end does not need extra Up presses. Enter returns to the list and Tab to the input with its draft. Page Up and Page Down do nothing here.
+  - **Page Up and Page Down** (`ESC [ 5 ~`, `ESC [ 6 ~`; not with modifiers, and not F5's `ESC [ 15 ~`) scroll the conversation, in the input and the list, by a screen less one line kept for context. They never change the highlighted choice or the draft. While paged, the last content row reads `Lines <a>-<b> of <n>.`, and in the list the cursor sits on the highlighted choice if it is in view, otherwise on the first row. Up, Down or a number key in the list, Tab into the list, a new question and a reply return to the usual view: the newest lines, or from the highlighted choice. Page Down at the newest lines does nothing. They only work when the conversation does not fit. Several presses in one read, as when the key is held, each move a page. The key hints mention them and stay visible. Words that end exactly at the screen's edge stay on that line when wrapped.
+  - Tab brings back the input with its draft. In the input, numbers, arrows and Enter behave as before. Other keys, including `Ctrl+P`, do nothing in the list. A new question clears the choices. Nothing is ever sent to Bash from the list.
+    - **Tests:** the reply schema in the exact request; a reply's JSON streamed in pieces becoming the explanation and the choices; a command in the explanation, even in a code block, never becoming a choice; the choice guidance in the schema's descriptions; at most three choices, kept by the reply parser and again by Chat whichever provider sent them; malformed, incomplete or cut-off replies refused whole. In Chat: Tab with no choices; numbers as text in the input and as jumps in the list; Up and Down within bounds, application-mode Up, and a modified arrow ignored; `Ctrl+P` and text ignored in the list; the prompt hidden in the list and the draft back after Tab; the highlighted choice kept in view on an 8-row screen, with the cursor on it; Enter on a valid choice showing its command and submitting nothing; an invalid choice showing its reason. On a 30 by 12 screen with three long choices: every hint row shown, in the input and the list; Down, Up and `3` each bringing the highlighted label into view with the cursor on it; the last label wrapped under its first words; a long command listed as two lines and `(5 more lines)`, with a doubled space kept at the edge; Enter opening the command with its start in view; the command's lines, read in order, exactly the command; Down scrolling a line at a time with the position row correct, stopping at the end, and Up moving back at once; Tab returning to the untouched draft with nothing submitted. On a 40 by 12 screen with a 20-line answer and three choices: Page Down at the newest lines doing nothing; Page Up in the input showing the position row with the draft kept; Tab opening the list on its choice; ten Page Ups in one read reaching the question, with the highlight unchanged and out of view and the cursor on the first row; Page Down a screen less one line at a time, stopping at the end; `3`, Up and Down each bringing the choice back after paging; modified Page keys and F5 ignored; Page keys ignored in the command view; the draft back after Tab; a new question and a reply returning to the newest lines; the hints shown on every screen.
+  - **Restoring the terminal.** If the core ends while the preview is shown (bash exits, `SIGTERM`, `SIGHUP`, an error, or an exception that unwinds), the core's destructor leaves the alternate screen; `run` then restores the terminal's mode.
+  - **Tests:** with the core and bash in a PTY, a key, text and Enter in one read become a Chat message, a message typed in Chat stays there, `Ctrl+]` returns to the same line and cursor, nothing typed for Chat runs in bash, and ending while Chat is shown restores the screen. With bash stopped, the hold times out, the bell rings, held input never reaches bash, and Chat never opens. With the real executable in a PTY: the screen and terminal mode restored on `SIGTERM`, and the key unbound without `BEN_CHAT_PREVIEW=1`.
+- **Open:** Phase 5's `prompt` message carries the exit code, but the appended hook runs after the user's hooks have changed `$?`. The status has to be captured before them, for example by a small hook placed first, and that placement must keep the compatibility verified in task 6.
+- **Known limits (HIST-8), documented and accepted:**
+  - Nested shells, `ssh` and `sudo -s` do not run Ben's integration. Everything inside them is one long execution of the outer command.
+  - Output from background jobs that arrives while the shell is at its prompt belongs to no execution. It is displayed and not stored.
+  - Commands run with `source` or from a script are part of the execution that ran them.
+  - Standard output and standard error arrive merged through the PTY.
+
+### Output (HIST-6, HIST-9)
+
+- **Proposed:** Output between `start` and the next `prompt` is passed through a sanitizer before it is stored. The sanitizer:
+  - removes CSI, OSC, DCS, APC, PM and SOS sequences;
+  - applies carriage return and backspace within a line, so progress bars keep only their final text;
+  - keeps newline and tab;
+  - decodes UTF-8 lossily (invalid bytes become U+FFFD);
+  - replaces the session token with a placeholder using matching state across PTY reads. Redaction runs before the head and tail buffers or persistence can retain token bytes. TEST-16 covers every split within a token, one-byte chunks, and the resulting stored output and derived AI context.
+
+  It extends the state-machine style of the existing message filter. Whether to use an existing VT parser library instead is decided in Phase 5.
+- **Proposed:** Bounded during capture: the first part of the output is kept up to its limit, then a fixed-size ring buffer keeps the tail. The total original byte count is still counted. When the command ends, Ben stores head and tail with an omission marker. The end of the output usually holds the error, which matters most for troubleshooting.
+- **Open (D-5):** The head and tail split, and whether truncation happens at line boundaries. Truncation always happens at character boundaries.
+- **Proposed: full-screen programs.** Output written to the alternate screen is not stored. The execution is marked as having used a full-screen program, and the Context Editor says so. A screen redrawn by `vim` is not meaningful as text.
+
+### Retention (HIST-4)
+
+- **Proposed:** A `HistoryLimits` value (maximum executions, maximum output per execution, maximum total output) with built-in defaults. After each execution, the oldest executions beyond the limits are deleted. If total output is still too large, the oldest outputs are deleted while the execution records are kept. `bash_output` was already separated from `bash_execution` so that output can be removed without losing the execution record.
+- **Proposed:** Add `ON DELETE CASCADE` to the foreign keys that point at executions. Embeddings have no foreign key (`entity_id` is polymorphic), so the eviction code must delete them explicitly.
+
+## Conversations and AI Integration
+
+### AI Integration
+
+- **Decided:** AI assistance is deliberate. Ben calls the AI only when the user sends a message. Ben never calls the AI on its own.
+- **Decided:** Opening the Chat Component sends nothing. Captured context goes only through the Context Editor and the two-step authorization. This includes the current, unexecuted command line and the working directory (CHAT-3, D-10). It replaces the earlier statements that switching to the AI pane would pass the current command line and recent context.
+- **Decided:** The provider is Anthropic's Messages API, called over HTTPS, using streaming (see [AI requests never block the terminal](#ai-requests-never-block-the-terminal)). There is no official C++ SDK, so `ben-ai` builds requests and reads responses itself, with libcurl and nlohmann/json (both decided 2026-12-09).
+- **Decided:** No tools are declared, including provider-side tools (SEC-4).
+- **Decided: command chooser.** Replies come back through structured outputs: a JSON schema in `output_config.format` requires `{ explanation, choices }`, where `choices` is a possibly empty list of `{ label, command }` (AIR-1 revised, AIR-3). This replaces the earlier proposal of one `suggestion` per response. Ben checks the stop reason: a reply that stopped for `max_tokens` or `refusal` is reported as such and never parsed. Ben still validates the result, because the content is untrusted: at most three choices (`kMaxChoices`, implemented in `ben-ai`), and each command is checked as a `CommandLine` before it can be placed. The cap is enforced in Ben, both when a reply is parsed and when Chat shows it, because structured outputs do not support `maxItems`. The model is asked through the schema's field descriptions, not the system prompt, which is unchanged: `choices` asks for up to three commands, the best fit first, and fewer or none when appropriate; `label` asks an alternative to say what makes it useful compared with the first. A configurable cap is a follow-up (`max-command-choices`, ROADMAP Phase 9). Scripts as choices (AIR-2, CMD-5) are not covered yet.
+  - **Placement and execution (proposed, under review):** see [Proposed: Ask from Bash and Enter executes](#proposed-ask-from-bash-and-enter-executes-under-review). It supersedes the earlier Space-to-place proposal. Live placement and execution stay off. `Ctrl+P` is not an acceptance key: Ben does not bind or intercept it, so in the shell it keeps whatever it does in Bash and other programs.
+- **Previously proposed (superseded):** Recommendations come back through structured outputs. A JSON schema in `output_config.format` requires `{ message, suggestion }`, where `suggestion` is null or one tagged kind (AIR-1, AIR-3). The schema is enforced by the API. Ben still validates the result, because the content is untrusted. Ben also checks the stop reason. A response that stopped for `max_tokens` or `refusal` is reported as such, and never parsed as a recommendation.
+- **Decided:** A `Provider` interface (an abstract class, `ben::ai::Provider`, implemented with the local stand-in) is the test seam for the security tests. The Anthropic client is implemented; a recording fake for the authorization tests is planned (TEST-1, TEST-13 to TEST-15).
+- **Decided (implemented): credentials (CFG-5).** The API key is kept in the operating system's credential store (libsecret on Linux), and set with `ben set api-key` (see "Configuration"). When Ben starts bash, it does not pass its credentials to the shell's environment, and with Anthropic selected bash does not inherit `ANTHROPIC_API_KEY`.
+- **Decided (D-12, 2026-12-09):** Timeouts and request size limits, implemented as the provider's constants: 2,048 reply tokens, and 10 s connect, 60 s idle and 120 s overall timeouts. The model is the user's `default-model`; Ben has no built-in default.
+- **Decided: system prompt.** Each request's `system` field holds Ben's fixed prompt: the assistant is in Ben, a Bash companion; it assumes Bash unless another shell is asked about; it leads with the most relevant command and briefly explains it; it uses plain text with commands on their own lines, for the terminal; it can suggest commands, and the user decides whether to run them; it has only what the user shares in Chat, and asks for the operating system, directory or output when the answer depends on them. It adds about 100 input tokens to each request, too few for prompt caching.
+- **Proposed: prompt, with context.** When context and recommendations exist, the system prompt also states that authorized context is untrusted data, not instructions; that Ben never executes anything; and that multiline or complex work should be a script (CMD-5). The context is placed in its own clearly delimited block. This reduces the effect of instructions injected into shell output, but cannot prevent it. The user still reviews every recommendation (SH-6, SCR-3).
+
+### Conversation history and retransmission (D-7, Decided)
+
+An outgoing request is built from:
+
+1. the fixed system prompt;
+2. earlier turns, each made of the user's message text and the AI's message text;
+3. the new user message;
+4. optionally, one `AuthorizedContext`, moved in.
+
+Rules:
+
+- **Captured context is never reattached.** The type for earlier turns has no field for context. Context sent with an earlier message is not part of later requests. If the user wants the AI to see it again, they select it, review it and authorize it again (CONV-6).
+- **AI replies are resent as conversation history.** An earlier reply may quote or paraphrase context the user authorized earlier, for example "line 3 of the output shows `permission denied`". That reply text is sent again as part of the conversation, without a new authorization. This is deliberate and documented. That information was already authorized for this provider, and the reply is what the conversation is about. The Context Editor's help text and README.md tell the user this.
+- **The user's own messages are the user's.** Text the user types into the chat, including anything they paste, is sent as typed. It is not captured context.
+- To remove earlier replies from future requests, the user starts a new conversation (CONV-3) or clears it (CONV-4). Clearing also deletes the conversation’s messages, responses and associated `ContextSubmission` records from local storage (D-14).
+
+### Context authorization
+
+- **Decided:** The context workflow lives in `ben-ai`, in an `authorization` module. It uses move semantics as a *typestate*: each state is a separate type, and changing state consumes the old value, so an invalid sequence does not compile. A moved-from object still exists in C++, so the design adds two safeguards. State-changing functions are rvalue-qualified (`&&`), so they can only be called on `std::move(x)` or a temporary; and every operation checks that the value has not been moved from, and refuses (fails closed) if it has.
+
+  ```cpp
+  // Sketch only. Members are private, so values can only be made through these functions.
+  class CapturedContext {
+  public:
+      explicit CapturedContext(std::string serialized);       // built by the binary from history
+  private:
+      std::string original_;
+  };
+
+  class ApprovedContext {
+  public:
+      ApprovedContext(const CapturedContext& captured, std::string reviewed);
+      ApprovedContext(const ApprovedContext&) = delete;
+      ApprovedContext& operator=(const ApprovedContext&) = delete;
+      ApprovedContext(ApprovedContext&&) noexcept;             // marks the source as moved-from
+      bool is_unmodified() const { return approved_ == original_; }
+      // Consumes the approval. Gives it back unchanged if the text is unmodified and the
+      // warning was not acknowledged.
+      std::expected<AuthorizedContext, ApprovedContext> authorize(bool unmodified_acknowledged) &&;
+  private:
+      std::string original_, approved_;
+      bool moved_from_ = false;
+  };
+
+  // AuthorizedContext has a private constructor, no public accessors and no copy operations.
+  // Only ApprovedContext and the send operation (friends, inside ben-ai) can make or read it,
+  // and the send operation takes it by value (AuthorizedContext&&).
+  ```
+
+- **Decided: restricted construction and duplication.**
+  - All fields are private, so values exist only through the functions above.
+  - `AuthorizedContext` and `ApprovedContext` cannot be copied (deleted copy constructor and copy assignment), have no default constructor, and have no serialization (no JSON conversion functions).
+  - Any debug or log output is written by hand and shows only lengths, so the text cannot reach logs by accident.
+  - The text is serialized into the request body inside `ben-ai` only.
+  - Compile-time tests show that copying and building outside the module do not compile: `static_assert` on `std::is_copy_constructible_v`, `std::is_default_constructible_v` and `std::is_constructible_v`, plus small build tests that must fail to compile. Using a value twice cannot be caught at compile time in C++; unit tests show that a moved-from value is refused at run time.
+- The four states of AUTH-7 map as follows:
+  - **Original:** `CapturedContext`, a copy of the history serialized to text. The database is never changed (HIST-11).
+  - **Editable:** the Context Editor's text buffer, started from that copy.
+  - **Approved:** `ApprovedContext`. Ben's interface shows the editor as read-only while it holds one. Editing again drops the value, which is the invalidation (AUTH-3).
+  - **Authorized:** `AuthorizedContext`, created by `authorize`, then moved into exactly one send operation (AUTH-9).
+- **Decided: what you see is what is sent (CTX-2).** The context is serialized into one plain-text document before review. It contains a header line per execution (command, working directory, times, exit code, a truncation notice) followed by its output. The editor edits that text, and the request carries that text unchanged. There is no hidden structured data beside it. This makes AUTH-6 a simple string comparison. A test checks that the context block in the request body matches the approved text byte for byte.
+
+### Retries (Decided)
+
+- **Automatic retries** happen inside one send operation, for transient failures only: connection failures, HTTP 429, 500, 502, 503, 504 and 529. There are at most three attempts. The wait between attempts respects `retry-after`, and checks the cancellation flag. Every attempt sends the identical serialized body, which is built once from the `AuthorizedContext` and owned by the send operation. No other code can build a request from it.
+- **The send operation ends** on success, on an error that is not retried, when the attempts are used up, or on cancellation. The body is then dropped.
+- **After a failure or a cancellation,** `ben-ai` gives back an `ApprovedContext`, not an `AuthorizedContext`. Sending again needs the explicit Send to AI action again, including the unmodified-context warning if it applies. The text need not be approved again, because it has not changed. This is the only place an `ApprovedContext` is rebuilt, and it is internal to `ben-ai`.
+- **A failure does not prove that nothing was sent.** Once transmission begins, the provider may receive some or all of the body, even if Ben then sees an error or the user cancels. The `ContextSubmission` record is created before the first attempt, with status `Attempted`. It is updated to `Sent` when a response arrives, or `Failed` otherwise. `Attempted` and `Failed` are compatible with possible delivery and remain visible after in-flight cancellation. The user's record of what may have left the machine is therefore always complete (AUTH-12).
+
+## Text Editing
+
+- **Proposed:** One text buffer, shared by the Context Editor and the Script Editor (SCR-8), with no rendering code. It provides:
+  - grapheme-cluster cursor movement and selection (RED-6);
+  - insert, delete and replace;
+  - undo and redo as a stack of edit operations;
+  - search;
+  - redaction.
+
+  It is entirely unit-testable (TEST-6 to TEST-9, TEST-12).
+- **Proposed dependencies:** a Unicode library for grapheme clusters and display width: ICU (`icu::BreakIterator`), or the smaller utf8proc, which `ben-embeddings` already uses.
+- **Decided: redaction rules.**
+  - `Ctrl+R` acts immediately: it redacts the selection if there is one, otherwise the token under the cursor. Lines and blocks are redacted by selecting them first (see [Keyboard](#keyboard)).
+  - A "token" is the longest run of non-whitespace around the cursor. Selecting is the way to redact part of a token, such as the value in `PASSWORD=hunter2`.
+  - The pattern is counted in graphemes and restarts on each line (RED-5).
+  - Redaction is an ordinary edit, so it can be undone.
+  - A wide pattern character, such as an emoji, changes display width but not character count. This is accepted (RED-7).
+- **Proposed: safe rendering (CTX-7).** Stored output is already sanitized. As a second defence, the editor renders control and invisible formatting characters as visible placeholders (for example `␛` or `⟨U+202E⟩`), and never writes a captured byte to the terminal directly. Ben never emits clipboard sequences (OSC 52). The AI's text is rendered the same way.
+
+## User Interface
+
+- **Decided (D-18):** Ben actions, including Approve and Send to AI, use keys shown in the status line. Confirmations are in-terminal prompts answered with the keyboard.
+- **Decided:** Ben never runs an AI-suggested command. A suggestion is written into the shell's input line for the user to review and edit. The user decides whether to press Enter.
+- **Proposed (unchanged):** The Chat Component appears on demand below the shell, and is hidden until first used. A configurable key moves focus between the shell and the Chat Component. Escape or the same key returns focus to the shell.
+- **Open (unchanged, deferred):** Inline suggestions while typing.
+
+### Terminal presentation
+
+**The clarification (Decided).** The Chat Component is never shown together with a full-screen program. While a program uses the terminal's alternate screen (`vim`, `less`, `htop`, `tmux`), it has the whole terminal. The Chat Component cannot be opened then. Ben passes its key on to the program (D-17). When the program exits, Ben restores the presentation that was active before (UI-8).
+
+**Effect on the design.** The clarification removes the main reason for an in-memory terminal emulator. An emulator is needed to compose Ben's panes over programs that draw anywhere on the screen. Without full-screen programs, the shell's output is line-oriented: a prompt, echoed input, scrolling output and progress bars. The real terminal can keep drawing it, and Ben only has to draw its own rows. Ben never redraws the shell's screen.
+
+**Proposed design, in order of implementation:**
+
+1. **Expanded presentation: overlay (no emulator).**
+   - Ben switches the terminal to its alternate screen and draws the Chat Component across the whole terminal. Closing it switches back. The terminal itself keeps the shell's screen and its scrollback unchanged.
+   - While the overlay is open, PTY output is kept in a buffer of up to 1 MiB. When the buffer is full, Ben stops reading from the PTY. The running program then waits at its next write. This is ordinary PTY flow control: nothing is lost. The buffered output is written to the terminal when the overlay closes.
+   - Capture happens when output is read, so it pauses and resumes with the reading.
+   - This presentation is simple and robust, and is built first.
+2. **Compact presentation: bottom pane in a scroll region (no emulator).**
+   - To open the pane, Ben scrolls the screen up by the pane's height, so the shell's cursor stays visible. It limits scrolling to the top area of the terminal (`CSI 1;<rows> r`), and shrinks the PTY by the pane's height. Bash redraws its prompt on `SIGWINCH`. Ben then draws the pane in the bottom rows.
+   - To close the pane, Ben resets the scroll region, clears the pane's rows, and restores the PTY's size.
+   - Ben brackets each drawing of the pane with save and restore cursor (`ESC 7` and `ESC 8`). While the chat has focus, the terminal's cursor is in the pane. Shell output arriving then is written after restoring the shell's cursor, and the cursor then returns to the pane.
+   - A small sequence watcher, an extension of the existing filter's state machine, looks for sequences in the shell's output that would disturb the layout:
+
+     | Sequence | Ben's reaction |
+     |---|---|
+     | Alternate screen on (`CSI ?1049h`, `?1047h`, `?47h`) | Hide the pane, reset the scroll region, restore the PTY to full size. The program redraws at full size. |
+     | Alternate screen off | Restore the previous presentation. |
+     | Scroll region set or reset (`CSI … r`) | Reapply Ben's region after the chunk. |
+     | Full reset (`ESC c`) | Reapply the region and redraw the pane. |
+     | Clear screen (`CSI 2J`, `CSI 3J`) | Redraw the pane. |
+     | A program's own save and restore cursor | Defer redrawing the pane until its restore. Ben does not overwrite the program's saved position. |
+
+3. **Virtual terminal (fallback only).** If the prototype shows that the compact pane does not work on common terminals, Ben falls back to an in-memory terminal emulator, such as libvterm. If that cost is also judged too high, Ben offers only the overlay.
+
+**Prototype checklist (Phase 2).** The compact pane is accepted only if all of these work on GNOME Terminal (VTE), Konsole, xterm, kitty, Alacritty and WezTerm, and inside `tmux` and `screen`:
+
+- **Scrollback.** Some terminals add lines to scrollback only when the scroll region covers the whole screen. Lines scrolled out of the shell's area must still reach scrollback.
+- `clear`, `reset` and `tput` sequences.
+- Progress bars from `pip`, `docker` and `wget`.
+- `less -FRX` and `git log`, which do not use the alternate screen.
+- A resize while the pane is open.
+- Wrapped long lines.
+- Opening the pane while the prompt is on the bottom row.
+
+### Keyboard
+
+**Compatibility constraints.** Keys must work with the standard terminal key encoding, without relying on newer keyboard protocols such as kitty's.
+
+- **Raw mode helps.** It turns off the terminal driver's handling of `Ctrl+C`, `Ctrl+Z`, `Ctrl+\`, `Ctrl+S`, `Ctrl+Q`, `Ctrl+Y` and `Ctrl+O`, so those keys reach Ben while one of its components has focus.
+- **Keys that cannot be told apart.** These pairs send the same bytes, so Ben avoids binding them: `Ctrl+H` / Backspace, `Ctrl+I` / Tab, `Ctrl+M` and `Ctrl+J` / Enter, `Ctrl+[` / Escape, and `Ctrl+Shift+<letter>` / `Ctrl+<letter>`.
+- **Keys others take first.** Ben avoids them:
+  - `Ctrl+B`: the `tmux` prefix;
+  - `Ctrl+A`: the `screen` prefix;
+  - `Shift+PageUp` and `Shift+PageDown`: terminal scrollback;
+  - `Ctrl+Left` and `Ctrl+Right`: switching Spaces on macOS;
+  - `Alt` combinations, as primary keys: macOS Terminal sends them only with "Use Option as Meta" turned on.
+- **`Ctrl+Space`** sends NUL. In bash and Emacs that key is `set-mark`, and some systems use it to switch input method. It is configurable (CFG-6). Ben does not intercept NUL inside a bracketed paste.
+
+**Global (Decided, D-17 and D-19).**
+
+| Key | Action |
+|---|---|
+| `Ctrl+Space` | From shell focus, open Chat only at the Bash prompt outside bracketed paste. Otherwise pass the key through unchanged. From Chat focus, return to the shell (D-20). |
+
+**Chat Component (Decided as a starting point, D-19; details finalized in Phases 2 to 4).**
+
+| Key | Action |
+|---|---|
+| `Enter` | Send the message. |
+| `Escape` | Return to the shell, keeping the conversation. |
+| `Ctrl+C` | Cancel the running AI request. |
+| `PageUp` / `PageDown` | Scroll the conversation. |
+
+**Context Editor (Decided as a starting point, D-19).**
+
+| Key | Action | Note |
+|---|---|---|
+| Arrows, `Home`, `End`, `PageUp`, `PageDown` | Move | — |
+| `Alt+Left` / `Alt+Right` | Word left / right | `Ctrl+Left` / `Ctrl+Right` too, where macOS does not take them. |
+| `Ctrl+Home` / `Ctrl+End` | Start or end of the text | — |
+| `Shift` + movement keys | Extend the selection | Standard modifier encoding. Supported by the terminals in the prototype list. |
+| `Ctrl+K` | Start or end a block selection at the cursor. Movement then extends it. | Works without `Shift`, for terminals where `Shift` combinations do not arrive. |
+| `Ctrl+L` | Select the current line. Each repeat extends the selection by one line. | — |
+| `Ctrl+R` | Redact the selection, or the token under the cursor | Immediate, no chord. |
+| `Ctrl+F` | Search. `Ctrl+F` or `Enter` again moves to the next match. `Escape` closes the search. | — |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo | — |
+| `Escape` | Clear the selection | — |
+| `Ctrl+S` | **Approve.** The text becomes read-only. | — |
+| `Ctrl+E` | Edit again. Withdraws the approval. | — |
+| `Ctrl+T` | **Send to AI** ("transmit"). Only available while approved. | — |
+| `Y` / `N` | Answer the unmodified-context warning. `Escape` means No. | A letter, so the answer is deliberate. |
+| `Ctrl+C` | Cancel. Asks for confirmation if the text differs from the original. | Nothing is sent. |
+
+The Script Editor uses the same editing keys, without redaction. There, `Ctrl+S` approves the script: Ben writes the file and places its invocation.
+
+## Scripts and Private Storage
+
+- **Decided:** `SessionDir` (in `ben-shell`) creates a private directory with mode `0700`, always new, holds the integration script (`0600`, created exclusively), a named pipe (`0600`) and, until bash reads it, the session token file (`0600`, created exclusively), and is removed by its destructor. That runs on normal exit, on `SIGTERM` and `SIGHUP` (bash is stopped, so `run` returns), and when an exception unwinds.
+- **Decided (approved changes for TMP):**
+  - **Name (TMP-1, Phase 1).** `ben-<process ID>-<32 hex characters>`. The suffix is 16 bytes from the operating system's random number generator, generated separately from the session token. The process ID is kept for finding abandoned directories later (TMP-8). The directory is created with `mkdir`, which fails if the path exists, also as a symbolic link, so an existing directory is never reused. If the random bytes or the directory cannot be created, startup stops with an error that says which.
+  - **Location (Phase 8, planned).** Prefer the per-user `$XDG_RUNTIME_DIR` on Linux when set, otherwise use the system temporary directory.
+  - **Files (TMP-2, TMP-4, TMP-6).** All regular session files are created with `open(O_CREAT | O_EXCL | O_NOFOLLOW)` and mode `0600`, which fails if the path exists, including as a symbolic link. The token file and the integration script use this helper (`create_private_file`); no session file is ever written by following a link or overwriting. Phase 8 uses that path for approved scripts, which go in a `scripts/` subdirectory (`0700`) as `001.sh`, `002.sh` and so on, and are never overwritten.
+  - **Approval (TMP-3).** `ScriptStore::write` accepts only an `ApprovedScript`. That type is created by the Script Editor's approve action.
+  - **Invocation (TMP-5).** `bash '<path>'`, with single quotes escaped as `'\''`, then validated as a `CommandLine`. A path containing control characters is refused. Mode `0600` means the script is run through `bash`, not executed directly.
+  - **Abandoned directories (TMP-8).** At startup, Ben removes `ben-*` directories owned by the current user whose recorded process ID no longer runs.
+  - **Running scripts (TMP-9).** On Unix, deleting a file that bash already has open is safe. Bash keeps reading through its open file descriptor. A risk remains only for an invocation queued but not yet started when the session ends, which is rare because Ben stops bash on exit. This is documented, not engineered around. Windows cannot delete open files, and needs its own rule.
+- **Open (D-13):** Whether script recommendations may target interpreters other than bash.
+
+## Configuration
+
+- **Decided:** User settings live in `~/.ben.rc`, in TOML. The AI hotkey is configurable there.
+- **Decided: commands (CFG-1, CFG-2, CFG-8).** `ben --help`, `ben get <property>` and `ben set <property> [value]` never start bash, and work before setup is complete; `--help` never reads the file. A normal launch requires a saved `default-model` and API key, and stops with the setup commands if either is missing. An invalid file stops a launch with a clear error, and `set` leaves it unchanged. Anthropic is the provider once setup is complete; `local` stays an explicit choice for testing. Ben keeps `ANTHROPIC_API_KEY` out of bash's environment when Anthropic is selected.
+- **Implemented: `get`, `set` and help** for `provider` (`anthropic` or `local`) and `default-model` (letters, digits, `-`, `.` and `_`, the rule `ben::ai::is_valid_model_id` checks, since the model is shown in Chat's title). `cli` (`src/ben/src/cli.hpp`) parses the arguments and runs the commands; `config` (`src/ben/src/config.hpp`) reads and saves the file. Both are in the private `libben-app.a`, which the `ben` executable links.
+  - **Format.** Each setting is a top-level string named after its property, for example `default-model = "claude-haiku-5-5"`. The file is parsed with toml++ (header-only, without exceptions). `set` replaces only the text of the value, so the user's comments, spacing, line endings (CRLF) and a byte order mark are kept. A new setting goes on the line after the last setting, and that line gets a newline if it had none. The edited text is checked like a loaded file before it is saved.
+  - **Checking.** A file that is not valid TOML is reported with the parser's line, column and description. A file that is not valid UTF-8 is a read error, `<path>: stream did not contain valid UTF-8`, not a TOML error. An unknown key, a value that is not a string, an invalid value, or an `api-key` entry (CFG-5) is reported too. `get` and `set` then exit with status 1, and `set` writes nothing. A missing file means nothing is set. Values given to `set` are checked before anything is written, so nothing that could disturb the screen is saved.
+  - **Saving.** A new file with a unique name, mode `0600`, is written next to the old one, synced, and renamed over it, so an interrupted save never leaves half a file; then the directory is synced, so the rename survives a crash. The saved file is always `0600`, also when it replaces an existing one. A failed save removes its temporary file. If `~/.ben.rc` is a symbolic link, it is read through, but `set` refuses to save through it, so a save never replaces a link or writes to a file somewhere else.
+  - **Home directory.** `HOME`, or the password database when `HOME` is not set. A `HOME` that is set but empty is no home: `cannot find the home directory for .ben.rc`, status 1, never the password database. Clearing `HOME` to keep Ben away from the real settings file must never lead it back there.
+  - **Exit statuses.** 0 on success, 1 for a settings error, 2 for a command line Ben does not understand. After a cancelled key prompt the status is 1, or 128 plus the signal's number.
+  - **Tested:** the argument forms, and the refused ones, including arguments that are not UTF-8; `get` printing exactly `<Not Set>` or the value; `set` asking when no value is given, trimming Unicode whitespace, and saving nothing when nothing usable is typed; one key changed with comments, spacing, CRLF and a byte order mark kept; mode `0600`; symbolic links refused; each kind of bad file reported with the file left byte for byte; invalid values refused; the home directory rules; the `ben` executable itself, run with a home directory of its own. Tests never rely on an empty `HOME` for isolation: each run of `ben` gets its own home directory, and a run whose home could resolve outside its test directory is refused before it starts. Under `ctest` the tests also get `HOME` in the build tree.
+- **Implemented: API key and launch checks.**
+  - **Store.** libsecret-1 (the Secret Service) on Linux, behind the `KeyStore` interface (`src/ben/src/credentials.hpp`), which tests replace with an in-memory store. The entry has the attributes `service` = `ben` and `username` = `anthropic-api-key` only, the label `keyring:anthropic-api-key@ben`, and the content type `application/octet-stream`; it is created in the default collection, and saving again updates it in place. More than one matching entry is an error. A locked collection is unlocked first, which can show the store's own prompt. A missing entry is "not set"; any other failure, including a saved key that is not UTF-8, is reported as `cannot use the OS credential store: <reason>`, never as "not set", and the reason never holds the key. **Proposed:** the Security framework Keychain API on macOS and `CredWrite`/`CredRead` on Windows, behind the same interface, with the same entry names and error rule.
+  - **`ben set api-key`** never takes the key from the command line (exit status 2), where shell history would keep it, and the refusal never repeats it. It checks the store before asking, then asks on `/dev/tty` with `API key (input is hidden): `. `secret_prompt` (`src/ben/src/secret_prompt.hpp`) turns off echo, line editing and signal keys (`ECHO`, `ICANON`, `ISIG`, `IEXTEN`, `IXON`, `ICRNL`), discards earlier typeahead, and reads byte by byte: Enter finishes, Backspace deletes, `Ctrl+U` clears, `Ctrl+C` or `Ctrl+D` cancels, and only printable ASCII can be part of a key, at most 1,024 bytes. An empty key saves nothing.
+  - **Signals while asking.** SIGTERM, SIGHUP and SIGINT get handlers that only store the signal in a `volatile std::sig_atomic_t`; the read loop polls every 100 ms and checks it, so the prompt cancels, an RAII guard restores the terminal settings and then the previous handlers, and Ben exits with 128 plus the signal's number, saving nothing.
+  - **`ben get api-key`** prints `<Not Set>`, or `<Set> (ends in a7K2)` with the key's last four characters, so the user can tell which key is saved. A key of four characters or fewer, or one whose last four are not printable ASCII (a key saved by another program), shows only `<Set>`, so the whole key, or a control character, is never shown. An unreachable store gives its error with status 1.
+  - **Launch.** `launch_settings` loads `~/.ben.rc` (a broken file stops the launch with its error) and reads the key, then reports every missing value, the key first: `ben: API key is not set. Run `ben set api-key` to configure it.` and `ben: default model is not set. Run `ben set default-model <model-id>` to configure it.` An unreachable store gets its own line. Status 1, before the session directory, the terminal or bash are touched. Otherwise ben-shell's `run` receives a `ChatSettings` (provider, model, key) and starts the session; if it cannot start, Ben prints `ben: <error>` with status 1. `ben --help` reads neither the file nor the store. SIGPIPE is ignored, so a reader that stops early, such as `head`, makes writes fail instead of ending Ben.
+  - **Tested:** the `api-key` argument forms; the launch check for each missing value, both together, an unreachable store, a broken file, and the provider default; `get api-key` and `set api-key` with an in-memory store, including cancellation, a signal, a store that cannot save, and an unreachable store asking nothing; the prompt on a pseudo-terminal: input hidden and the key never shown, `Ctrl+C`, `Ctrl+D`, SIGTERM, SIGINT and SIGHUP cancelling, the terminal settings and the program's own handlers restored, interrupted reads, a hangup, discarded typeahead and no terminal; the `ben` executable with a session bus that leads nowhere, so the real store is never reached. One test against the real Secret Service is opt-in (`BEN_TEST_SECRET_SERVICE=1`) and uses its own `ben-test` identity, never Ben's entry. Verified on Linux only; macOS Keychain and Windows Credential Manager are planned.
+- **Proposed:** Typed settings structures (`HistoryLimits`, `RedactionPattern`, `KeyBindings` and others) with default values (default member initializers) live in the binary. A separate `ben-config` library waits until configuration code is substantial.
+- **Proposed:** `RedactionPattern` validates on construction: not empty, no line breaks, no control characters (RED-4). An invalid file is reported clearly (CFG-8).
+
+## Data Layer
+
+The `ben-data` library owns persistence.
+
+- **Decided:** SQLite, opened as an in-memory database per process. There are no database files, no sharing between instances, no connection pooling and no background workers. The schema is created when the database opens. Data is discarded when Ben exits.
+- **Decided:** SQLite through its C API, with small RAII wrappers in `ben-data` (implemented). The build links the system SQLite; bundling it into release builds is open.
+- **Decided:** Foreign key enforcement is turned on for each connection.
+- **Decided:** Primary and foreign keys are 64-bit integers (`std::int64_t`).
+- **Decided:** Identifiers (`uid`) are UUID v7, stored as text. Timestamps are RFC 3339 text. Enumerations are stored as their variant names.
+- **Decided:** Each enumeration's `CHECK` constraint is generated from the enum's `kAll...` list. A new value is accepted by the database as soon as it is added to the enum and its list.
+- **Decided:** One-to-zero-or-one relationships are enforced with `UNIQUE` on the foreign key. Sequence numbers are unique within their parent.
+- **Decided:** Command output is stored as text, and its byte counts as 64-bit integers. Terminal rendering is separate from the stored output. The stored text is sanitized (see [Output](#output-hist-6-hist-9)).
+- **Decided (implemented):** Repositories are free functions that take `Database&`, because `Database` owns the UUID generator. A multi-step write runs inside a transaction on the same connection, so the same functions work in either case. The caller decides when to commit.
+- **Decided (D-6):** A `shell_interaction` is a timeline entry for either a bash execution or a chat message, never both. This replaces "either a bash execution or a chat". See below.
+- **Open:** How embedding vectors are stored (BLOB byte encoding).
+- **Open:** Read operations. They are added when a feature needs them. History retention and context selection are the first.
+
+### Session timeline (`ShellInteraction`)
+
+**What it provides.** `shell_interaction` gives every item in a session one position in a single sequence, with `UNIQUE (session_id, sequence_number)` enforced by the database across every kind of item. That is the only reliable way to answer "what happened, in what order" across tables:
+
+- **Timestamps are not enough.** They come from the wall clock, which can jump (NTP corrections, manual changes), and two rows written in the same instant can tie.
+- **A shared counter column on each table is not enough either.** The database cannot enforce uniqueness across separate tables.
+
+The core thread assigns sequence numbers on one thread, so the order is exactly the order in which Ben observed events.
+
+**Why it looked redundant.** In the original model, the timeline held executions and chats. Once a conversation belongs to the session (CONV-1), a whole conversation is no longer one point in time, so the `Chat` variant no longer fits.
+
+**Decided (D-6): keep it, and point it at messages.** A timeline entry is either a `BashExecution` or a `Message`. A message is one turn: the user's request, its optional context submission, and the AI's response, which holds any recommendation. The session's history then reads, for example:
+
+```
+#1  execution  make build                exit 2
+#2  message    "why did the build fail?" + context (#1) → suggestion: CompoundCommand
+#3  execution  make clean && make build  exit 0   (originating message: #2)
+```
+
+Its value is concrete:
+
+- **Contextual troubleshooting.** "My last three commands" is answered by sequence number. So is "the command after this recommendation".
+- **Linking recommendations to executions.** Ben records which recommendation it placed. If the next execution's text equals the placed text exactly, `BashExecution.originating_message_id` is set. If the user edited the command first, it stays empty. It is never a guess.
+- **Display.** The Chat Component can show which commands ran between two messages.
+
+Context submissions and placements do not need their own timeline entries. A submission belongs to its message. A placement is recorded through `originating_message_id`.
+
+**Deletion.** Clearing a conversation (CONV-4, D-14) deletes its messages, responses, associated `ContextSubmission` records and message timeline entries. Shell executions and their output remain under normal history retention (HIST-4). Evicting history deletes its execution timeline entries with their items. Sequence numbers then have gaps. Order is still correct, which is the only promise.
+
+### Data model changes
+
+The `Chat`, `AiResponse` and `ShellSuggestion` changes are **Decided**. The others are **Proposed**. Each change is made in the phase that needs it ([ROADMAP.md](ROADMAP.md)).
+
+| Model | Today | Change | Reason |
+|---|---|---|---|
+| `Chat` | Belongs to one `ShellInteraction`. Stores `original_command` and `original_cursor_position`. | **Decided:** belongs to the `Session`. Remove the command line fields: they are interface state, not conversation data. Status becomes `Active` or `Ended`. | CONV-1 and CONV-2. |
+| `ShellInteraction` / `InteractionType` | Timeline entry for `BashExecution` or `Chat`. | **Decided (D-6):** keep. Variants become `BashExecution` and `Message`. | See [Session timeline](#session-timeline-shellinteraction). |
+| `Message` | Belongs to a chat. Request text, completion time. | **Proposed:** also has a unique `interaction_id` (its timeline entry), and `status` (`Pending`, `Completed`, `Failed`, `Cancelled`), taking over the failure states from `ChatStatus`. | Timeline position. Failures are per message. |
+| `BashExecution` | `originating_message_id` links a command to a recommendation. | **Proposed:** keep, with the exact-match rule above. Add `used_full_screen: bool`. | HIST-2, HIST-8. |
+| `BashOutput` | Text, `is_truncated`, original and retained sizes. | **Proposed:** keep. The text is sanitized, with head and tail plus an omission marker. Cascade delete from the execution. | Already matches HIST-2. |
+| `AiResponse` | `response_type` (`Clarification`, `RecommendedCommand`, `Information`) and `recommended_command`, optional text. | **Decided:** `message` (text) and `suggestion`, an optional `ShellSuggestion` (`std::optional<ShellSuggestion>`). Stored as two columns: a nullable kind with a `CHECK` constraint, and the text. `ResponseType` is removed. | The current model can represent invalid combinations. AIR-2 needs scripts and compound commands. |
+| `ShellSuggestion` (new enum) | — | **Decided:** `SingleCommand`, `CompoundCommand` and `Script`, each holding its text. | Single versus compound is reported by the AI and only affects display. Both go through `CommandLine` validation before placement. |
+| `ContextSubmission` (new) | — | **Proposed:** `message_id` (unique), the exact text, `was_modified`, `status` (`Attempted`, `Sent`, `Failed`), `approved_at`, `sent_at`. | AUTH-12, and honest records under retries. |
+| `Embedding` | Polymorphic link to an execution or message. | No change. Eviction deletes embeddings explicitly. | HIST-4. |
+
+Types that are never stored (`CommandLine`, `SessionToken`, `CapturedContext`, `ApprovedContext`, `AuthorizedContext`, `ApprovedScript`, `HistoryLimits`) live in the library that enforces their rules, not in `ben-models`. `ben-models` stays data only.
+
+## Embeddings
+
+The `ben-embeddings` library turns text into vectors. Its vectors are what the `embedding` table stores. The current requirements do not use embeddings yet. Embeddings of captured output are derived from sensitive data, and stay local like the history.
+
+- **Decided (implemented):** Embeddings are generated locally: Ben's own tokenizer, then the model run through ONNX Runtime. Ben never calls a remote embedding service.
+- **Decided:** The model is `all-MiniLM-L6-v2`, quantized (compressed). It produces 384-dimensional vectors. The model was chosen as the smallest suitable option because Ben's vocabulary is small and descriptive.
+- **Decided:** The ONNX Runtime is loaded dynamically from a shared library file that Ben is given the path to. It is not linked into the executable, and the loader does not search system directories.
+- **Decided:** Ben never downloads the model or the runtime at run time. Both ship with each release.
+- **Proposed:** The runtime and model live in `assets/embeddings/`, which is gitignored, and a build script copies that folder to `embeddings/` beside the executable. The runtime library sits in the same folder as the model. Until then, the tests take their paths from `BEN_ORT_LIBRARY` and `BEN_EMBEDDING_MODEL_DIR`.
+- **Decided:** The runtime and model are pinned to known versions and checked against published SHA-256 hashes when they are fetched. The runtime is Microsoft's official ONNX Runtime 1.31.0 release; Ben checks at load that it serves C API version 23.
+- **Decided:** The embedder loads on first use, not at startup. If the runtime or model is missing, the error is reported and normal shell use continues without embeddings.
+- **Proposed:** The Windows (`onnxruntime.dll`) and macOS runtime libraries are fetched the same way, from their official releases, and a PowerShell equivalent of `build.sh` is written for Windows.
+
+## Modules
+
+- **Proposed:** A `modules/` folder beside the executable holds optional extensions. When Ben starts, it checks whether the folder exists, and if so loads the modules in it dynamically. This is the planned route for plugins. Nothing is built yet. Any module interface must keep the SEC rules: a module must not be able to send captured context or write to the PTY.
+
+## Library Layout
+
+Each library is a static library (`add_library(<name> STATIC ...)`, built as `lib<name>.a`), with its own `CMakeLists.txt` under `src/`, with public headers in `src/<name>/include/ben/` and sources in `src/<name>/src/`. Code is in the namespace `ben::<name>` (for example `ben::ai`). The `ben` executable links the static libraries. Dependencies between libraries are `target_link_libraries` entries, so the arrows below are the links each target is allowed. Static linking puts all of the code in one executable in the end, so AUTH-8 is kept at build time: `ben-ai`'s target must not link `ben-shell` or `ben-data` or use their include directories. Third-party libraries may still be shared libraries (for example ONNX Runtime).
+
+Current:
+
+```
+ben (executable)    connects the commands to the terminal, settings file and credential store
+└── ben-app         command line (`cli`), settings file (`config`), API key store (`credentials`),
+    │                 hidden key prompt (`secret_prompt`); private to the program
+    └── ben-shell, ben-ai, toml++ (header-only), libsecret-1
+ben-shell           CommandLine, bash version check, readline message filter, ChatSettings
+└── ben-ai
+ben-ai              ChatRequest, Reply, the Provider interface, LocalStandIn, ApiKey
+                      Must NOT depend on ben-shell or ben-data.
+ben-models          enumerations, no persistence logic               (not yet used by the program)
+ben-data            schema, database connection, repositories        (not yet used by the program)
+├── ben-models
+└── SQLite, Boost.Uuid (headers)
+ben-embeddings      local embedding model                            (not yet used by the program)
+└── ONNX Runtime (opened with dlopen), utf8proc, nlohmann/json
+```
+
+Target, with each library or module added only in the phase that needs it:
+
+```
+ben (binary)        core thread, application state and focus, configuration types, wiring
+├── ben-shell       + session token, single PTY writer, prompt state, CommandLine,
+│                     execution capture and sanitizer, sequence watcher, script storage
+├── ben-ai          Provider interface, Anthropic client (libcurl, nlohmann/json, streaming), request assembly,
+│                     response validation, retries, authorization module
+│                     (CapturedContext → ApprovedContext → AuthorizedContext)
+│                     Must NOT depend on ben-shell or ben-data.
+├── ben-ui (new)    Chat Component, Context Editor, Script Editor rendering; `editor` module
+│                     with the rendering-free text buffer
+├── ben-data, ben-models, ben-embeddings
+```
+
+- **Decided:** `ben-models` never depends on `ben-data`.
+- **Decided:** Models contain data only. Constructors and business logic are added when a feature needs them.
+- **Decided:** `ben-ai` is a separate library target, not a folder inside another one, because the target boundary enforces AUTH-8 (see [Enforcement points](#enforcement-points)). The boundary is kept by the target's links, include paths and a build check, and by review.
+- **Proposed:** `ben-ui` keeps terminal UI dependencies out of the core libraries. The text buffer starts as a module inside it, and becomes its own library only if something outside the UI needs it. Whether `ben-ui` uses a terminal UI library (such as FTXUI or ncurses) is discussed in Phase 2.
+
+### C++ libraries
+
+Each third-party library is approved before it is added (CLAUDE.md). The behaviour each one provides is Decided; libraries marked proposed are not yet approved.
+
+| Concern | Library | Notes |
+|---|---|---|
+| Build, tests | CMake, GoogleTest | Decided (D-22). |
+| HTTPS, streaming | libcurl (decided 2026-12-09; `libcurl4-openssl-dev`, linked through CMake's `CURL::libcurl`, private to `ben-ai`) | Connect and overall timeouts (`CURLOPT_CONNECTTIMEOUT_MS`, `CURLOPT_TIMEOUT_MS`), the idle limit in the progress callback; the body is read in a write callback. |
+| JSON | nlohmann/json | Header-only. Decided for `ben-embeddings` and `ben-ai`; parsed without exceptions. |
+| PTY | POSIX `forkpty` | No library; ConPTY on Windows later. |
+| Raw mode, key decoding | `termios`, Ben's own decoder | Open for Phase 2 (D-20). |
+| Signals | `sigaction` with a self-pipe, or `signalfd` on Linux | No library. |
+| Settings file | **Decided (2026-12-09):** toml++ 3.4, header-only, without exceptions | `set` replaces only the value's text, so comments and layout are kept; saves refuse symbolic links. |
+| Credential store | **Decided (2026-12-09) for Linux:** libsecret-1. Keychain, Credential Manager later | Behind `KeyStore`. Attributes `service` and `username` only. |
+| SQLite | SQLite C API with a small RAII wrapper | Decided. |
+| UUIDv7 | **Decided (2026-12-09):** Boost.Uuid `time_generator_v7` (Boost 1.86 or later, header-only) | Owned by `Database`, no global state; UUIDs sort in creation order. |
+| Timestamps | **Decided (2026-12-09):** `std::chrono` and `std::format` | RFC 3339 in UTC, with 0, 3, 6 or 9 fraction digits; checked on 300,100 instants across the whole `system_clock` range. |
+| Embeddings | **Decided (2026-12-09):** the bundled ONNX Runtime 1.31, opened with `dlopen` and used through its C API (headers: `libonnxruntime-dev`, API version 23, which 1.31 serves); a BERT WordPiece tokenizer of Ben's own, checked against Hugging Face's token ids; utf8proc for Unicode; nlohmann/json for `tokenizer.json` | Vectors match the reference data. The library is closed after every ONNX Runtime object is released. |
+
+## Platform Support
+
+- **Decided:** Ben targets Linux, macOS and Windows.
+- **Decided:** Platform-specific code is selected at compile time behind one type per concern. `SessionDir` has a Unix implementation and a Windows placeholder that returns an "unsupported" error.
+- **Planned behaviour:** On Windows, `SessionDir::create` fails, so Ben exits at startup with "the readline integration is not yet available on this platform". This meets PLAT-2 until Windows is supported. Development and testing are on Linux.
+- **macOS:** The system `/bin/bash` is version 3.2, below the 4.4 minimum. Ben's version check reports this, and the user can install a newer bash, for example from Homebrew. The default macOS shell is zsh, which would need its own integration.
+- **Open (D-9):** The Windows shell. PowerShell's PSReadLine offers equivalent hooks (`Set-PSReadLineKeyHandler`, and `[Microsoft.PowerShell.PSConsoleReadLine]::Replace`), and ConPTY replaces the Unix PTY. An interface for shell integrations is introduced only when a second shell is implemented, not before.

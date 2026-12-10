@@ -1,0 +1,169 @@
+#include "readline/line_access.hpp"
+
+#include "file_descriptor.hpp"
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <cerrno>
+
+namespace ben::shell::readline
+{
+
+namespace
+{
+
+std::string encode_hex(std::string_view text)
+{
+    static constexpr char kDigits[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(text.size() * 2);
+    for (const char character : text)
+    {
+        const auto byte = static_cast<unsigned char>(character);
+        hex.push_back(kDigits[byte >> 4]);
+        hex.push_back(kDigits[byte & 0x0f]);
+    }
+    return hex;
+}
+
+} // namespace
+
+std::string to_string(const LineError& error)
+{
+    if (std::holds_alternative<line_error::Busy>(error))
+    {
+        return "another line request is pending";
+    }
+    if (const auto* not_sent = std::get_if<line_error::CommandNotSent>(&error))
+    {
+        return "the shell integration is unavailable: " + not_sent->error.message;
+    }
+    if (std::holds_alternative<line_error::KeyNotSent>(error))
+    {
+        return "the key could not be sent: bash's input is closed";
+    }
+    return "line requests are suspended for this session, after a request timed out";
+}
+
+std::expected<void, LineError> LineAccess::start_read(const SessionToken& token, const KeySender& keys,
+                                                      Clock::time_point now, Clock::duration timeout)
+{
+    return start(
+        token,
+        [](std::uint64_t request)
+        {
+            return "read " + std::to_string(request);
+        },
+        kReadTrigger, keys, now, timeout);
+}
+
+std::expected<void, LineError> LineAccess::start_replace(const SessionToken& token, const CommandLine& line,
+                                                         const KeySender& keys, Clock::time_point now,
+                                                         Clock::duration timeout)
+{
+    const std::string hex = encode_hex(line.text());
+    return start(
+        token,
+        [&hex](std::uint64_t request)
+        {
+            return "replace " + std::to_string(request) + " " + hex;
+        },
+        kReplaceTrigger, keys, now, timeout);
+}
+
+std::optional<BashLineMessage> LineAccess::handle_reply(const AuthenticatedPayload& payload, Clock::time_point now)
+{
+    check_timeout(now);
+    if (!pending_)
+    {
+        return std::nullopt;
+    }
+    std::optional<BashLineMessage> message = parse_bash_line_message(payload);
+    if (!message || message->request != pending_->request)
+    {
+        return std::nullopt;
+    }
+    pending_.reset();
+    return message;
+}
+
+bool LineAccess::check_timeout(Clock::time_point now)
+{
+    if (pending_ && now >= pending_->deadline)
+    {
+        pending_.reset();
+        suspended_ = true;
+        return true;
+    }
+    return false;
+}
+
+std::optional<Clock::time_point> LineAccess::deadline() const
+{
+    if (!pending_)
+    {
+        return std::nullopt;
+    }
+    return pending_->deadline;
+}
+
+std::expected<void, LineError> LineAccess::start(const SessionToken& token,
+                                                 const std::function<std::string(std::uint64_t)>& command,
+                                                 std::string_view trigger, const KeySender& keys, Clock::time_point now,
+                                                 Clock::duration timeout)
+{
+    if (suspended_)
+    {
+        return std::unexpected(line_error::Suspended{});
+    }
+    if (pending_)
+    {
+        return std::unexpected(line_error::Busy{});
+    }
+    ++last_request_;
+    const std::uint64_t request = last_request_;
+    std::expected<void, IoError> sent = send_command(token, command(request));
+    if (!sent)
+    {
+        return std::unexpected(line_error::CommandNotSent{.error = std::move(sent.error())});
+    }
+    if (!keys(trigger))
+    {
+        suspended_ = true;
+        return std::unexpected(line_error::KeyNotSent{});
+    }
+    pending_ = Pending{.request = request, .deadline = now + timeout};
+    return {};
+}
+
+std::expected<void, IoError> LineAccess::send_command(const SessionToken& token, std::string_view command) const
+{
+    // Non-blocking: if bash is not reading the pipe, opening fails at once (ENXIO) instead
+    // of waiting forever.
+    const FileDescriptor pipe(::open(commands_.c_str(), O_WRONLY | O_APPEND | O_NONBLOCK | O_CLOEXEC));
+    if (!pipe.is_open())
+    {
+        return std::unexpected(last_os_error());
+    }
+    // One write, so the line reaches the pipe whole: a pipe write of up to 4096 bytes is
+    // never split or interleaved.
+    const std::string line = std::string(token.as_hex()) + " " + std::string(command) + "\n";
+    std::string_view rest = line;
+    while (!rest.empty())
+    {
+        const ssize_t count = ::write(pipe.get(), rest.data(), rest.size());
+        if (count < 0)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            return std::unexpected(last_os_error());
+        }
+        rest.remove_prefix(static_cast<std::size_t>(count));
+    }
+    return {};
+}
+
+} // namespace ben::shell::readline

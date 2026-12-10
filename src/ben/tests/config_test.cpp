@@ -1,0 +1,420 @@
+#include "config.hpp"
+
+#include <gtest/gtest.h>
+
+#include <pwd.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace
+{
+
+using namespace ben::app;
+namespace fs = std::filesystem;
+
+// A new, empty directory, removed when destroyed.
+class TestDir
+{
+public:
+    explicit TestDir(std::string_view name)
+        : path_(fs::temp_directory_path() / std::format("ben-config-{}-{}", ::getpid(), name))
+    {
+        fs::remove_all(path_);
+        fs::create_directory(path_);
+    }
+    TestDir(const TestDir&) = delete;
+    TestDir& operator=(const TestDir&) = delete;
+    ~TestDir()
+    {
+        std::error_code ignored;
+        fs::permissions(path_, fs::perms::owner_all, ignored);
+        fs::remove_all(path_, ignored);
+    }
+
+    [[nodiscard]] const fs::path& path() const
+    {
+        return path_;
+    }
+
+private:
+    fs::path path_;
+};
+
+std::string read(const fs::path& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+void write(const fs::path& path, std::string_view text)
+{
+    std::ofstream(path, std::ios::binary) << text;
+}
+
+mode_t mode_of(const fs::path& path)
+{
+    struct stat status{};
+    EXPECT_EQ(::lstat(path.c_str(), &status), 0);
+    return status.st_mode & 07777;
+}
+
+std::vector<std::string> names_in(const fs::path& directory)
+{
+    std::vector<std::string> names;
+    for (const fs::directory_entry& entry : fs::directory_iterator(directory))
+    {
+        names.push_back(entry.path().filename().string());
+    }
+    std::ranges::sort(names);
+    return names;
+}
+
+std::string load_error(const fs::path& path)
+{
+    const auto file = ConfigFile::load(path);
+    if (file)
+    {
+        ADD_FAILURE() << path << " loaded";
+        return {};
+    }
+    return to_string(file.error());
+}
+
+// Writes `before`, sets each property in turn, and returns the file's text after.
+std::string after_setting(const fs::path& path, std::string_view before,
+                          const std::vector<std::pair<Property, std::string_view>>& changes)
+{
+    write(path, before);
+    for (const auto& [property, value] : changes)
+    {
+        auto file = ConfigFile::load(path);
+        if (!file)
+        {
+            ADD_FAILURE() << to_string(file.error());
+            return {};
+        }
+        if (auto saved = file->set(property, value); !saved)
+        {
+            ADD_FAILURE() << to_string(saved.error());
+            return {};
+        }
+        EXPECT_EQ(file->get(property), value);
+    }
+    const auto reloaded = ConfigFile::load(path);
+    EXPECT_TRUE(reloaded.has_value()) << "the saved file must load";
+    if (reloaded)
+    {
+        for (const auto& [property, value] : changes)
+        {
+            EXPECT_EQ(reloaded->get(property), value);
+        }
+    }
+    return read(path);
+}
+
+// Saving through a symbolic link is covered by `RefusesToSaveThroughALink`.
+TEST(ConfigFile, SetChangesOneKeyAndKeepsTheRestOfTheFile)
+{
+    const TestDir dir("set");
+    const fs::path path = dir.path() / kConfigFileName;
+
+    // No file: nothing is set.
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    EXPECT_EQ(file->get(Property::Provider), std::nullopt);
+    ASSERT_TRUE(file->set(Property::Provider, "local").has_value());
+    EXPECT_EQ(read(path), "provider = \"local\"\n");
+
+    // The user's own comment and layout survive a later change.
+    write(path, "# Chosen for testing.\nprovider = \"local\"\n");
+    file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_TRUE(file->set(Property::DefaultModel, "claude-haiku-5-5").has_value());
+    ASSERT_TRUE(file->set(Property::Provider, "anthropic").has_value());
+    EXPECT_EQ(read(path), "# Chosen for testing.\nprovider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n");
+    EXPECT_EQ(ConfigFile::load(path)->get(Property::DefaultModel), "claude-haiku-5-5");
+}
+
+TEST(ConfigFile, ABadFileOrValueIsReportedAndTheFileIsLeftAsItWas)
+{
+    const TestDir dir("bad");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        {"provider = \"anthropic", "is not valid TOML: TOML parse error at line 1"},
+        {"default-model = 5", "`default-model` must be a quoted string"},
+        {"provider = \"openai\"", "`provider` must be `anthropic` or `local`"},
+        {"editor = \"vi\"", "unknown setting `editor`. Settings: provider, default-model"},
+        {"api-key = \"sk-ant-x\"", "API keys are never stored in this file"},
+        {"[provider]\nname = \"x\"", "`provider` must be a quoted string"},
+    };
+    for (const auto& [contents, expected] : cases)
+    {
+        write(path, contents);
+        const std::string message = load_error(path);
+        EXPECT_NE(message.find(expected), std::string::npos) << contents << ": " << message;
+        EXPECT_TRUE(message.starts_with(path.string())) << message;
+        EXPECT_EQ(read(path), contents);
+    }
+
+    // A value that cannot be saved is refused before anything is written: an escape
+    // sequence would be shown in Chat's title.
+    fs::remove(path);
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    for (const auto& [property, value] : std::vector<std::pair<Property, std::string_view>>{
+             {Property::Provider, "openai"},
+             {Property::DefaultModel, "x\x1b[2J"},
+             {Property::DefaultModel, ""},
+         })
+    {
+        const auto saved = file->set(property, value);
+        ASSERT_FALSE(saved.has_value()) << value;
+        EXPECT_TRUE(std::holds_alternative<config_error::Value>(saved.error()));
+    }
+    EXPECT_FALSE(fs::exists(path));
+}
+
+TEST(ConfigFile, ReplacingAValueKeepsEverythingAroundIt)
+{
+    const TestDir dir("replace");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        // Comments and spacing are kept.
+        {"provider = \"local\"   # chosen\n", "provider = \"anthropic\"   # chosen\n"},
+        {"  provider   =   \"local\"\t\n", "  provider   =   \"anthropic\"\t\n"},
+        // The last setting's line gets a newline if it had none.
+        {"provider=\"local\"", "provider=\"anthropic\"\n"},
+        {"provider = \"local\"  # c", "provider = \"anthropic\"  # c\n"},
+        // Quoted keys, literal strings, escapes and multiline strings: only the value's
+        // text changes, and becomes a basic string.
+        {"\"provider\" = 'local'\n", "\"provider\" = \"anthropic\"\n"},
+        {"'provider' = \"l\\u006fcal\"\n", "'provider' = \"anthropic\"\n"},
+        {"provider = '''local'''\n", "provider = \"anthropic\"\n"},
+        {"provider = \"\"\"\nloc\\\n   al\"\"\"  # c\n# after\n", "provider = \"anthropic\"  # c\n# after\n"},
+        // Characters of more than one byte before the value, and in comments.
+        {"# h\xC3\xA9llo w\xC3\xB6rld \xE4\xB8\x96\nprovider = \"local\" # \xC3\xBC\xF0\x9F\x98\x80\n",
+         "# h\xC3\xA9llo w\xC3\xB6rld \xE4\xB8\x96\nprovider = \"anthropic\" # \xC3\xBC\xF0\x9F\x98\x80\n"},
+        // CRLF line endings and a byte order mark are kept.
+        {"provider = \"local\"\r\n# c\r\n", "provider = \"anthropic\"\r\n# c\r\n"},
+        {"\xEF\xBB\xBFprovider = \"local\"\n", "\xEF\xBB\xBFprovider = \"anthropic\"\n"},
+    };
+    for (const auto& [before, expected] : cases)
+    {
+        EXPECT_EQ(after_setting(path, before, {{Property::Provider, "anthropic"}}), expected) << before;
+    }
+}
+
+TEST(ConfigFile, ANewSettingGoesOnTheLineAfterTheLastOne)
+{
+    const TestDir dir("append");
+    const fs::path path = dir.path() / kConfigFileName;
+    // Line endings and a byte order mark are kept.
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        {"", "default-model = \"m1\"\n"},
+        {"provider = \"local\"", "provider = \"local\"\ndefault-model = \"m1\"\n"},
+        {"provider = \"local\"\n# end\n", "provider = \"local\"\ndefault-model = \"m1\"\n# end\n"},
+        {"provider = \"local\"\n\n\n", "provider = \"local\"\ndefault-model = \"m1\"\n\n\n"},
+        {"provider = \"local\" # p\n", "provider = \"local\" # p\ndefault-model = \"m1\"\n"},
+        // No settings yet: first, before any comment.
+        {"# just a comment", "default-model = \"m1\"\n# just a comment"},
+        {"provider = \"\"\"\nlocal\"\"\" # c\n# end\n",
+         "provider = \"\"\"\nlocal\"\"\" # c\ndefault-model = \"m1\"\n# end\n"},
+        {"provider = \"local\"\r\n# c\r\n", "provider = \"local\"\r\ndefault-model = \"m1\"\r\n# c\r\n"},
+        {"\xEF\xBB\xBF# c\n", "\xEF\xBB\xBF"
+                              "default-model = \"m1\"\n# c\n"},
+    };
+    for (const auto& [before, expected] : cases)
+    {
+        EXPECT_EQ(after_setting(path, before, {{Property::DefaultModel, "m1"}}), expected) << before;
+    }
+
+    // After the setting that comes last in the file, whichever property it is.
+    EXPECT_EQ(after_setting(path, "default-model = \"a\"\n# x\n", {{Property::Provider, "local"}}),
+              "default-model = \"a\"\nprovider = \"local\"\n# x\n");
+    EXPECT_EQ(after_setting(path, "# top\nprovider = \"local\" # p\n\n# mid\ndefault-model = \"a\"  # m\n# bottom\n",
+                            {{Property::DefaultModel, "b"}, {Property::Provider, "anthropic"}}),
+              "# top\nprovider = \"anthropic\" # p\n\n# mid\ndefault-model = \"b\"  # m\n# bottom\n");
+}
+
+TEST(ConfigFile, ProblemsAreReportedInTheOrderTheyAreWritten)
+{
+    const TestDir dir("order");
+    const fs::path path = dir.path() / kConfigFileName;
+    // toml++ sorts keys, so `api-key` would otherwise come first.
+    write(path, "editor = \"vi\"\napi-key = \"x\"\n");
+    EXPECT_NE(load_error(path).find("unknown setting `editor`"), std::string::npos);
+}
+
+TEST(ConfigFile, ReportsInvalidTomlAndFilesThatCannotBeRead)
+{
+    const TestDir dir("unreadable");
+    const fs::path path = dir.path() / kConfigFileName;
+
+    write(path, "provider = \"local\"\nprovider = \"anthropic\"\n");
+    EXPECT_NE(load_error(path).find("is not valid TOML: TOML parse error at line 2"), std::string::npos);
+    // Bytes that are not UTF-8 are a read error, not a TOML error.
+    const std::string not_utf8 = "provider = \"\xFF\"\n";
+    write(path, not_utf8);
+    EXPECT_EQ(ConfigFile::load(path).error(), ConfigError(config_error::Encoding{.path = path}));
+    EXPECT_EQ(load_error(path), path.string() + ": stream did not contain valid UTF-8");
+    write(path, "# caf\xC3\xA9 \xED\xA0\x80\n");
+    EXPECT_EQ(load_error(path), path.string() + ": stream did not contain valid UTF-8");
+
+    fs::remove(path);
+    fs::create_directory(path);
+    EXPECT_EQ(load_error(path), path.string() + ": Is a directory (os error 21)");
+    fs::remove(path);
+
+    if (::geteuid() != 0)
+    {
+        write(path, "provider = \"local\"\n");
+        fs::permissions(path, fs::perms::none);
+        EXPECT_EQ(load_error(path), path.string() + ": Permission denied (os error 13)");
+    }
+}
+
+TEST(ConfigFile, ASavedFileIsAlwaysPrivate)
+{
+    const TestDir dir("modes");
+    const fs::path path = dir.path() / kConfigFileName;
+
+    // A new file, whatever the umask.
+    const mode_t previous = ::umask(0);
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_TRUE(file->set(Property::Provider, "local").has_value());
+    EXPECT_EQ(mode_of(path), 0600);
+    ::umask(0277);
+    ASSERT_TRUE(file->set(Property::Provider, "anthropic").has_value());
+    ::umask(previous);
+    EXPECT_EQ(mode_of(path), 0600);
+
+    // An existing file that others could read or write, or with set-ID bits, becomes 0600.
+    for (const mode_t mode : {0644, 0666, 0640, 0400, 04755})
+    {
+        ASSERT_EQ(::chmod(path.c_str(), mode), 0);
+        file = ConfigFile::load(path);
+        ASSERT_TRUE(file.has_value());
+        ASSERT_TRUE(file->set(Property::DefaultModel, std::format("m{:o}", mode)).has_value());
+        EXPECT_EQ(mode_of(path), 0600) << std::format("{:o}", mode);
+    }
+    EXPECT_EQ(names_in(dir.path()), std::vector<std::string>{std::string(kConfigFileName)});
+}
+
+TEST(ConfigFile, SavesAFileInTheCurrentDirectory)
+{
+    // A bare file name has no parent path; the directory synced is the current one.
+    const TestDir dir("relative");
+    const fs::path previous = fs::current_path();
+    fs::current_path(dir.path());
+    auto file = ConfigFile::load(kConfigFileName);
+    ASSERT_TRUE(file.has_value());
+    const auto saved = file->set(Property::Provider, "local");
+    fs::current_path(previous);
+    ASSERT_TRUE(saved.has_value()) << to_string(saved.error());
+    EXPECT_EQ(read(dir.path() / kConfigFileName), "provider = \"local\"\n");
+}
+
+TEST(ConfigFile, RefusesToSaveThroughALink)
+{
+    const TestDir dir("link");
+    const fs::path target = dir.path() / "real.rc";
+    const fs::path link = dir.path() / kConfigFileName;
+    write(target, "provider = \"local\"\n");
+    fs::create_symlink(target, link);
+
+    // Read through the link.
+    auto file = ConfigFile::load(link);
+    ASSERT_TRUE(file.has_value());
+    EXPECT_EQ(file->get(Property::Provider), "local");
+
+    const auto saved = file->set(Property::Provider, "anthropic");
+    ASSERT_FALSE(saved.has_value());
+    EXPECT_EQ(saved.error(), ConfigError(config_error::SymbolicLink{.path = link}));
+    EXPECT_EQ(to_string(saved.error()),
+              link.string() + " is a symbolic link, and Ben does not save settings through links, so nothing was "
+                              "saved. Replace the link with the file it points to.");
+    EXPECT_TRUE(fs::is_symlink(link));
+    EXPECT_EQ(read(target), "provider = \"local\"\n");
+    // The value in memory is unchanged too.
+    EXPECT_EQ(file->get(Property::Provider), "local");
+
+    // A dangling link: nothing is created at either end.
+    const fs::path dangling = dir.path() / "dangling.rc";
+    fs::create_symlink(dir.path() / "missing.rc", dangling);
+    file = ConfigFile::load(dangling);
+    ASSERT_TRUE(file.has_value());
+    EXPECT_TRUE(std::holds_alternative<config_error::SymbolicLink>(file->set(Property::Provider, "local").error()));
+    EXPECT_FALSE(fs::exists(dir.path() / "missing.rc"));
+    EXPECT_EQ(names_in(dir.path()), (std::vector<std::string>{".ben.rc", "dangling.rc", "real.rc"}));
+}
+
+TEST(ConfigFile, AFailedSaveLeavesTheFileAndNoTemporaryFile)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root can write to a read-only directory";
+    }
+    const TestDir dir("readonly");
+    const fs::path path = dir.path() / kConfigFileName;
+    write(path, "provider = \"local\"\n");
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    fs::permissions(dir.path(), fs::perms::owner_read | fs::perms::owner_exec);
+
+    const auto saved = file->set(Property::Provider, "anthropic");
+    ASSERT_FALSE(saved.has_value());
+    EXPECT_EQ(to_string(saved.error()), path.string() + ": Permission denied (os error 13)");
+    EXPECT_EQ(file->get(Property::Provider), "local");
+    EXPECT_EQ(read(path), "provider = \"local\"\n");
+    EXPECT_EQ(names_in(dir.path()), std::vector<std::string>{std::string(kConfigFileName)});
+}
+
+TEST(Property, NamesAndChecks)
+{
+    EXPECT_EQ(name(Property::Provider), "provider");
+    EXPECT_EQ(name(Property::DefaultModel), "default-model");
+    EXPECT_EQ(property_from_name("default-model"), Property::DefaultModel);
+    EXPECT_EQ(property_from_name("api-key"), std::nullopt);
+    EXPECT_EQ(property_names(), "provider, default-model");
+    EXPECT_TRUE(check(Property::Provider, "local").has_value());
+    EXPECT_EQ(check(Property::Provider, "Local").error(), "`provider` must be `anthropic` or `local`");
+    EXPECT_EQ(check(Property::DefaultModel, "a b").error(),
+              "`default-model` may hold only letters, digits, `-`, `.` and `_`");
+}
+
+TEST(DefaultConfigPath, IsInTheHomeDirectory)
+{
+    const char* saved = std::getenv("HOME");
+    const std::optional<std::string> home = saved ? std::optional<std::string>(saved) : std::nullopt;
+
+    ::setenv("HOME", "/home/someone", 1);
+    EXPECT_EQ(default_config_path(), fs::path("/home/someone/.ben.rc"));
+    // Empty is no home, never the password database.
+    ::setenv("HOME", "", 1);
+    EXPECT_EQ(default_config_path(), std::unexpected(ConfigError(config_error::NoHome{})));
+    EXPECT_EQ(to_string(config_error::NoHome{}), "cannot find the home directory for .ben.rc");
+    // Not set: the password database.
+    ::unsetenv("HOME");
+    const passwd* entry = ::getpwuid(::getuid());
+    ASSERT_NE(entry, nullptr);
+    EXPECT_EQ(default_config_path(), fs::path(entry->pw_dir) / ".ben.rc");
+
+    if (home)
+    {
+        ::setenv("HOME", home->c_str(), 1);
+    }
+}
+
+} // namespace

@@ -1,0 +1,578 @@
+#include "ben/anthropic.hpp"
+
+#include "curl_transport.hpp"
+#include "transport.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <cstddef>
+#include <expected>
+#include <format>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace ben::ai
+{
+
+namespace
+{
+
+using nlohmann::json;
+using std::chrono::steady_clock;
+
+// Ben's instructions to the model, the same for every request. It is not a setting: an
+// edited prompt could weaken what the model is told about running commands.
+constexpr std::string_view kSystemPrompt =
+    "You are the assistant in Ben, an interactive Bash companion. For command-line questions, assume the user is "
+    "using Bash unless they ask about another shell. Lead with the most relevant command, then briefly explain what "
+    "it does. Use plain text and put commands on their own lines for easy reading in a terminal.\n"
+    "\n"
+    "You can suggest commands. The user decides whether to run them. You have access only to what the user shares "
+    "in Chat. If the answer depends on their operating system, current directory, or command output, ask for the "
+    "detail you need.";
+
+constexpr std::string_view kApiUrl = "https://api.anthropic.com/v1/messages";
+constexpr std::string_view kApiVersion = "2026-10-21";
+
+// The longest line of the event stream, and the longest error response read.
+constexpr std::size_t kMaxLineBytes = 1024 * 1024;
+// The longest reply text kept.
+constexpr std::size_t kMaxReplyBytes = 256 * 1024;
+// The longest part of an API error message shown, in characters.
+constexpr std::size_t kMaxApiMessageChars = 200;
+// The deepest nesting of arrays and objects a JSON value may have.
+constexpr int kMaxJsonDepth = 127;
+
+constexpr std::string_view kUnexpectedForm = "Anthropic's reply was not in the expected form";
+constexpr std::string_view kEmptyReply = "Anthropic sent an empty reply";
+constexpr std::string_view kTooSlow = "Anthropic took too long to reply";
+
+// The reply's text, or why there is none.
+using TextResult = std::expected<std::string, std::string>;
+
+// `text` parsed as JSON, or `std::nullopt` if it is not valid JSON or is nested more than
+// `kMaxJsonDepth` deep. Nothing throws.
+std::optional<json> parse_json(std::string_view text)
+{
+    // A byte order mark is not JSON, although the parser would skip one at the start.
+    if (text.starts_with("\xEF\xBB\xBF"))
+    {
+        return std::nullopt;
+    }
+    bool too_deep = false;
+    const json::parser_callback_t check_depth = [&too_deep](int depth, json::parse_event_t event, json& /*parsed*/)
+    {
+        // `depth` is the number of arrays and objects already open around this one.
+        if ((event == json::parse_event_t::object_start || event == json::parse_event_t::array_start) &&
+            depth >= kMaxJsonDepth)
+        {
+            too_deep = true;
+        }
+        return true;
+    };
+    json value = json::parse(text, check_depth, /*allow_exceptions=*/false);
+    if (value.is_discarded() || too_deep)
+    {
+        return std::nullopt;
+    }
+    return value;
+}
+
+// The member `key` of `value`, if `value` is an object that has it.
+const json* member(const json& value, std::string_view key)
+{
+    if (!value.is_object())
+    {
+        return nullptr;
+    }
+    const auto found = value.find(key);
+    return found == value.end() ? nullptr : &*found;
+}
+
+// The member `key` of `value`, if it is a string.
+std::optional<std::string_view> string_member(const json& value, std::string_view key)
+{
+    const json* found = member(value, key);
+    if (found == nullptr || !found->is_string())
+    {
+        return std::nullopt;
+    }
+    return std::string_view(found->get_ref<const std::string&>());
+}
+
+// The first `count` characters of `text`, which is valid UTF-8.
+std::string_view first_characters(std::string_view text, std::size_t count)
+{
+    std::size_t characters = 0;
+    for (std::size_t index = 0; index < text.size(); ++index)
+    {
+        // Every character starts with a byte that is not a continuation byte.
+        if ((static_cast<unsigned char>(text[index]) & 0xC0) != 0x80)
+        {
+            if (characters == count)
+            {
+                return text.substr(0, index);
+            }
+            ++characters;
+        }
+    }
+    return text;
+}
+
+// The message in an API error, `{"error": {"type": ..., "message": ...}}`, shortened.
+std::string api_message(const json& value)
+{
+    const json* error = member(value, "error");
+    std::optional<std::string_view> message;
+    if (error != nullptr)
+    {
+        message = string_member(*error, "message");
+        if (!message)
+        {
+            message = string_member(*error, "type");
+        }
+    }
+    return std::string(first_characters(message.value_or("no details"), kMaxApiMessageChars));
+}
+
+// `text` with ASCII whitespace (space, tab, line feed, form feed, carriage return) removed
+// from both ends.
+std::string_view trim_ascii(std::string_view text)
+{
+    constexpr std::string_view kSpace = " \t\n\f\r";
+    const std::size_t first = text.find_first_not_of(kSpace);
+    if (first == std::string_view::npos)
+    {
+        return {};
+    }
+    return text.substr(first, text.find_last_not_of(kSpace) - first + 1);
+}
+
+// Every `from` in `text` replaced by `to`.
+std::string replace_all(std::string text, std::string_view from, std::string_view to)
+{
+    if (from.empty())
+    {
+        return text;
+    }
+    for (std::size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size()))
+    {
+        text.replace(at, from.size(), to);
+    }
+    return text;
+}
+
+// The JSON schema every reply follows: an explanation, and the commands offered, apart.
+// The API requires `additionalProperties: false` on every object, and does not enforce
+// lengths or counts; Ben limits those itself.
+json reply_schema()
+{
+    const json choice = json::object({
+        {"type", "object"},
+        {"properties",
+         json::object({
+             {"label",
+              json::object({
+                  {"type", "string"},
+                  {"description", "A few words saying what the command does. For an alternative, say what makes it "
+                                  "useful compared with the first."},
+              })},
+             {"command", json::object({
+                             {"type", "string"},
+                             {"description", "Exactly one Bash command line, with no prompt sign and no explanation."},
+                         })},
+         })},
+        {"required", json::array({"label", "command"})},
+        {"additionalProperties", false},
+    });
+    return json::object({
+        {"type", "object"},
+        {"properties",
+         json::object({
+             {"explanation", json::object({
+                                 {"type", "string"},
+                                 {"description", "The answer, in plain text."},
+                             })},
+             {"choices",
+              json::object({
+                  {"type", "array"},
+                  {"description", "Up to three commands the user may choose to run, the best fit first. Return "
+                                  "fewer, or none, when fewer fit or no command is needed."},
+                  {"items", choice},
+              })},
+         })},
+        {"required", json::array({"explanation", "choices"})},
+        {"additionalProperties", false},
+    });
+}
+
+// The reply, given why the model stopped.
+TextResult finish_text(std::string text, const std::optional<std::string>& stop_reason)
+{
+    if (stop_reason == "refusal")
+    {
+        return std::unexpected("Anthropic declined to answer");
+    }
+    if (stop_reason == "max_tokens")
+    {
+        // The JSON is incomplete, so nothing of it can be shown.
+        return std::unexpected("the reply was cut off at its length limit");
+    }
+    if (trim(text).empty())
+    {
+        return std::unexpected(std::string(kEmptyReply));
+    }
+    return text;
+}
+
+// Reads the event stream as it arrives. Each event is a `data:` line holding JSON; other
+// lines, such as `event:` and the blank lines between events, are skipped. The overall
+// deadline is checked on every piece of data and before every line, so neither keep-alive
+// events nor a line that never ends keep a request going past it.
+class EventStream
+{
+public:
+    explicit EventStream(steady_clock::time_point deadline) : deadline_(deadline)
+    {
+    }
+
+    // Reads `piece`. False once the result is known: nothing more needs reading.
+    bool feed(std::string_view piece)
+    {
+        if (outcome_)
+        {
+            return false;
+        }
+        if (past_deadline())
+        {
+            return decide(std::unexpected(std::string(kTooSlow)));
+        }
+        while (!piece.empty())
+        {
+            const std::size_t newline = piece.find('\n');
+            const bool complete = newline != std::string_view::npos;
+            const std::string_view part = complete ? piece.substr(0, newline + 1) : piece;
+            // A line, with its line feed, may be `kMaxLineBytes` long at most.
+            const std::size_t length = line_.size() + part.size();
+            if (length > kMaxLineBytes || (!complete && length == kMaxLineBytes))
+            {
+                return decide(std::unexpected("Anthropic sent an event that was too long"));
+            }
+            line_.append(part);
+            piece.remove_prefix(part.size());
+            if (!complete)
+            {
+                break;
+            }
+            if (past_deadline())
+            {
+                return decide(std::unexpected(std::string(kTooSlow)));
+            }
+            handle_line(line_);
+            line_.clear();
+            if (outcome_)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The result once the body has ended. A last line without a line feed is still read.
+    TextResult finish()
+    {
+        if (outcome_)
+        {
+            return *outcome_;
+        }
+        if (past_deadline())
+        {
+            return std::unexpected(std::string(kTooSlow));
+        }
+        if (!line_.empty())
+        {
+            handle_line(line_);
+            line_.clear();
+            if (outcome_)
+            {
+                return *outcome_;
+            }
+            if (past_deadline())
+            {
+                return std::unexpected(std::string(kTooSlow));
+            }
+        }
+        return std::unexpected("the reply from Anthropic ended early");
+    }
+
+    [[nodiscard]] const std::optional<TextResult>& outcome() const
+    {
+        return outcome_;
+    }
+
+private:
+    [[nodiscard]] bool past_deadline() const
+    {
+        return steady_clock::now() >= deadline_;
+    }
+
+    bool decide(TextResult result)
+    {
+        outcome_ = std::move(result);
+        return false;
+    }
+
+    void handle_line(std::string_view line)
+    {
+        if (!line.starts_with("data:"))
+        {
+            return;
+        }
+        const std::optional<json> event = parse_json(trim_ascii(line.substr(5)));
+        if (!event)
+        {
+            decide(std::unexpected("Anthropic sent an event Ben could not read"));
+            return;
+        }
+        const std::optional<std::string_view> type = string_member(*event, "type");
+        const json* delta = member(*event, "delta");
+        if (type == "content_block_delta")
+        {
+            // Thinking arrives as `thinking_delta`, and is not shown.
+            if (delta != nullptr && string_member(*delta, "type") == "text_delta")
+            {
+                const std::string_view piece = string_member(*delta, "text").value_or("");
+                if (text_.size() + piece.size() > kMaxReplyBytes)
+                {
+                    decide(std::unexpected("the reply from Anthropic was too long"));
+                    return;
+                }
+                text_.append(piece);
+            }
+        }
+        else if (type == "message_delta")
+        {
+            if (delta != nullptr)
+            {
+                if (const std::optional<std::string_view> reason = string_member(*delta, "stop_reason"))
+                {
+                    stop_reason_ = std::string(*reason);
+                }
+            }
+        }
+        else if (type == "message_stop")
+        {
+            decide(finish_text(std::move(text_), stop_reason_));
+        }
+        else if (type == "error")
+        {
+            decide(std::unexpected(std::format("Anthropic reported an error ({})", api_message(*event))));
+        }
+    }
+
+    steady_clock::time_point deadline_;
+    std::string line_;
+    std::string text_;
+    std::optional<std::string> stop_reason_;
+    std::optional<TextResult> outcome_;
+};
+
+// Why a response with an error status has no reply.
+std::string status_error(int status, std::string_view body)
+{
+    if (status == 401 || status == 403)
+    {
+        return std::format("Anthropic rejected the API key ({})", status);
+    }
+    if (status == 429 || (status >= 500 && status <= 599))
+    {
+        return std::format("Anthropic is rate limiting or overloaded ({}); try again later", status);
+    }
+    const std::optional<json> error = parse_json(body);
+    const std::string detail = error ? api_message(*error) : std::string();
+    return std::format("Anthropic refused the request ({}: {})", status, detail);
+}
+
+// Collects the response: the event stream for status 200, otherwise the error body.
+class ResponseReader
+{
+public:
+    explicit ResponseReader(steady_clock::time_point deadline) : stream_(deadline)
+    {
+    }
+
+    bool feed(int status, std::string_view piece)
+    {
+        if (status == 200)
+        {
+            return stream_.feed(piece);
+        }
+        // What can be read is enough. The message is only a detail.
+        error_body_.append(piece.substr(0, kMaxLineBytes - error_body_.size()));
+        return error_body_.size() < kMaxLineBytes;
+    }
+
+    TextResult result(const std::expected<int, TransportError>& sent)
+    {
+        if (!sent)
+        {
+            const TransportError& error = sent.error();
+            if (!error.status)
+            {
+                return std::unexpected("could not reach Anthropic: " + error.message);
+            }
+            if (*error.status != 200)
+            {
+                return std::unexpected(status_error(*error.status, error_body_));
+            }
+            if (stream_.outcome())
+            {
+                return *stream_.outcome();
+            }
+            return std::unexpected("the reply from Anthropic was interrupted: " + error.message);
+        }
+        if (*sent != 200)
+        {
+            return std::unexpected(status_error(*sent, error_body_));
+        }
+        return stream_.finish();
+    }
+
+private:
+    EventStream stream_;
+    std::string error_body_;
+};
+
+// The explanation and the commands of a reply.
+struct ParsedReply
+{
+    std::string text;
+    std::vector<CommandChoice> choices;
+};
+
+// The explanation and the choices in the reply's JSON text. At most `kMaxChoices` are
+// kept. Anything else is refused whole, not guessed at.
+std::expected<ParsedReply, std::string> parse_reply(std::string_view text)
+{
+    const auto unexpected = []
+    {
+        return std::unexpected(std::string(kUnexpectedForm));
+    };
+    const std::optional<json> reply = parse_json(text);
+    if (!reply)
+    {
+        return unexpected();
+    }
+    const std::optional<std::string_view> explanation = string_member(*reply, "explanation");
+    const json* choices = member(*reply, "choices");
+    if (!explanation || choices == nullptr || !choices->is_array())
+    {
+        return unexpected();
+    }
+    ParsedReply parsed{.text = std::string(*explanation), .choices = {}};
+    for (const json& choice : *choices)
+    {
+        if (parsed.choices.size() == kMaxChoices)
+        {
+            break;
+        }
+        const std::optional<std::string_view> label = string_member(choice, "label");
+        const std::optional<std::string_view> command = string_member(choice, "command");
+        if (!label || !command)
+        {
+            return unexpected();
+        }
+        parsed.choices.push_back({.label = std::string(*label), .command = std::string(*command)});
+    }
+    if (trim(parsed.text).empty() && parsed.choices.empty())
+    {
+        return std::unexpected(std::string(kEmptyReply));
+    }
+    return parsed;
+}
+
+// The request for `question`. The body holds Ben's fixed system prompt and the question,
+// and nothing else of the user's.
+HttpRequest http_request(const ApiKey& key, std::string_view model, std::uint32_t max_tokens,
+                         const ChatRequest& question)
+{
+    const json body = json::object({
+        {"model", model},
+        {"max_tokens", max_tokens},
+        {"stream", true},
+        {"system", kSystemPrompt},
+        {"output_config",
+         json::object({{"format", json::object({{"type", "json_schema"}, {"schema", reply_schema()}})}})},
+        {"messages", json::array({json::object({{"role", "user"}, {"content", question.message()}})})},
+    });
+    return HttpRequest{
+        .url = std::string(kApiUrl),
+        .headers =
+            {
+                {"x-api-key", key.secret()},
+                {"anthropic-version", std::string(kApiVersion)},
+                {"content-type", "application/json"},
+            },
+        // Text that is not UTF-8 is sent with replacement characters rather than refused.
+        .body = body.dump(-1, ' ', false, json::error_handler_t::replace),
+    };
+}
+
+} // namespace
+
+AnthropicProvider::AnthropicProvider(std::optional<ApiKey> api_key, std::string model, std::uint32_t max_tokens)
+    : AnthropicProvider(std::move(api_key), std::move(model), max_tokens, std::make_unique<const CurlTransport>(),
+                        kRequestTimeout)
+{
+}
+
+AnthropicProvider::AnthropicProvider(std::optional<ApiKey> api_key, std::string model, std::uint32_t max_tokens,
+                                     std::unique_ptr<const Transport> transport,
+                                     std::chrono::milliseconds request_timeout)
+    : api_key_(std::move(api_key)), model_(std::move(model)), max_tokens_(max_tokens), transport_(std::move(transport)),
+      request_timeout_(request_timeout)
+{
+}
+
+AnthropicProvider::~AnthropicProvider() = default;
+
+ReplySource AnthropicProvider::source() const
+{
+    return reply_source::Anthropic{.model = model_};
+}
+
+ReplyResult AnthropicProvider::reply(ChatRequest request) const
+{
+    if (!api_key_)
+    {
+        return std::unexpected(ProviderError{.message = "ANTHROPIC_API_KEY is not set; nothing was sent"});
+    }
+    ResponseReader reader(steady_clock::now() + request_timeout_);
+    const std::expected<int, TransportError> sent =
+        transport_->post(http_request(*api_key_, model_, max_tokens_, request),
+                         [&reader](int status, std::string_view piece)
+                         {
+                             return reader.feed(status, piece);
+                         });
+    std::expected<ParsedReply, std::string> parsed = reader.result(sent).and_then(
+        [](const std::string& text)
+        {
+            return parse_reply(text);
+        });
+    if (!parsed)
+    {
+        // The key never appears in what is shown, whatever the error says.
+        return std::unexpected(
+            ProviderError{.message = replace_all(std::move(parsed.error()), api_key_->secret(), "[API key]")});
+    }
+    return Reply{
+        .source = source(),
+        .text = std::move(parsed->text),
+        .choices = std::move(parsed->choices),
+    };
+}
+
+} // namespace ben::ai
