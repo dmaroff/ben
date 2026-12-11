@@ -25,6 +25,7 @@
 
 #include "ben/anthropic.hpp"
 #include "ben/shell/chat_settings.hpp"
+#include "ben/shell/run.hpp"
 #include "cli.hpp"
 #include "config.hpp"
 #include "credentials.hpp"
@@ -143,6 +144,16 @@ inline constexpr std::string_view kTestQuestion = "Reply with a one-line greetin
 
 // The `SetupIo` Ben uses: the terminal menu, the hidden prompt and Anthropic.
 [[nodiscard]] SetupIo terminal_setup_io();
+
+// What the model dialog (Alt+M) uses in a running session: `list` reads the models `key`
+// may use from Anthropic and offers them as setup's model menu does, in the same order and
+// with the same labels and default; `save` saves a chosen model in the settings file at
+// `path`, as `ben set default-model` does.
+[[nodiscard]] ben::shell::ModelEditing session_model_editing(std::filesystem::path path);
+// The same through `transport`, which must outlive the result, for tests.
+[[nodiscard]] ben::shell::ModelEditing session_model_editing(
+    std::filesystem::path path,
+    const ben::ai::Transport& transport);
 
 // Whether setup can run here: standard input and output are terminals, and so is
 // `/dev/tty`, where the menus are drawn.

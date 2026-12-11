@@ -50,6 +50,7 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 |---|---|
 | Ben Setup (first run) | Implemented: on the first launch in a terminal, choose the provider (Anthropic), enter your API key, choose a model from those your key may use, and test it before anything is saved. See [Getting started](#getting-started) |
 | Configuration (`~/.config/ben/settings.toml`) | Implemented: `ben --help`, and `ben get` and `ben set` for `provider`, `default-model` and `api-key` (kept in the OS credential store). Checked at launch |
+| Changing the model while Ben runs | Implemented: `Alt+M` at the Bash prompt shows the current provider and model, and lets you choose another. See [Changing the model](#changing-the-model) |
 | Bash running inside Ben, with resizing and full-screen programs | Implemented: `ben` checks its settings, then starts Bash in a pseudo-terminal |
 | Reading and replacing the shell's command line | Implemented inside the shell session (authenticated with a per-session token); not used yet, because placing a command is off |
 | Local session database | Implemented, not yet connected |
@@ -105,6 +106,18 @@ hint_color = "#788A9B"
 ```
 
 The colour is `#` and six hexadecimal digits; `#788A9B`, a muted blue-gray, is the default. Ben uses 24-bit colour where your terminal supports it, and the nearest available colour otherwise. Your own prompt and `~/.bashrc` are left as they are.
+
+## Changing the model
+
+At the Bash prompt, press `Alt+M` to see which provider and model Ben uses. Press `Esc` to close it, or `E` to choose another model:
+
+- Ben lists the models your key may use, in the same order as Ben Setup, with the current one highlighted.
+- Up and Down move the highlight. Enter saves the highlighted model as `default-model` and returns you to Bash. Esc returns you to Bash with nothing changed.
+- No test question is sent: the list comes from Anthropic for your key, and holds only models Ben can work with.
+- A question Chat is already answering finishes with the model it was sent to. Later questions use the new one.
+- If the list cannot be read or the model cannot be saved, Ben shows why and keeps the model you had.
+
+Your partly typed command and the cursor stay where they were. While a program is running, `Alt+M` goes to the program. If you have bound `Alt+M` (`\em`) yourself in bash, your binding is kept and Ben's dialog is not available. With `provider` set to `local` there are no models to choose from.
 
 ## Trying the Chat preview
 

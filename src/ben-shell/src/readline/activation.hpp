@@ -1,5 +1,7 @@
-// The activation key and its handoff from bash to Ben (ARCHITECTURE.md, "Execution
-// Capture"). Temporary: `Ctrl+]` opens the Chat preview, and is bound only on request.
+// The activation keys and their handoff from bash to Ben (ARCHITECTURE.md, "Execution
+// Capture" and "Model dialog"). `Ctrl+]` opens the Chat preview, and is bound only on
+// request; Alt+M (`ESC m`) opens the model dialog, and is bound unless the user has their own
+// binding.
 //
 // Readline recognizes the key itself, only when it reads it at the prompt, and tells Ben
 // with `activate;id=n`. Bash keeps reading input as soon as its handler returns, so Ben
@@ -9,7 +11,12 @@
 // 2. On `activate`, Ben answers `focus n` through the command pipe.
 // 3. Bash answers `focused;id=n` only if nothing is queued behind the key.
 //
-// The held bytes go to Chat only on a timely `focused` with the matching number. On anything
+// Ben starts a hold for Alt+M only when `ESC` and `m` arrive in the same read, as a terminal
+// sends the chord. Typed one after the other, they arrive in two reads, and readline in vi
+// mode may then take them as Esc and `m` rather than as the key, so bash would never
+// confirm, and the input held after them would be lost.
+//
+// The held bytes go to Chat, or the model dialog, only on a timely `focused` with the matching number. On anything
 // else (a decline, a timeout, too much input, a confirmation that does not match, or a
 // command that starts before any activation) they are discarded. Held bytes are never
 // forwarded to bash.
@@ -40,6 +47,16 @@ using Clock = std::chrono::steady_clock;
 // `Ctrl+Space`, sends NUL, which readline drops when it follows text in the same read.
 inline constexpr char kActivationKey = '\x1d';
 
+// Alt+M, which opens the model dialog: `ESC` then this byte, in one read.
+inline constexpr char kModelKey = 'm';
+
+// What a confirmed hold opens.
+enum class Target
+{
+    Chat,
+    ModelDialog,
+};
+
 // The most input Ben holds while it waits for bash. More is discarded.
 inline constexpr std::size_t kMaxHeldBytes = 4096;
 
@@ -54,10 +71,16 @@ inline constexpr std::chrono::milliseconds kConfirmationTimeout{1000};
 namespace activation_message
 {
 
-// The key is bound: bash will report it. Sent once, at startup.
+// `Ctrl+]` is bound: bash will report it. Sent once, at startup.
 struct Available
 {
     bool operator==(const Available&) const = default;
+};
+
+// Alt+M is bound: bash will report it. Sent once, at startup.
+struct ModelAvailable
+{
+    bool operator==(const ModelAvailable&) const = default;
 };
 
 // Readline read the key at the prompt.
@@ -85,13 +108,14 @@ struct Declined
 
 using ActivationMessage = std::variant<
     activation_message::Available,
+    activation_message::ModelAvailable,
     activation_message::Activate,
     activation_message::Focused,
     activation_message::Declined>;
 
 // The fields that follow the token, if they are an activation message in its exact form:
-// `activation-available`, or `activate`, `focused` or `declined` with `;id=` and a decimal
-// number.
+// `activation-available`, `model-activation-available`, or `activate`, `focused` or
+// `declined` with `;id=` and a decimal number.
 [[nodiscard]] std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPayload& payload);
 
 // Ben's answer to an activation, written to the command pipe after the token.
@@ -133,11 +157,13 @@ enum class DiscardReason
 namespace resolution
 {
 
-// Bash confirmed in time: the held bytes belong to Chat, in the order they were typed.
-struct ToChat
+// Bash confirmed in time: `target` opens, and the held bytes belong to it, in the order
+// they were typed.
+struct Granted
 {
+    Target target = Target::Chat;
     std::string held;
-    bool operator==(const ToChat&) const = default;
+    bool operator==(const Granted&) const = default;
 };
 
 // The held bytes were dropped.
@@ -149,7 +175,7 @@ struct Discarded
 
 } // namespace resolution
 
-using Resolution = std::variant<resolution::ToChat, resolution::Discarded>;
+using Resolution = std::variant<resolution::Granted, resolution::Discarded>;
 
 // What the core does with a chunk of input.
 struct InputDecision
@@ -179,9 +205,10 @@ public:
     Handoff& operator=(Handoff&&) = default;
     ~Handoff() = default;
 
-    // Decides what happens to `bytes`, the next input the user typed. `paste` follows the
-    // input, held or not. A hold starts at an activation key that is outside a paste, while
-    // bash is `at_prompt` and has bound the key.
+    // Decides what happens to `bytes`, the next input the user typed, in one read. `paste`
+    // follows the input, held or not. A hold starts at an activation key that is outside a
+    // paste, while bash is `at_prompt` and has bound the key: `Ctrl+]`, or `ESC m` within
+    // `bytes`.
     [[nodiscard]] InputDecision input(
         std::string_view bytes,
         PasteTracker& paste,
@@ -214,6 +241,7 @@ private:
     {
         std::string held;
         Clock::time_point deadline;
+        Target target = Target::Chat;
         // The activation Ben answered `focus` to, if any.
         std::optional<std::uint32_t> answered;
     };
@@ -227,8 +255,9 @@ private:
     // Drops the held bytes. They are never returned, so they cannot be forwarded.
     Resolution discard(DiscardReason reason);
 
-    // Whether bash bound the key. Until it says so, the key passes through.
+    // Whether bash bound each key. Until it says so, the key passes through.
     bool available_ = false;
+    bool model_available_ = false;
     std::variant<Idle, Holding, Discarding> state_;
 };
 

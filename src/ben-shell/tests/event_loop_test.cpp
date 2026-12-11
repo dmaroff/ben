@@ -13,6 +13,7 @@
 #include <format>
 #include <fstream>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 
 #include "ben/ai.hpp"
@@ -425,17 +426,23 @@ void enlarge(const Pipe& pipe)
 class LiveCore
 {
 public:
-    explicit LiveCore(const ai::Provider* provider = nullptr)
+    // With `switched_to`, the core can change the model: the dialog lists two, and choosing
+    // `claude-haiku-5-5` gives Chat `switched_to` for its next questions.
+    explicit LiveCore(const ai::Provider* provider = nullptr, const ai::Provider* switched_to = nullptr)
     {
         enlarge(harness_.screen);
         thread_ = std::jthread(
-            [this, provider]
+            [this, provider, switched_to]
             {
                 {
                     Core core = harness_.core();
                     if (provider)
                     {
-                        core.set_assistant(Assistant{.provider = *provider, .replies = events_});
+                        core.set_assistant(Assistant{.provider = provider, .replies = events_});
+                    }
+                    if (switched_to)
+                    {
+                        core.set_model_session(model_session(switched_to));
                     }
                     result_ = core.run(events_);
                     // As `run` does before the core is destroyed, so a worker cannot wait on a
@@ -468,6 +475,17 @@ public:
     [[nodiscard]] std::string message(std::string_view fields) const
     {
         return "token=" + hex_ + ";" + std::string(fields);
+    }
+
+    // Plays bash through a confirmed handoff of Alt+M, activation `id`.
+    void open_model_dialog(int id)
+    {
+        const std::size_t before = shown_.size();
+        push(output("$ ", {message("model-activation-available"), message("prompt")}));
+        type("\x1bm");
+        push(output("", {message(std::format("activate;id={}", id))}));
+        push(output("", {message(std::format("focused;id={}", id))}));
+        ASSERT_TRUE(wait_for("E: Edit", before)) << shown_;
     }
 
     // Plays bash through a confirmed handoff of activation `id`.
@@ -514,6 +532,39 @@ public:
     }
 
 private:
+    ModelSession model_session(const ai::Provider* switched_to)
+    {
+        ModelEditing editing{
+            .list = [](const ai::ApiKey&, std::stop_token) -> std::expected<ModelOptions, std::string>
+            {
+                return ModelOptions{
+                    .options =
+                        {{.id = "claude-sonnet-5-5", .label = "Claude Sonnet 5.5"},
+                         {.id = "claude-haiku-5-5", .label = "Claude Haiku 5.5"}},
+                    .default_index = 0};
+            },
+            .save = [](const std::string&) -> std::expected<void, std::string>
+            {
+                return {};
+            },
+        };
+        return ModelSession{
+            .settings =
+                ChatSettings{
+                    .provider = ChatProvider::Anthropic,
+                    .model = "claude-sonnet-5-5",
+                    .api_key = ai::ApiKey::create("sk-ant-synthetic-test-key").value(),
+                },
+            .editing = std::move(editing),
+            .use_model =
+                [switched_to](const std::string&)
+            {
+                return switched_to;
+            },
+            .events = events_,
+        };
+    }
+
     Harness harness_;
     std::string hex_ = harness_.hex;
     EventQueue events_{kEventCapacity};
@@ -594,6 +645,43 @@ TEST(ChatCore, AReplyForAnyButThePendingQuestionIsIgnored)
     core.finish();
 }
 
+TEST(ChatCore, AQuestionAskedBeforeTheModelChangesFinishesWithTheProviderItWasSentTo)
+{
+    const HeldProvider before_switch;
+    const HeldProvider after_switch;
+    LiveCore core(&before_switch, &after_switch);
+    core.open_chat(1);
+    core.type("first?\r");
+    ASSERT_TRUE(before_switch.wait_for_requests(1));
+
+    // Chat closes with the question still pending, and the model changes.
+    std::size_t before = core.shown().size();
+    core.type(kKey);
+    ASSERT_TRUE(core.wait_for(kLeaveScreen, before));
+    core.open_model_dialog(2);
+    core.type("e");
+    ASSERT_TRUE(core.wait_for("Claude Haiku 5.5")) << core.shown();
+    before = core.shown().size();
+    core.type("\x1b[B");
+    ASSERT_TRUE(core.wait_for("> Claude Haiku 5.5", before)) << core.shown();
+    core.type("\r");
+    ASSERT_TRUE(core.wait_for(kLeaveScreen, before));
+
+    // The pending question is answered by the provider it was sent to.
+    before_switch.release();
+    before = core.shown().size();
+    core.open_chat(3);
+    ASSERT_TRUE(core.wait_for("You asked: first?")) << core.shown();
+    core.type("second?\r");
+    ASSERT_TRUE(after_switch.wait_for_requests(1));
+    after_switch.release();
+    ASSERT_TRUE(core.wait_for("You asked: second?", before)) << core.shown();
+    EXPECT_EQ(before_switch.requests(), std::vector<std::string>{"first?"});
+    EXPECT_EQ(after_switch.requests(), std::vector<std::string>{"second?"});
+    core.push(event::OutputClosed{});
+    core.finish();
+}
+
 TEST(ChatCore, EndingWhileAQuestionIsPendingRestoresTheScreenThenWaitsOnlyForTheProvider)
 {
     const HeldProvider provider;
@@ -649,7 +737,7 @@ public:
                     Core core(std::move(pty), screen_.write_end.get(), std::move(token), readline::LineAccess(fifo_));
                     if (provider)
                     {
-                        core.set_assistant(Assistant{.provider = *provider, .replies = events_});
+                        core.set_assistant(Assistant{.provider = provider, .replies = events_});
                     }
                     result_ = core.run(events_);
                     events_.close();

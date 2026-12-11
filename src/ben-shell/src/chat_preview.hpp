@@ -129,6 +129,11 @@ public:
 
     // Shows the provider's reply, or why there is none, and allows the next question.
     void show_reply(const ai::ReplyResult& result);
+    // Who answers from the next question on, as the title shows it. The conversation stays.
+    void set_source(ai::ReplySource source)
+    {
+        source_ = std::move(source);
+    }
 
 private:
     // Reads the private state in the unit tests, as the component's own tests need.

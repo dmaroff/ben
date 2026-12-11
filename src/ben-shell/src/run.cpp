@@ -21,10 +21,12 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 namespace ben::shell
 {
@@ -57,10 +59,14 @@ private:
 // Who answers Chat's questions in this session: nobody unless the preview is on, then the
 // provider the settings name. It is created before the event queue and the core, so it
 // outlives both, and the core's worker with them.
+//
+// A model chosen in the model dialog gets a provider of its own. The ones it replaces are
+// kept until the session ends, so a question sent before the change finishes with the
+// provider, and the model, it was sent to.
 class SessionProvider
 {
 public:
-    SessionProvider(const ChatSettings& settings, bool chat_preview)
+    SessionProvider(const ChatSettings& settings, bool chat_preview) : api_key_(settings.api_key)
     {
         if (!chat_preview)
         {
@@ -72,7 +78,8 @@ public:
         }
         else
         {
-            anthropic_.emplace(settings.api_key, settings.model, ai::kDefaultMaxTokens);
+            anthropic_.push_back(
+                std::make_unique<ai::AnthropicProvider>(settings.api_key, settings.model, ai::kDefaultMaxTokens));
         }
     }
     SessionProvider(const SessionProvider&) = delete;
@@ -81,9 +88,9 @@ public:
     // The provider, if Chat has one.
     [[nodiscard]] const ai::Provider* get() const
     {
-        if (anthropic_)
+        if (!anthropic_.empty())
         {
-            return &*anthropic_;
+            return anthropic_.back().get();
         }
         if (local_)
         {
@@ -96,15 +103,29 @@ public:
     // has nothing to stop: it answers after its one-second pause.
     void stop()
     {
-        if (anthropic_)
+        for (const std::unique_ptr<ai::AnthropicProvider>& provider : anthropic_)
         {
-            anthropic_->stop();
+            provider->stop();
         }
     }
 
+    // A provider for `model`, which answers from now on; null when Chat asks nobody, or only
+    // the local stand-in, which has no model.
+    [[nodiscard]] const ai::Provider* use_model(const std::string& model)
+    {
+        if (anthropic_.empty())
+        {
+            return nullptr;
+        }
+        anthropic_.push_back(std::make_unique<ai::AnthropicProvider>(api_key_, model, ai::kDefaultMaxTokens));
+        return anthropic_.back().get();
+    }
+
 private:
+    std::optional<ai::ApiKey> api_key_;
     std::optional<ai::LocalStandIn> local_;
-    std::optional<ai::AnthropicProvider> anthropic_;
+    // The current provider last. Not moved, as the core's worker may be using any of them.
+    std::vector<std::unique_ptr<ai::AnthropicProvider>> anthropic_;
 };
 
 // Stops the provider's requests. Declared after the core, so it is destroyed just before
@@ -161,6 +182,7 @@ std::expected<bool, std::string> relay(
     SessionToken token,
     const std::filesystem::path& pipe,
     const ChatSettings& settings,
+    const ModelEditing& editing,
     bool chat_preview)
 {
     SessionProvider provider(settings, chat_preview);
@@ -181,8 +203,19 @@ std::expected<bool, std::string> relay(
     // come back through the same queue as everything else.
     if (const ai::Provider* chosen = provider.get())
     {
-        core.set_assistant(Assistant{.provider = *chosen, .replies = events});
+        core.set_assistant(Assistant{.provider = chosen, .replies = events});
     }
+    core.set_model_session(
+        ModelSession{
+            .settings = settings,
+            .editing = editing,
+            .use_model =
+                [&provider](const std::string& model)
+            {
+                return provider.use_model(model);
+            },
+            .events = events,
+        });
     const ProviderShutdown provider_shutdown(provider);
 
     std::jthread keyboard;
@@ -207,7 +240,7 @@ std::expected<bool, std::string> relay(
     return core.at_line_start();
 }
 
-std::expected<void, std::string> run_session(const ChatSettings& settings)
+std::expected<void, std::string> run_session(const ChatSettings& settings, const ModelEditing& editing)
 {
     // First, so an unsupported bash leaves no session directory or token file behind, and
     // the terminal is never changed (PLAT-3).
@@ -288,7 +321,8 @@ std::expected<void, std::string> run_session(const ChatSettings& settings)
         std::cerr << "ben: window resizing is unavailable: " << watcher.error().message << std::endl;
     }
 
-    std::expected<bool, std::string> at_line_start = relay(*session, std::move(*token), *pipe, settings, chat_preview);
+    std::expected<bool, std::string> at_line_start =
+        relay(*session, std::move(*token), *pipe, settings, editing, chat_preview);
     if (!at_line_start)
     {
         return std::unexpected(at_line_start.error());
@@ -304,14 +338,14 @@ std::expected<void, std::string> run_session(const ChatSettings& settings)
 
 } // namespace
 
-std::expected<void, std::string> run(const ChatSettings& settings)
+std::expected<void, std::string> run(const ChatSettings& settings, const ModelEditing& editing)
 {
     // Every resource is released by its destructor, so catching here, at the outermost
     // level, restores the terminal and stops bash even after an unexpected exception, such
     // as running out of memory.
     try
     {
-        return run_session(settings);
+        return run_session(settings, editing);
     }
     catch (const std::exception& error)
     {

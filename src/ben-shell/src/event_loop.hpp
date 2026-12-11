@@ -24,6 +24,12 @@
 // rings. The preview exists only when bash has bound the key, which `run` asks for with
 // `BEN_CHAT_PREVIEW=1`.
 //
+// Alt+M at the prompt opens the model dialog the same way (see `model_dialog.hpp`). Its `E`
+// reads the models on a second worker thread, which sends them back as an event; Enter saves
+// the choice through `ModelEditing::save`, then the dialog closes and Chat uses the new model
+// from its next question. A question already sent keeps its provider, which is never
+// destroyed while it answers.
+//
 // A question submitted in Chat goes to the provider on a worker thread, which sends the reply
 // back as an event, so the core never waits for it. One question is answered at a time; a
 // reply that is not for the pending question is ignored. The core owns the worker and joins
@@ -36,9 +42,12 @@
 #pragma once
 
 #include "ben/ai.hpp"
+#include "ben/shell/chat_settings.hpp"
+#include "ben/shell/run.hpp"
 #include "chat_preview.hpp"
 #include "event_queue.hpp"
 #include "io_error.hpp"
+#include "model_dialog.hpp"
 #include "pty_writer.hpp"
 #include "readline/activation.hpp"
 #include "readline/filter.hpp"
@@ -50,6 +59,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
 #include <string>
 #include <thread>
@@ -89,9 +99,16 @@ struct Reply
     ai::ReplyResult result;
 };
 
+// The models for the model dialog's listing `id`, from the core's listing thread.
+struct ModelsListed
+{
+    std::uint64_t id = 0;
+    std::expected<ModelOptions, std::string> result;
+};
+
 } // namespace event
 
-using Event = std::variant<event::Input, event::Output, event::OutputClosed, event::Reply>;
+using Event = std::variant<event::Input, event::Output, event::OutputClosed, event::Reply, event::ModelsListed>;
 using EventQueue = Queue<Event>;
 
 // Starts the thread that reads the keyboard `keyboard` and sends what it reads to `events`.
@@ -139,8 +156,20 @@ using LineOutcome = std::variant<line_outcome::Line, line_outcome::TimedOut, lin
 // are borrowed, and must outlive the core, which joins its worker when it is destroyed.
 struct Assistant
 {
-    const ai::Provider& provider;
+    const ai::Provider* provider;
     EventQueue& replies;
+};
+
+// What the model dialog shows and may change. `events` is borrowed, and must outlive the
+// core, which joins its listing thread when it is destroyed.
+struct ModelSession
+{
+    ChatSettings settings;
+    ModelEditing editing;
+    // A provider for a newly saved model, for Chat's next questions; null when Chat has
+    // none. The one it replaces must stay alive until the session ends.
+    std::function<const ai::Provider*(const std::string& model)> use_model;
+    EventQueue& events;
 };
 
 // The core: owns everything written to bash and to the screen, the session token, the line
@@ -168,6 +197,10 @@ public:
     // Lets Chat's questions be answered by `assistant`. Chat names it before anything is
     // submitted. Call before `run`.
     void set_assistant(Assistant assistant);
+
+    // Lets Alt+M show and change the model. Without it, a confirmed Alt+M rings the bell.
+    // Call before `run`.
+    void set_model_session(ModelSession session);
 
     // Asks bash for the current line. The reply, or the timeout, is handled by `run`. Not
     // used by the running application until the Chat Component needs it.
@@ -209,6 +242,21 @@ private:
     [[nodiscard]] std::expected<void, IoError> draw_chat();
     // Returns to the shell's screen, as it was, and displays the output kept meanwhile.
     [[nodiscard]] std::expected<void, IoError> close_chat();
+    // Shows the model dialog with the bytes held after Alt+M.
+    [[nodiscard]] std::expected<void, IoError> open_model_dialog(std::string_view held);
+    // Passes typed bytes to the model dialog, and acts on what it asks for.
+    [[nodiscard]] std::expected<void, IoError> model_input(std::string_view bytes);
+    // Starts reading the models for the dialog, or says why it cannot.
+    void list_models();
+    // Saves `model` and closes the dialog, or shows why it could not be saved.
+    [[nodiscard]] std::expected<void, IoError> choose_model(const std::string& model);
+    // Shows the models read for the dialog, if they are still wanted.
+    [[nodiscard]] std::expected<void, IoError> handle_models(event::ModelsListed listed);
+    [[nodiscard]] std::expected<void, IoError> draw_model_dialog();
+    // Closes the dialog with nothing changed, and stops a listing in progress.
+    [[nodiscard]] std::expected<void, IoError> close_model_dialog();
+    // Leaves the alternate screen and displays the output kept while it was shown.
+    [[nodiscard]] std::expected<void, IoError> leave_screen();
     // Displays bash's output on the screen.
     [[nodiscard]] std::expected<void, IoError> display(std::string_view output);
     // Writes all of `bytes` to the screen.
@@ -237,7 +285,13 @@ private:
     // The question awaiting a reply, and the number of the last one sent.
     std::optional<std::uint64_t> pending_question_;
     std::uint64_t last_question_ = 0;
-    // Bash's output while Chat is shown, displayed when it closes.
+    // The model dialog's settings and what it may change, and the dialog while it is shown.
+    std::optional<ModelSession> model_session_;
+    std::optional<ModelDialog> model_dialog_;
+    // The listing the dialog waits for, and the number of the last one started.
+    std::optional<std::uint64_t> pending_listing_;
+    std::uint64_t last_listing_ = 0;
+    // Bash's output while Chat or the model dialog is shown, displayed when it closes.
     std::string output_while_chat_;
     // The last byte of bash's output displayed, to tell whether the cursor is at the start
     // of a line.
@@ -247,6 +301,10 @@ private:
     // previous reply has arrived, after which its worker has nothing left to do. Declared
     // last, so it is joined before anything else is destroyed.
     std::jthread worker_;
+    // Reads the models for the dialog. A new listing replaces it only after asking the old
+    // one to stop; destroying the core asks it to stop and joins it, before `model_session_`
+    // goes.
+    std::jthread lister_;
 };
 
 } // namespace ben::shell
