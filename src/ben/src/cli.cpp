@@ -169,15 +169,25 @@ launch_settings(const std::expected<std::filesystem::path, ConfigError>& path, c
     }
 
     std::vector<std::string> problems;
-    std::expected<std::optional<ben::ai::ApiKey>, StoreError> api_key = store.get();
-    if (!api_key)
+    // The local stand-in sends nothing, so it needs no key, and the store is not read.
+    const bool local = file->get(Property::Provider) == "local";
+    std::optional<ben::ai::ApiKey> key;
+    if (!local)
     {
-        // Its own message: an unreachable store is not a missing key.
-        problems.push_back(to_string(api_key.error()));
-    }
-    else if (!api_key->has_value())
-    {
-        problems.emplace_back(kKeyNotSet);
+        std::expected<std::optional<ben::ai::ApiKey>, StoreError> api_key = store.get();
+        if (!api_key)
+        {
+            // Its own message: an unreachable store is not a missing key.
+            problems.push_back(to_string(api_key.error()));
+        }
+        else if (!api_key->has_value())
+        {
+            problems.emplace_back(kKeyNotSet);
+        }
+        else
+        {
+            key = std::move(*api_key);
+        }
     }
     std::optional<std::string_view> model = file->get(Property::DefaultModel);
     if (!model)
@@ -189,11 +199,10 @@ launch_settings(const std::expected<std::filesystem::path, ConfigError>& path, c
         return std::unexpected(std::move(problems));
     }
 
-    std::optional<std::string_view> provider = file->get(Property::Provider);
     return ben::shell::ChatSettings{
-        .provider = provider == "local" ? ben::shell::ChatProvider::Local : ben::shell::ChatProvider::Anthropic,
+        .provider = local ? ben::shell::ChatProvider::Local : ben::shell::ChatProvider::Anthropic,
         .model = std::string(*model),
-        .api_key = **api_key,
+        .api_key = std::move(key),
     };
 }
 
@@ -209,7 +218,12 @@ int launch(const std::expected<std::filesystem::path, ConfigError>& path, const 
         }
         return kExitError;
     }
-    const std::expected<void, std::string> result = start_shell(*settings);
+    return start_session(*settings, start_shell, errors);
+}
+
+int start_session(const ben::shell::ChatSettings& settings, const ShellStarter& start_shell, std::ostream& errors)
+{
+    const std::expected<void, std::string> result = start_shell(settings);
     if (!result)
     {
         errors << "ben: " << result.error() << '\n';

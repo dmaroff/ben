@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -521,6 +522,224 @@ HttpRequest http_request(const ApiKey& key, std::string_view model, std::uint32_
     };
 }
 
+// The model list.
+
+constexpr std::string_view kModelsUrl = "https://api.anthropic.com/v1/models";
+// The API's largest page.
+constexpr int kModelsPageSize = 1000;
+constexpr std::string_view kUnexpectedModelList = "Anthropic's model list was not in the expected form";
+
+// The request for one page, after the model `after_id` when there is one. Model IDs hold only
+// letters, digits, `-`, `.` and `_`, so `after_id` needs no escaping in the URL.
+HttpRequest models_request(const ApiKey& key, const std::optional<std::string>& after_id)
+{
+    std::string url = std::format("{}?limit={}", kModelsUrl, kModelsPageSize);
+    if (after_id)
+    {
+        url += "&after_id=" + *after_id;
+    }
+    return HttpRequest{
+        .url = std::move(url),
+        .headers =
+            {
+                {"x-api-key", key.secret()},
+                {"anthropic-version", std::string(kApiVersion)},
+            },
+        .body = {},
+        .method = HttpMethod::Get,
+    };
+}
+
+// Whether the character `code_point` may be shown in a model's name: not a control
+// character (C0, DEL, C1), a line or paragraph separator, or a character that changes the
+// direction of the text after it.
+bool is_shown_in_name(char32_t code_point)
+{
+    const bool control = code_point < 0x20 || (code_point >= 0x7F && code_point <= 0x9F);
+    const bool separator = code_point == 0x2028 || code_point == 0x2029;
+    const bool direction = (code_point >= 0x200E && code_point <= 0x200F) ||
+                           (code_point >= 0x202A && code_point <= 0x202E) ||
+                           (code_point >= 0x2066 && code_point <= 0x2069) || code_point == 0x061C;
+    return !control && !separator && !direction;
+}
+
+// `text`, valid UTF-8 (the JSON parser refuses anything else), with only the characters that may be shown, at most
+// `kMaxModelNameChars` of them.
+std::string shown_name(std::string_view text)
+{
+    std::string name;
+    std::size_t characters = 0;
+    std::size_t index = 0;
+    while (index < text.size() && characters < kMaxModelNameChars)
+    {
+        const auto lead = static_cast<unsigned char>(text[index]);
+        const std::size_t length = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+        if (index + length > text.size())
+        {
+            break;
+        }
+        char32_t code_point = length == 1   ? lead
+                              : length == 2 ? (lead & 0x1F)
+                              : length == 3 ? (lead & 0x0F)
+                                            : (lead & 0x07);
+        for (std::size_t next = 1; next < length; ++next)
+        {
+            code_point = (code_point << 6) | (static_cast<unsigned char>(text[index + next]) & 0x3F);
+        }
+        if (is_shown_in_name(code_point))
+        {
+            name.append(text.substr(index, length));
+            ++characters;
+        }
+        index += length;
+    }
+    return std::string(trim(name));
+}
+
+// One page of the list: its models, and the ID to read the next page after, if there is one.
+struct ModelPage
+{
+    std::vector<ModelInfo> models;
+    std::optional<std::string> next_after;
+};
+
+// The page in `body`. The page itself must have the expected form; an entry without a valid
+// ID is skipped, since it could not be used anyway.
+std::expected<ModelPage, std::string> parse_model_page(std::string_view body)
+{
+    const auto unexpected = []
+    {
+        return std::unexpected(std::string(kUnexpectedModelList));
+    };
+    const std::optional<json> page = parse_json(body);
+    if (!page)
+    {
+        return unexpected();
+    }
+    const json* data = member(*page, "data");
+    const json* has_more = member(*page, "has_more");
+    if (data == nullptr || !data->is_array() || has_more == nullptr || !has_more->is_boolean())
+    {
+        return unexpected();
+    }
+    ModelPage parsed;
+    for (const json& entry : *data)
+    {
+        const std::optional<std::string_view> id = string_member(entry, "id");
+        if (!id || !is_valid_model_id(*id))
+        {
+            continue;
+        }
+        std::string name = shown_name(string_member(entry, "display_name").value_or(""));
+        bool structured_outputs = false;
+        if (const json* capabilities = member(entry, "capabilities"))
+        {
+            if (const json* structured = member(*capabilities, "structured_outputs"))
+            {
+                const json* supported = member(*structured, "supported");
+                structured_outputs = supported != nullptr && supported->is_boolean() && supported->get<bool>();
+            }
+        }
+        parsed.models.push_back(ModelInfo{
+            .id = std::string(*id),
+            .display_name = name.empty() ? std::string(*id) : std::move(name),
+            .structured_outputs = structured_outputs,
+        });
+    }
+    if (has_more->get<bool>())
+    {
+        // The next page starts after this one's last ID, which must be usable in the URL.
+        const std::optional<std::string_view> last_id = string_member(*page, "last_id");
+        if (!last_id || !is_valid_model_id(*last_id))
+        {
+            return unexpected();
+        }
+        parsed.next_after = std::string(*last_id);
+    }
+    return parsed;
+}
+
+// The body of one page, or why it did not arrive. At most `kMaxLineBytes` are read: a
+// longer page is an error, and the rest of an error response is only a detail.
+std::expected<std::string, std::string> fetch_model_page(const Transport& transport, const HttpRequest& request,
+                                                         std::stop_token stop)
+{
+    std::string body;
+    bool too_large = false;
+    const std::expected<int, TransportError> sent = transport.send(
+        request,
+        [&body, &too_large](int status, std::string_view piece)
+        {
+            const std::size_t room = kMaxLineBytes - body.size();
+            body.append(piece.substr(0, room));
+            if (piece.size() > room)
+            {
+                too_large = status == 200;
+                return false;
+            }
+            return true;
+        },
+        std::move(stop));
+    if (!sent)
+    {
+        const TransportError& error = sent.error();
+        if (!error.status)
+        {
+            return std::unexpected("could not reach Anthropic: " + error.message);
+        }
+        if (*error.status != 200)
+        {
+            return std::unexpected(status_error(*error.status, body));
+        }
+        return std::unexpected("the model list from Anthropic was interrupted: " + error.message);
+    }
+    if (*sent != 200)
+    {
+        return std::unexpected(status_error(*sent, body));
+    }
+    if (too_large)
+    {
+        return std::unexpected("Anthropic's model list was too large");
+    }
+    return body;
+}
+
+// Every page, or why the list is not complete.
+std::expected<std::vector<ModelInfo>, std::string> read_model_list(const ApiKey& key, const Transport& transport,
+                                                                   const std::stop_token& stop)
+{
+    std::vector<ModelInfo> models;
+    std::unordered_set<std::string> seen;
+    std::optional<std::string> after_id;
+    for (std::size_t page_number = 0; page_number < kMaxModelPages; ++page_number)
+    {
+        // Once stopped, no further page is asked for, whatever the transport would do.
+        if (stop.stop_requested())
+        {
+            return std::unexpected("could not reach Anthropic: " + std::string(kStoppedMessage));
+        }
+        std::expected<ModelPage, std::string> page =
+            fetch_model_page(transport, models_request(key, after_id), stop).and_then(parse_model_page);
+        if (!page)
+        {
+            return std::unexpected(std::move(page.error()));
+        }
+        for (ModelInfo& model : page->models)
+        {
+            if (seen.insert(model.id).second)
+            {
+                models.push_back(std::move(model));
+            }
+        }
+        if (!page->next_after)
+        {
+            return models;
+        }
+        after_id = std::move(page->next_after);
+    }
+    return std::unexpected(std::format("Anthropic's model list was longer than {} pages", kMaxModelPages));
+}
+
 } // namespace
 
 AnthropicProvider::AnthropicProvider(std::optional<ApiKey> api_key, std::string model, std::uint32_t max_tokens)
@@ -538,6 +757,24 @@ AnthropicProvider::AnthropicProvider(std::optional<ApiKey> api_key, std::string 
 }
 
 AnthropicProvider::~AnthropicProvider() = default;
+
+ModelListResult list_anthropic_models(const ApiKey& api_key, std::stop_token stop)
+{
+    const CurlTransport transport(CurlSettings{.request_timeout = kModelListTimeout});
+    return list_anthropic_models(api_key, transport, std::move(stop));
+}
+
+ModelListResult list_anthropic_models(const ApiKey& api_key, const Transport& transport, std::stop_token stop)
+{
+    std::expected<std::vector<ModelInfo>, std::string> models = read_model_list(api_key, transport, stop);
+    if (!models)
+    {
+        // The key never appears in what is shown, whatever the error says.
+        return std::unexpected(
+            ProviderError{.message = replace_all(std::move(models.error()), api_key.secret(), "[API key]")});
+    }
+    return std::move(*models);
+}
 
 ReplySource AnthropicProvider::source() const
 {
@@ -562,7 +799,7 @@ ReplyResult AnthropicProvider::reply(ChatRequest request) const
         return std::unexpected(ProviderError{.message = "could not reach Anthropic: " + std::string(kStoppedMessage)});
     }
     ResponseReader reader(steady_clock::now() + request_timeout_);
-    const std::expected<int, TransportError> sent = transport_->post(
+    const std::expected<int, TransportError> sent = transport_->send(
         http_request(*api_key_, model_, max_tokens_, request),
         [&reader](int status, std::string_view piece)
         {

@@ -17,7 +17,7 @@ namespace ben::ai
 namespace
 {
 
-// Owners of libcurl's handles: each is released on every path out of `post`.
+// Owners of libcurl's handles: each is released on every path out of `send`.
 struct EasyDeleter
 {
     void operator()(CURL* handle) const noexcept
@@ -206,12 +206,17 @@ CurlTransport::CurlTransport(CurlSettings settings) : settings_(settings)
     initialize_curl();
 }
 
-std::expected<int, TransportError> CurlTransport::post(const HttpRequest& request, const BodySink& sink,
+std::expected<int, TransportError> CurlTransport::send(const HttpRequest& request, const BodySink& sink,
                                                        std::stop_token stop) const
 {
     if (stop.stop_requested())
     {
         return std::unexpected(TransportError{.status = std::nullopt, .message = std::string(kStoppedMessage)});
+    }
+    // A GET has no body, so one given is a mistake, not something to drop silently.
+    if (request.method == HttpMethod::Get && !request.body.empty())
+    {
+        return std::unexpected(TransportError{.status = std::nullopt, .message = "a GET request cannot have a body"});
     }
     const EasyHandle handle(curl_easy_init());
     if (!handle)
@@ -268,9 +273,16 @@ std::expected<int, TransportError> CurlTransport::post(const HttpRequest& reques
     set(CURLOPT_REDIR_PROTOCOLS_STR, protocols);
     set(CURLOPT_FOLLOWLOCATION, 0L);
     set(CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_1_1));
-    set(CURLOPT_POST, 1L);
-    set(CURLOPT_POSTFIELDS, request.body.data());
-    set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
+    if (request.method == HttpMethod::Get)
+    {
+        set(CURLOPT_HTTPGET, 1L);
+    }
+    else
+    {
+        set(CURLOPT_POST, 1L);
+        set(CURLOPT_POSTFIELDS, request.body.data());
+        set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
+    }
     set(CURLOPT_HTTPHEADER, headers.get());
     // Worker threads must not get signals from libcurl's timeouts.
     set(CURLOPT_NOSIGNAL, 1L);

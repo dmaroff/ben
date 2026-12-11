@@ -1,8 +1,9 @@
-// The `ben` program. Everything it does is in `cli.hpp`; this file only
+// The `ben` program. Everything it does is in `cli.hpp` and `setup.hpp`; this file only
 // connects the commands to the real terminal, settings file and credential store.
 
 #include <csignal>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -12,6 +13,7 @@
 #include "config.hpp"
 #include "credentials.hpp"
 #include "secret_prompt.hpp"
+#include "setup.hpp"
 
 int main(int argc, char** argv)
 {
@@ -34,8 +36,16 @@ int main(int argc, char** argv)
     }
     if (std::holds_alternative<ben::app::command::Launch>(*command))
     {
-        // Checked before anything else, so bash never starts without them (CFG-1).
-        return ben::app::launch(ben::app::default_config_path(), ben::app::OsKeyStore{}, ben::shell::run, std::cerr);
+        // Checked before anything else, so bash never starts without them (CFG-1). Missing
+        // ones are set up on the terminal when there is one.
+        ben::app::OsKeyStore store;
+        std::optional<ben::app::SetupIo> setup;
+        if (ben::app::can_run_setup())
+        {
+            setup = ben::app::terminal_setup_io();
+        }
+        return ben::app::launch_or_set_up(ben::app::default_config_path(), store, setup, ben::shell::run, std::cout,
+                                          std::cerr);
     }
     if (std::holds_alternative<ben::app::command::GetApiKey>(*command))
     {

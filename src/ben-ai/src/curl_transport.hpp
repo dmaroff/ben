@@ -23,7 +23,7 @@ struct CurlSettings
     bool allow_plain_http = false;
 };
 
-// One libcurl transfer per `post`, so concurrent calls share nothing. HTTP/1.1, no
+// One libcurl transfer per `send`, so concurrent calls share nothing. HTTP/1.1, no
 // redirects, no compression, no `Expect: 100-continue`, certificates checked against the
 // system's store. Nothing is logged: libcurl's verbose output stays off.
 class CurlTransport final : public Transport
@@ -34,7 +34,7 @@ public:
     // A stop is noticed in libcurl's progress callback, which libcurl calls whenever data
     // moves and about once a second otherwise, connecting included. A transfer usually ends
     // within a second of the request, but that depends on libcurl returning to its loop.
-    [[nodiscard]] std::expected<int, TransportError> post(const HttpRequest& request, const BodySink& sink,
+    [[nodiscard]] std::expected<int, TransportError> send(const HttpRequest& request, const BodySink& sink,
                                                           std::stop_token stop) const override;
 
 private:

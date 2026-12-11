@@ -34,6 +34,7 @@ namespace
 
 using ben::ai::CurlSettings;
 using ben::ai::CurlTransport;
+using ben::ai::HttpMethod;
 using ben::ai::HttpRequest;
 using namespace std::chrono_literals;
 
@@ -276,7 +277,7 @@ TEST(CurlTransport, SendsTheRequestAndPassesOnTheBodyAsItArrives)
         });
     Received received;
     const auto sent =
-        CurlTransport(test_settings()).post(request_to(server.url()), collect(received), std::stop_token{});
+        CurlTransport(test_settings()).send(request_to(server.url()), collect(received), std::stop_token{});
     ASSERT_TRUE(sent.has_value()) << sent.error().message;
     EXPECT_EQ(*sent, 200);
     EXPECT_EQ(received.body, "event: ping\ndata: {}\n\nlast");
@@ -292,6 +293,50 @@ TEST(CurlTransport, SendsTheRequestAndPassesOnTheBodyAsItArrives)
     EXPECT_EQ(request.find("Accept-Encoding:"), std::string::npos);
 }
 
+TEST(CurlTransport, AGetRequestSendsNoBody)
+{
+    LoopbackServer server(
+        [](int fd)
+        {
+            send_text(fd, "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"data\":[]}");
+        });
+    HttpRequest request{
+        .url = server.url() + "?limit=1000",
+        .headers = {{"x-api-key", "test-key-not-real"}},
+        .body = {},
+        .method = HttpMethod::Get,
+    };
+    Received received;
+    const auto sent = CurlTransport(test_settings()).send(request, collect(received), std::stop_token{});
+    ASSERT_TRUE(sent.has_value()) << sent.error().message;
+    EXPECT_EQ(*sent, 200);
+    EXPECT_EQ(received.body, "{\"data\":[]}");
+
+    const std::string text = server.request();
+    EXPECT_TRUE(text.starts_with("GET /v1/messages?limit=1000 HTTP/1.1\r\n"));
+    EXPECT_NE(text.find("\r\nx-api-key: test-key-not-real\r\n"), std::string::npos);
+    EXPECT_EQ(text.find("Content-Length"), std::string::npos);
+    EXPECT_EQ(text.find("Content-Type"), std::string::npos);
+    EXPECT_TRUE(text.ends_with("\r\n\r\n"));
+}
+
+TEST(CurlTransport, AGetRequestWithABodyIsRefusedBeforeConnecting)
+{
+    LoopbackServer server(
+        [](int /*fd*/)
+        {
+        },
+        200);
+    HttpRequest request = request_to(server.url());
+    request.method = HttpMethod::Get;
+    Received received;
+    const auto sent = CurlTransport(test_settings()).send(request, collect(received), std::stop_token{});
+    ASSERT_FALSE(sent.has_value());
+    EXPECT_EQ(sent.error().status, std::nullopt);
+    EXPECT_EQ(sent.error().message, "a GET request cannot have a body");
+    EXPECT_FALSE(server.was_connected());
+}
+
 TEST(CurlTransport, AnErrorStatusIsAResponseToo)
 {
     LoopbackServer server(
@@ -301,7 +346,7 @@ TEST(CurlTransport, AnErrorStatusIsAResponseToo)
         });
     Received received;
     const auto sent =
-        CurlTransport(test_settings()).post(request_to(server.url()), collect(received), std::stop_token{});
+        CurlTransport(test_settings()).send(request_to(server.url()), collect(received), std::stop_token{});
     ASSERT_TRUE(sent.has_value()) << sent.error().message;
     EXPECT_EQ(*sent, 404);
     EXPECT_EQ(received.body, "missing");
@@ -319,7 +364,7 @@ TEST(CurlTransport, TheSinkCanStopTheTransfer)
     Received received;
     const auto start = std::chrono::steady_clock::now();
     const auto sent =
-        CurlTransport(test_settings()).post(request_to(server.url()), collect(received, false), std::stop_token{});
+        CurlTransport(test_settings()).send(request_to(server.url()), collect(received, false), std::stop_token{});
     ASSERT_TRUE(sent.has_value()) << sent.error().message;
     EXPECT_EQ(*sent, 200);
     EXPECT_EQ(received.body, "first");
@@ -335,7 +380,7 @@ TEST(CurlTransport, ASinkThatThrowsEndsTheTransfer)
             wait_for_close(fd);
         });
     const auto sent = CurlTransport(test_settings())
-                          .post(
+                          .send(
                               request_to(server.url()),
                               [](int /*status*/, std::string_view /*piece*/) -> bool
                               {
@@ -356,7 +401,7 @@ TEST(CurlTransport, APeerThatDisconnectsIsReported)
             send_text(fd, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly some");
         });
     Received received;
-    auto sent = CurlTransport(test_settings()).post(request_to(mid_body.url()), collect(received), std::stop_token{});
+    auto sent = CurlTransport(test_settings()).send(request_to(mid_body.url()), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, 200);
     EXPECT_EQ(sent.error().message, "Peer disconnected");
@@ -367,7 +412,7 @@ TEST(CurlTransport, APeerThatDisconnectsIsReported)
         [](int /*fd*/)
         {
         });
-    sent = CurlTransport(test_settings()).post(request_to(no_response.url()), collect(received), std::stop_token{});
+    sent = CurlTransport(test_settings()).send(request_to(no_response.url()), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, std::nullopt);
     EXPECT_EQ(sent.error().message, "io: Peer disconnected");
@@ -385,7 +430,7 @@ TEST(CurlTransport, SilenceLongerThanTheIdleLimitEndsTheTransfer)
     settings.idle_timeout = 300ms;
     Received received;
     const auto start = std::chrono::steady_clock::now();
-    const auto sent = CurlTransport(settings).post(request_to(server.url()), collect(received), std::stop_token{});
+    const auto sent = CurlTransport(settings).send(request_to(server.url()), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, 200);
     EXPECT_EQ(sent.error().message, "timeout: per read");
@@ -410,7 +455,7 @@ TEST(CurlTransport, DataTricklingInStaysWithinTheIdleLimitButNotTheOverallLimit)
     settings.request_timeout = 1500ms;
     Received received;
     const auto start = std::chrono::steady_clock::now();
-    const auto sent = CurlTransport(settings).post(request_to(server.url()), collect(received), std::stop_token{});
+    const auto sent = CurlTransport(settings).send(request_to(server.url()), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, 200);
     EXPECT_EQ(sent.error().message, "timeout: global");
@@ -428,7 +473,7 @@ TEST(CurlTransport, ARefusedConnectionIsAnOperatingSystemError)
     }
     Received received;
     const auto sent = CurlTransport(test_settings())
-                          .post(request_to(std::format("http://127.0.0.1:{}/v1/messages", port)), collect(received),
+                          .send(request_to(std::format("http://127.0.0.1:{}/v1/messages", port)), collect(received),
                                 std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, std::nullopt);
@@ -443,7 +488,7 @@ TEST(CurlTransport, PlainHttpIsRefusedUnlessAllowed)
         },
         500);
     Received received;
-    const auto sent = CurlTransport().post(request_to(server.url()), collect(received), std::stop_token{});
+    const auto sent = CurlTransport().send(request_to(server.url()), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, std::nullopt);
     EXPECT_FALSE(sent.error().message.empty());
@@ -452,7 +497,7 @@ TEST(CurlTransport, PlainHttpIsRefusedUnlessAllowed)
     EXPECT_FALSE(server.was_connected());
 }
 
-// Runs `post` on its own thread, as Ben's worker does, so the test can stop it.
+// Runs `send` on its own thread, as Ben's worker does, so the test can stop it.
 class BackgroundPost
 {
 public:
@@ -460,7 +505,7 @@ public:
         : thread_(
               [this, settings, request = std::move(request), sink = std::move(sink)]
               {
-                  result_ = CurlTransport(settings).post(request, sink, stop_.get_token());
+                  result_ = CurlTransport(settings).send(request, sink, stop_.get_token());
                   done_ = true;
               })
     {
@@ -509,7 +554,7 @@ TEST(CurlTransport, AStopRequestedBeforehandSendsNothing)
     stop.request_stop();
     Received received;
     const auto sent =
-        CurlTransport(test_settings()).post(request_to(server.url()), collect(received), stop.get_token());
+        CurlTransport(test_settings()).send(request_to(server.url()), collect(received), stop.get_token());
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, std::nullopt);
     EXPECT_EQ(sent.error().message, ben::ai::kStoppedMessage);
@@ -633,14 +678,14 @@ public:
     }
 
     [[nodiscard]] std::expected<int, ben::ai::TransportError>
-    post(const HttpRequest& request, const ben::ai::BodySink& sink, std::stop_token stop) const override
+    send(const HttpRequest& request, const ben::ai::BodySink& sink, std::stop_token stop) const override
     {
         HttpRequest redirected = request;
         redirected.url = url_;
         CurlSettings settings = test_settings();
         settings.idle_timeout = 60s;
         settings.request_timeout = 120s;
-        return CurlTransport(settings).post(redirected, sink, std::move(stop));
+        return CurlTransport(settings).send(redirected, sink, std::move(stop));
     }
 
 private:
