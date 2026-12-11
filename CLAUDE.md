@@ -20,6 +20,16 @@ Only one agent edits the working tree at a time. Before changing it, confirm tha
 - Stop and ask before a new dependency, an architectural change, a user-visible behaviour change, or a security concern, and when a milestone is complete. Do not start the next milestone without approval.
 - Avoid premature abstractions and unnecessary complexity (see C++ Coding Standards and Design Principles).
 
+## Git and Remote Repository Access
+- Claude may inspect local Git status, diffs, branches, and commit history.
+- Claude may create local commits when explicitly authorized.
+- Claude must never execute `git push`, `git pull`, `git fetch`, or any other operation that communicates with a remote Git repository.
+- Claude must not access GitHub through the CLI, API, browser, or other tools.
+- All remote repository operations are performed manually by the user.
+- Never attempt to authenticate with GitHub or request GitHub credentials.
+
+This restriction applies even when Claude is asked to complete a feature or prepare a pull request.
+
 ## C++ Coding Standards and Design Principles
 These are mandatory project-wide rules, not suggestions. They apply to all C++ code: new implementations, refactoring, and AI-generated code.
 
