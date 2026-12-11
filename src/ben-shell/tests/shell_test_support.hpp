@@ -112,11 +112,13 @@ class IntegratedBash
 {
 public:
     // Starts bash and waits for its first prompt. The prompt appears only after the
-    // integration script has run, so the command pipe is open by then.
+    // integration script has run, so the command pipe is open by then. With `hint_style`,
+    // bash gets it in `BEN_HINT_SGR` and shows Ben's prompt mark; without, no mark.
     explicit IntegratedBash(
         const std::optional<std::string>& bashrc,
         const Delivery& delivery = deliver_token,
-        Activation activation = Activation::NotRequested);
+        Activation activation = Activation::NotRequested,
+        const std::optional<std::string>& hint_style = std::nullopt);
 
     // Waits until `text` has been displayed.
     bool wait_for(std::string_view text, std::chrono::milliseconds limit = kWaitLimit);

@@ -56,6 +56,7 @@ These rules are enforced below the user interface. No setting, configuration fil
 | SH-8 | Ben places a command only while the shell is waiting at its own prompt. It never sends line-editing keys to a running program. |
 | SH-9 | Normal shell use does not depend on the AI. If the AI or the network is unavailable, the shell keeps working. |
 | SH-10 | Ben accepts integration messages from the shell only when they carry a secret generated for the session. The secret reaches the shell without appearing in any environment variable or command-line argument, and is absent from the environment and arguments of external programs bash launches. Bash subshell execution contexts, including command substitutions and shell code running in pipeline segments, may retain the unexported variable. If the shell cannot obtain it, the integration is disabled and Ben does not communicate with the shell unauthenticated. |
+| SH-11 | Ben's prompt mark. While Ben's shell integration is active, a lowercase Greek beta (`β`) and one space appear immediately before the user's Bash prompt, as a quiet sign that the shell runs inside Ben. Where the locale cannot show `β` as one character, the mark is `-B`. The mark is drawn in the colour of CFG-9: 24-bit colour where the terminal reports it, otherwise the nearest of 256 colours, otherwise grey, and no colour with `NO_COLOR` or a `dumb` terminal. The user's prompt, its colours, line editing, cursor positioning and Bash configuration are kept. `~/.bashrc` is never changed, nothing remains after Ben exits, there is no status bar, and nothing is drawn inside full-screen programs. |
 
 ## HIST — Command history and output capture
 
@@ -207,6 +208,7 @@ These rules are enforced below the user interface. No setting, configuration fil
 | CFG-6 | Key bindings are configurable, including the key that opens the Chat Component. |
 | CFG-7 | Mandatory approval, explicit authorization, the unmodified-context warning, and the ban on automatic execution are not configurable (SEC-12). Settings that would weaken them do not exist. |
 | CFG-8 | An invalid configuration file (not valid TOML, or holding an unknown setting or an invalid value) is reported clearly, naming the file. A normal launch then stops with a nonzero status, and `ben set` leaves the file unchanged. Ben never starts with weaker security. |
+| CFG-9 | The optional `[appearance]` table holds `hint_color`, the colour of Ben's prompt mark (SH-11), as `#` and six hexadecimal digits. The default is `#788A9B`. Another key in the table, or another value, makes the file invalid (CFG-8). `ben set` writes top-level settings only, and never inside a table. |
 
 ## SET — Ben Setup
 
@@ -290,3 +292,4 @@ Security-sensitive behaviour is tested below the user interface wherever practic
 | TEST-31 | Models are filtered by structured-output support, ordered by family and numeric version with unknown families and unreadable IDs last, the cheapest highlighted, and their names sanitized. | SET-4, SET-5 |
 | TEST-32 | The menu and the hidden prompt on a pseudo-terminal: keys, split escape sequences, scrolling, `Ctrl+C` and signals, the terminal restored, and the key never shown. The whole first run, from `ben` without settings to the shell starting. | SET-3, SET-8, SET-9 |
 | TEST-33 | The model list and the verification request through a fake transport: tests never contact Anthropic, and errors never contain the key. | SET-4, SET-6 |
+| TEST-34 | The prompt mark: `β` or `-B` by locale, right before the prompt and after its leading newlines; replaced, never repeated, when the user's hook rebuilds the prompt or the locale changes; readline counting it as the columns it takes; a style that is not SGR parameters ignored and never expanded; its variable not inherited by programs. The colour chosen for each kind of terminal. The `[appearance]` table read and checked, and `ben set` never writing inside it. | SH-11, CFG-9, CFG-8 |

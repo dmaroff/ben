@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <utility>
@@ -163,6 +164,79 @@ std::size_t byte_offset(std::string_view text, const std::vector<std::size_t>& s
         }
     }
     return offset;
+}
+
+// The name of the table of display settings, and of its one setting.
+constexpr std::string_view kAppearanceTable = "appearance";
+constexpr std::string_view kHintColorKey = "hint_color";
+
+// The value of a hexadecimal digit, if it is one.
+std::optional<std::uint8_t> hex_digit(char digit)
+{
+    if (digit >= '0' && digit <= '9')
+    {
+        return static_cast<std::uint8_t>(digit - '0');
+    }
+    if (digit >= 'a' && digit <= 'f')
+    {
+        return static_cast<std::uint8_t>(digit - 'a' + 10);
+    }
+    if (digit >= 'A' && digit <= 'F')
+    {
+        return static_cast<std::uint8_t>(digit - 'A' + 10);
+    }
+    return std::nullopt;
+}
+
+// `#RRGGBB`, in either case, as a colour.
+std::optional<ben::shell::Rgb> parse_hex_color(std::string_view text)
+{
+    constexpr std::size_t kLength = 7;
+    if (text.size() != kLength || text.front() != '#')
+    {
+        return std::nullopt;
+    }
+    std::array<std::uint8_t, 3> channels{};
+    for (std::size_t index = 0; index < channels.size(); ++index)
+    {
+        const std::optional<std::uint8_t> high = hex_digit(text[1 + (2 * index)]);
+        const std::optional<std::uint8_t> low = hex_digit(text[2 + (2 * index)]);
+        if (!high || !low)
+        {
+            return std::nullopt;
+        }
+        channels.at(index) = static_cast<std::uint8_t>((*high * 16) + *low);
+    }
+    return ben::shell::Rgb{.red = channels[0], .green = channels[1], .blue = channels[2]};
+}
+
+// The `[appearance]` table: only `hint_color`, a quoted `#RRGGBB`.
+std::expected<std::optional<ben::shell::Rgb>, std::string> parse_appearance(const toml::node& node)
+{
+    const toml::table* table = node.as_table();
+    if (table == nullptr)
+    {
+        return std::unexpected(std::format("`{}` must be a table", kAppearanceTable));
+    }
+    std::optional<ben::shell::Rgb> hint_color;
+    for (auto&& [key, value] : *table)
+    {
+        if (key.str() != kHintColorKey)
+        {
+            return std::unexpected(
+                std::format(
+                    "unknown setting `{}.{}`. Settings in [{}]: {}", kAppearanceTable, key.str(), kAppearanceTable,
+                    kHintColorKey));
+        }
+        const toml::value<std::string>* text = value.as_string();
+        hint_color = text == nullptr ? std::nullopt : parse_hex_color(text->get());
+        if (!hint_color)
+        {
+            return std::unexpected(
+                std::format("`{}.{}` must be a quoted colour such as \"#788A9B\"", kAppearanceTable, kHintColorKey));
+        }
+    }
+    return hint_color;
 }
 
 } // namespace
@@ -355,6 +429,18 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::
         if (entry.key == "api-key")
         {
             return invalid("API keys are never stored in this file; remove `api-key`");
+        }
+        // A table, not a top-level setting: it has no place in `settings_`, so a new
+        // top-level setting is never put after it.
+        if (entry.key == kAppearanceTable)
+        {
+            std::expected<std::optional<ben::shell::Rgb>, std::string> appearance = parse_appearance(*entry.node);
+            if (!appearance)
+            {
+                return invalid(std::move(appearance.error()));
+            }
+            file.hint_color_ = *appearance;
+            continue;
         }
         const std::optional<Property> property = property_from_name(entry.key);
         if (!property)

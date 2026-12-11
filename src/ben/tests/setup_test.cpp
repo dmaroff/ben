@@ -292,6 +292,7 @@ TEST(Setup, TheSavedKeyCanBeKeptAndTheSavedModelIsHighlighted)
 
     EXPECT_EQ(settings.model, "claude-opus-5-5");
     EXPECT_EQ(settings.api_key->secret(), kSavedKey);
+    EXPECT_EQ(settings.hint_color, ben::shell::kDefaultHintColor);
     ASSERT_EQ(fake.menus.size(), 3U);
     EXPECT_EQ(fake.menus[1].title, "API key:");
     EXPECT_EQ(fake.menus[1].labels, (std::vector<std::string>{"Use the saved API key", "Enter a new API key"}));
@@ -320,6 +321,26 @@ TEST(Setup, ASavedModelThatIsNotOfferedLeavesTheCheapestHighlighted)
     EXPECT_EQ(settings.api_key->secret(), kNewKey);
     EXPECT_EQ(fake.menus.back().selected, 1U);
     EXPECT_EQ(saved_key(store), kNewKey);
+}
+
+TEST(Setup, AnAppearanceTableIsKeptAndItsColourUsedAndTheSettingsGoAboveIt)
+{
+    const TestDir dir("appearance");
+    write(dir.settings(), "[appearance]\nhint_color = \"#102030\"\n");
+    TestStore store(std::optional<ApiKey>{});
+    FakeIo fake;
+    fake.menu_answers = {chosen(0), chosen(1)};
+    fake.key_answers = {entered(kNewKey)};
+    fake.model_answers = {listed_models()};
+    fake.verify_answers = {Verified{}};
+    std::ostringstream messages;
+
+    const ben::shell::ChatSettings settings = completed(run_setup(dir.settings(), store, fake.io(), messages));
+
+    EXPECT_EQ(settings.hint_color, (ben::shell::Rgb{.red = 0x10, .green = 0x20, .blue = 0x30}));
+    EXPECT_EQ(
+        read(dir.settings()),
+        "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n[appearance]\nhint_color = \"#102030\"\n");
 }
 
 TEST(Setup, EscGoesBackAStepAndCancelsFromTheFirst)

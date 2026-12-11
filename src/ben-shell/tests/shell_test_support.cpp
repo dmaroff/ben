@@ -145,7 +145,8 @@ void deliver_token(const SessionToken& token, const SessionDir& dir, ChildComman
 IntegratedBash::IntegratedBash(
     const std::optional<std::string>& bashrc,
     const Delivery& delivery,
-    Activation activation)
+    Activation activation,
+    const std::optional<std::string>& hint_style)
     : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(make_home(dir_, bashrc)),
       token_(SessionToken::generate().value()), token_hex_(token_.as_hex()), line_access_(fifo_)
 {
@@ -158,6 +159,11 @@ IntegratedBash::IntegratedBash(
     if (activation == Activation::Requested)
     {
         command.environment.insert_or_assign("BEN_ACTIVATION", "1");
+    }
+    command.environment.erase("BEN_HINT_SGR");
+    if (hint_style)
+    {
+        command.environment.insert_or_assign("BEN_HINT_SGR", *hint_style);
     }
     delivery(token_, dir_, command);
     std::expected<ShellSession, std::string> session = ShellSession::spawn(kTestSize, command);

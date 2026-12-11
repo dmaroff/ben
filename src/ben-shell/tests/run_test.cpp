@@ -226,7 +226,7 @@ TEST(Run, TheMessageStartsOnANewLineAfterAnUnfinishedLine)
     // Bash's last output is a prompt, not a line ending, when a shutdown signal stops it.
     // Quoted in two parts, so the echoed command does not match the prompt.
     ben.type("PS1='last''-prompt> '\r");
-    ASSERT_TRUE(ben.wait_for("\x1b[?2004hlast-prompt> ")) << ben.output();
+    ASSERT_TRUE(ben.wait_for("last-prompt> ")) << ben.output();
     ::kill(ben.pid(), SIGTERM);
     EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
     // Bash's last output did not end a line, so Ben ends it before its message.
@@ -294,7 +294,8 @@ TEST(Run, BashDoesNotInheritBensSettingsOrTheToken)
     RunningBen ben;
     ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
     ben.type(
-        "env | grep -c -E '^(BEN_SESSION_TOKEN_FILE|BEN_COMMAND_FIFO|BEN_ACTIVATION|BEN_CHAT_PREVIEW|__ben_|"
+        "env | grep -c -E "
+        "'^(BEN_SESSION_TOKEN_FILE|BEN_COMMAND_FIFO|BEN_ACTIVATION|BEN_CHAT_PREVIEW|BEN_HINT_SGR|__ben_|"
         "BASH_FUNC___ben_)'; echo checked-$((40+2))\r");
     ASSERT_TRUE(ben.wait_for("checked-42")) << ben.output();
     EXPECT_NE(ben.output().find("\r0\r\nchecked-42"), std::string::npos) << ben.output();

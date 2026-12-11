@@ -126,6 +126,7 @@ public:
         {
             return std::unexpected(to_string(file.error()));
         }
+        hint_color_ = file->hint_color().value_or(ben::shell::kDefaultHintColor);
         if (const std::optional<std::string_view> provider = file->get(Property::Provider))
         {
             saved_provider_ = std::string(*provider);
@@ -385,6 +386,7 @@ private:
                     .provider = ben::shell::ChatProvider::Anthropic,
                     .model = *model_,
                     .api_key = *key_,
+                    .hint_color = hint_color_,
                 }});
     }
 
@@ -432,6 +434,8 @@ private:
     std::optional<ben::ai::ApiKey> saved_key_;
     std::optional<std::string> saved_provider_;
     std::optional<std::string> saved_model_;
+    // From the file, which setup does not change.
+    ben::shell::Rgb hint_color_ = ben::shell::kDefaultHintColor;
 
     std::optional<ben::ai::ApiKey> key_;
     // Whether `key_` was typed in this run, rather than the saved key.

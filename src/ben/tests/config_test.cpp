@@ -252,6 +252,91 @@ TEST(ConfigFile, ANewSettingGoesOnTheLineAfterTheLastOne)
         "# top\nprovider = \"anthropic\" # p\n\n# mid\ndefault-model = \"b\"  # m\n# bottom\n");
 }
 
+TEST(ConfigFile, TheAppearanceTableSetsTheHintColour)
+{
+    const TestDir dir("appearance");
+    const fs::path path = dir.path() / kConfigFileName;
+
+    // Not set: no colour, so Ben uses its default.
+    write(path, "provider = \"local\"\n");
+    EXPECT_EQ(ConfigFile::load(path)->hint_color(), std::nullopt);
+
+    const std::pair<std::string_view, ben::shell::Rgb> cases[] = {
+        {"[appearance]\nhint_color = \"#788A9B\"\n", {.red = 0x78, .green = 0x8A, .blue = 0x9B}},
+        {"[appearance]\nhint_color = \"#00ff7f\"\n", {.red = 0x00, .green = 0xFF, .blue = 0x7F}},
+        {"provider = \"local\"\n\n[appearance]\nhint_color = \"#FFFFFF\"\n", {.red = 255, .green = 255, .blue = 255}},
+        {"appearance = { hint_color = \"#010203\" }\n", {.red = 1, .green = 2, .blue = 3}},
+        {"appearance.hint_color = \"#0A0B0C\"\n", {.red = 10, .green = 11, .blue = 12}},
+    };
+    for (const auto& [contents, expected] : cases)
+    {
+        write(path, contents);
+        const auto file = ConfigFile::load(path);
+        ASSERT_TRUE(file.has_value()) << contents << ": " << load_error(path);
+        EXPECT_EQ(file->hint_color(), expected) << contents;
+    }
+
+    // An empty table sets nothing.
+    write(path, "[appearance]\n");
+    EXPECT_EQ(ConfigFile::load(path)->hint_color(), std::nullopt);
+}
+
+TEST(ConfigFile, ABadAppearanceTableIsReported)
+{
+    const TestDir dir("bad-appearance");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        {"appearance = \"dark\"", "`appearance` must be a table"},
+        {"[appearance]\ntheme = \"dark\"", "unknown setting `appearance.theme`. Settings in [appearance]: hint_color"},
+        {"[appearance]\nhint_color = 0x788A9B", "`appearance.hint_color` must be a quoted colour such as \"#788A9B\""},
+        {"[appearance]\nhint_color = \"788A9B\"", "`appearance.hint_color` must be a quoted colour"},
+        {"[appearance]\nhint_color = \"#788A9\"", "`appearance.hint_color` must be a quoted colour"},
+        {"[appearance]\nhint_color = \"#788A9BF\"", "`appearance.hint_color` must be a quoted colour"},
+        {"[appearance]\nhint_color = \"#78 A9B\"", "`appearance.hint_color` must be a quoted colour"},
+        {"[appearance]\nhint_color = \"#GG8A9B\"", "`appearance.hint_color` must be a quoted colour"},
+        {"[appearance]\nhint_color = \"blue\"", "`appearance.hint_color` must be a quoted colour"},
+        {"[appearance]\nhint_color = \"\"", "`appearance.hint_color` must be a quoted colour"},
+        {"[appearance]\nprovider = \"local\"", "unknown setting `appearance.provider`"},
+    };
+    for (const auto& [contents, expected] : cases)
+    {
+        write(path, contents);
+        const std::string message = load_error(path);
+        EXPECT_NE(message.find(expected), std::string::npos) << contents << ": " << message;
+        EXPECT_EQ(read(path), contents);
+    }
+}
+
+TEST(ConfigFile, ANewSettingNeverGoesInsideTheAppearanceTable)
+{
+    const TestDir dir("set-before-table");
+    const fs::path path = dir.path() / kConfigFileName;
+
+    // Only the table: the setting goes at the start of the file.
+    write(path, "# Colours.\n[appearance]\nhint_color = \"#788A9B\"\n");
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_TRUE(file->set(Property::DefaultModel, "claude-haiku-5-5").has_value());
+    EXPECT_EQ(read(path), "default-model = \"claude-haiku-5-5\"\n# Colours.\n[appearance]\nhint_color = \"#788A9B\"\n");
+
+    // A top-level setting and the table last: the new one follows the top-level setting.
+    write(path, "provider = \"local\"\n\n[appearance]\nhint_color = \"#788A9B\"");
+    file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_TRUE(file->set(Property::DefaultModel, "claude-haiku-5-5").has_value());
+    ASSERT_TRUE(file->set(Property::Provider, "anthropic").has_value());
+    EXPECT_EQ(
+        read(path),
+        "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n\n[appearance]\nhint_color = \"#788A9B\"");
+
+    // Both are read back as top-level settings, and the colour is kept.
+    const auto reloaded = ConfigFile::load(path);
+    ASSERT_TRUE(reloaded.has_value()) << load_error(path);
+    EXPECT_EQ(reloaded->get(Property::Provider), "anthropic");
+    EXPECT_EQ(reloaded->get(Property::DefaultModel), "claude-haiku-5-5");
+    EXPECT_EQ(reloaded->hint_color(), (ben::shell::Rgb{.red = 0x78, .green = 0x8A, .blue = 0x9B}));
+}
+
 TEST(ConfigFile, ProblemsAreReportedInTheOrderTheyAreWritten)
 {
     const TestDir dir("order");

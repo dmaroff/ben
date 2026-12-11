@@ -3,13 +3,17 @@
 // program.
 //
 // It is TOML, read only as data (CFG-4). Each setting is a top-level string named after
-// its property: `provider = "anthropic"`, `default-model = "claude-haiku-5-5"`. A file
+// its property: `provider = "anthropic"`, `default-model = "claude-haiku-5-5"`. The
+// optional `[appearance]` table holds `hint_color = "#788A9B"`, the colour of Ben's prompt
+// mark, as `#` and six hexadecimal digits (CFG-9). A file
 // that is not valid TOML, or holds an unknown key, a value of the wrong type or an invalid
 // value, is reported as an error, and `set` then leaves it untouched (CFG-8). API keys
 // never belong in it (CFG-5).
 //
 // `set` changes only the text of one value and keeps the rest of the file as written:
-// comments, spacing and line endings. A new setting goes on the line after the last one.
+// comments, spacing and line endings. A new setting goes on the line after the last
+// top-level one, or at the start of the file, so never inside a table such as
+// `[appearance]`.
 // The edited text is checked like a loaded file before it is saved. The save writes a new
 // file next to the old one, readable and writable only by the user (`0600`), renames it
 // over the old one, so an interrupted save never leaves half a file, and syncs the
@@ -20,6 +24,8 @@
 // never replaces a link or writes to a file somewhere else.
 
 #pragma once
+
+#include "ben/shell/chat_settings.hpp"
 
 #include <array>
 #include <cstddef>
@@ -156,6 +162,12 @@ public:
     // The saved value, if any. Valid until the next `set`.
     [[nodiscard]] std::optional<std::string_view> get(Property property) const;
 
+    // `[appearance] hint_color`, if the file sets it.
+    [[nodiscard]] std::optional<ben::shell::Rgb> hint_color() const
+    {
+        return hint_color_;
+    }
+
     // Saves `value` for `property`, keeping the rest of the file.
     [[nodiscard]] std::expected<void, ConfigError> set(Property property, std::string_view value);
 
@@ -182,6 +194,7 @@ private:
     std::string text_;
     // Indexed by `Property`.
     std::array<std::optional<Setting>, kAllProperties.size()> settings_;
+    std::optional<ben::shell::Rgb> hint_color_;
 };
 
 } // namespace ben::app
