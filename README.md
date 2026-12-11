@@ -48,7 +48,7 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 
 | Feature | Status |
 |---|---|
-| Configuration (`~/.ben.rc`) | Implemented: `ben --help`, and `ben get` and `ben set` for `provider`, `default-model` and `api-key` (kept in the OS credential store). Checked at launch |
+| Configuration (`~/.config/ben/settings.toml`) | Implemented: `ben --help`, and `ben get` and `ben set` for `provider`, `default-model` and `api-key` (kept in the OS credential store). Checked at launch |
 | Bash running inside Ben, with resizing and full-screen programs | Implemented: `ben` checks its settings, then starts Bash in a pseudo-terminal |
 | Reading and replacing the shell's command line | Implemented inside the shell session (authenticated with a per-session token); not used yet, because placing a command is off |
 | Local session database | Implemented, not yet connected |
@@ -77,9 +77,9 @@ ctest --test-dir build
 
 The build produces the `ben` executable, its static libraries (`ben-ai`, `ben-models`, `ben-data`, `ben-embeddings`, `ben-shell` and `ben-app`) and their tests. The embedding tests need the bundled model: set `BEN_ORT_LIBRARY` to the ONNX Runtime 1.31 library (`libonnxruntime.so.1.31.0`) and `BEN_EMBEDDING_MODEL_DIR` to the `all-MiniLM-L6-v2-quantized` model folder; without them they are skipped. The tests never touch your own settings or credentials: under `ctest` they get a home directory in the build tree, and the one test that uses the real Secret Service runs only with `BEN_TEST_SECRET_SERVICE=1`, under a separate test identity.
 
-Before the first launch, save your Anthropic API key and a model: `ben set api-key` asks for the key without showing what you type and keeps it in your operating system's credential store, and `ben set default-model claude-haiku-5-5` saves the model in `~/.ben.rc` (`build/src/ben/ben set api-key` and so on during development). Until both are saved, `ben` explains what is missing and does not start.
+Before the first launch, save your Anthropic API key and a model: `ben set api-key` asks for the key without showing what you type and keeps it in your operating system's credential store, and `ben set default-model claude-haiku-5-5` saves the model in the settings file (`build/src/ben/ben set api-key` and so on during development). Until both are saved, `ben` explains what is missing and does not start.
 
-`ben --help` lists Ben's commands. `ben get <property>` prints a saved setting, or `<Not Set>`, and `ben set <property> [value]` saves one in `~/.ben.rc`, asking for the value if you leave it out. The properties are `provider` (`anthropic`, the default, or `local` for testing), `default-model` and `api-key`. `ben get api-key` never shows the key: it prints `<Not Set>`, or `<Set>` with the key's last four characters, such as `<Set> (ends in a7K2)`, so you can tell which key is saved.
+`ben --help` lists Ben's commands. `ben get <property>` prints a saved setting, or `<Not Set>`, and `ben set <property> [value]` saves one in `$XDG_CONFIG_HOME/ben/settings.toml`, by default `~/.config/ben/settings.toml`, asking for the value if you leave it out. The file and its directories are created on the first `ben set`. An older `~/.ben.rc` is not read: set the values again with `ben set`. The properties are `provider` (`anthropic`, the default, or `local` for testing), `default-model` and `api-key`. `ben get api-key` never shows the key: it prints `<Not Set>`, or `<Set>` with the key's last four characters, such as `<Set> (ends in a7K2)`, so you can tell which key is saved.
 
 ## Trying the Chat preview
 

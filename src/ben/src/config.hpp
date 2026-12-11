@@ -1,5 +1,6 @@
-// The user's settings file, `~/.ben.rc` (ARCHITECTURE.md, "Configuration"). Private to
-// the `ben` program.
+// The user's settings file, `$XDG_CONFIG_HOME/ben/settings.toml`, by default
+// `~/.config/ben/settings.toml` (ARCHITECTURE.md, "Configuration"). Private to the `ben`
+// program.
 //
 // It is TOML, read only as data (CFG-4). Each setting is a top-level string named after
 // its property: `provider = "anthropic"`, `default-model = "claude-haiku-5-5"`. A file
@@ -12,7 +13,8 @@
 // The edited text is checked like a loaded file before it is saved. The save writes a new
 // file next to the old one, readable and writable only by the user (`0600`), renames it
 // over the old one, so an interrupted save never leaves half a file, and syncs the
-// directory, so the rename survives a crash.
+// directory, so the rename survives a crash. Missing directories on the way to the file are
+// created first, readable only by the user (`0700`).
 //
 // A symbolic link is read through, but never saved through: `set` refuses it, so a save
 // never replaces a link or writes to a file somewhere else.
@@ -32,8 +34,9 @@
 namespace ben::app
 {
 
-// The file's name in the home directory.
-inline constexpr std::string_view kConfigFileName = ".ben.rc";
+// The file's directory in the configuration directory, and its name there.
+inline constexpr std::string_view kConfigDirectoryName = "ben";
+inline constexpr std::string_view kConfigFileName = "settings.toml";
 
 // A setting saved in the file.
 enum class Property
@@ -128,8 +131,10 @@ using ConfigError = std::variant<config_error::NoHome, config_error::Io, config_
 // The message to show.
 [[nodiscard]] std::string to_string(const ConfigError& error);
 
-// `~/.ben.rc`: from `HOME`, or the user's entry in the password database if `HOME` is not
-// set.
+// `$XDG_CONFIG_HOME/ben/settings.toml` when `XDG_CONFIG_HOME` is an absolute path;
+// otherwise `~/.config/ben/settings.toml`, from `HOME`, or the user's entry in the password
+// database if `HOME` is not set. An empty or relative `XDG_CONFIG_HOME` is ignored, as the
+// XDG Base Directory specification says.
 //
 // A `HOME` that is set but empty is no home: `NoHome`, never the password database. This
 // is a safety rule: clearing `HOME` to keep Ben away from the real settings file must never

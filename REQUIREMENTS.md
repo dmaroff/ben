@@ -200,7 +200,7 @@ These rules are enforced below the user interface. No setting, configuration fil
 | ID | Requirement |
 |---|---|
 | CFG-1 | Settings are held in strongly typed structures with built-in defaults where a default makes sense. `ben --help`, `ben get` and `ben set` work without a configuration file, before setup is complete. A normal launch needs a saved `default-model` and API key, and otherwise stops before starting bash with the commands that set them up. |
-| CFG-2 | The user configuration file is `~/.ben.rc`, in TOML. `ben get <property>` prints a saved value, or exactly `<Not Set>`, and `ben set <property> [value]` saves one, asking for it when no value is given. |
+| CFG-2 | The user configuration file is `$XDG_CONFIG_HOME/ben/settings.toml`, by default `~/.config/ben/settings.toml`, in TOML. `ben get <property>` prints a saved value, or exactly `<Not Set>`, and `ben set <property> [value]` saves one, asking for it when no value is given. |
 | CFG-3 | Configurable categories may include history limits, the redaction pattern, editor display, key bindings, the AI provider, presentation sizes and whether scripts are enabled. |
 | CFG-4 | The configuration file is parsed as data. It is never executed. |
 | CFG-5 | API credentials are never stored as plain text in the configuration file. |

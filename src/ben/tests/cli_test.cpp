@@ -65,6 +65,7 @@ std::string read(const fs::path& path)
 
 void write(const fs::path& path, std::string_view text)
 {
+    fs::create_directories(path.parent_path());
     std::ofstream(path, std::ios::binary) << text;
 }
 
@@ -445,8 +446,15 @@ TEST(Cli, ALaunchThatIsSetUpStartsTheShellWithTheSettings)
     EXPECT_EQ(no_home.str(), std::format("ben: {}\n", to_string(ConfigError(config_error::NoHome{}))));
 }
 
-// The `ben` executable itself, run with its own home directory and a session bus address
-// that leads nowhere, so it never reaches the user's settings or credential store.
+// The `ben` executable itself, run with its own home directory, no inherited
+// `XDG_CONFIG_HOME` and a session bus address that leads nowhere, so it never reaches the
+// user's settings or credential store.
+
+// The settings file of a run with this home directory and no `XDG_CONFIG_HOME`.
+fs::path settings_in(const fs::path& home)
+{
+    return home / ".config" / kConfigDirectoryName / kConfigFileName;
+}
 
 // The home directory a run could reach, assuming the worst: `HOME` when it is set and not
 // empty; otherwise the account's home directory from the password database, as programs
@@ -477,17 +485,24 @@ bool is_inside(const fs::path& path, const fs::path& directory)
     return !relative.empty() && *relative.begin() != "..";
 }
 
-// Why `ben` must not run with these arguments and this `HOME`, if it must not. Only `get`
-// and `--help` never change anything; every other command, including a launch, must have a
-// home directory inside the test's own directory.
+// Why `ben` must not run with these arguments, this `HOME` and this `XDG_CONFIG_HOME`, if it
+// must not. Only `get` and `--help` never change anything; every other command, including a
+// launch, must have a home directory inside the test's own directory, and a configuration
+// directory there too when one is given.
 std::optional<std::string> isolation_problem(const std::vector<std::string>& arguments, const fs::path& directory,
-                                             const std::optional<std::string>& home)
+                                             const std::optional<std::string>& home,
+                                             const std::optional<std::string>& config_home = std::nullopt)
 {
     const bool reads_only =
         !arguments.empty() && (arguments[0] == "get" || arguments[0] == "--help" || arguments[0] == "-h");
     if (reads_only)
     {
         return std::nullopt;
+    }
+    if (config_home && !is_inside(*config_home, directory))
+    {
+        return std::format("refusing to run ben: its configuration directory {} is outside the test directory {}",
+                           *config_home, directory.string());
     }
     const fs::path reachable = reachable_home(home);
     if (is_inside(reachable, directory))
@@ -506,10 +521,10 @@ struct BenRun
 };
 
 BenRun run_ben(const std::vector<std::string>& arguments, const fs::path& dir, std::optional<std::string> home,
-               std::string_view input = "")
+               std::string_view input = "", std::optional<std::string> config_home = std::nullopt)
 {
     // Checked before anything runs: a failure here means the test itself is wrong.
-    if (std::optional<std::string> problem = isolation_problem(arguments, dir, home))
+    if (std::optional<std::string> problem = isolation_problem(arguments, dir, home, config_home))
     {
         ADD_FAILURE() << *problem;
         return {};
@@ -521,7 +536,8 @@ BenRun run_ben(const std::vector<std::string>& arguments, const fs::path& dir, s
     for (char** variable = environ; *variable != nullptr; ++variable)
     {
         std::string_view entry(*variable);
-        if (!entry.starts_with("HOME=") && !entry.starts_with("DBUS_SESSION_BUS_ADDRESS="))
+        if (!entry.starts_with("HOME=") && !entry.starts_with("XDG_CONFIG_HOME=") &&
+            !entry.starts_with("DBUS_SESSION_BUS_ADDRESS="))
         {
             environment_text.emplace_back(entry);
         }
@@ -529,6 +545,10 @@ BenRun run_ben(const std::vector<std::string>& arguments, const fs::path& dir, s
     if (home)
     {
         environment_text.push_back("HOME=" + *home);
+    }
+    if (config_home)
+    {
+        environment_text.push_back("XDG_CONFIG_HOME=" + *config_home);
     }
     environment_text.emplace_back("DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/ben-test-bus");
 
@@ -598,6 +618,13 @@ TEST(BenExecutable, NothingRunsThatCouldChangeSettingsOutsideTheTestDirectory)
         EXPECT_NE(isolation_problem(set, dir.path(), home), std::nullopt) << home.value_or("(unset)");
         EXPECT_NE(isolation_problem({}, dir.path(), home), std::nullopt) << home.value_or("(unset)");
     }
+    // A configuration directory outside the test directory, even with a home inside it.
+    EXPECT_EQ(isolation_problem(set, dir.path(), dir.path().string(), (dir.path() / "config").string()), std::nullopt);
+    for (const fs::path& config_home : {outside.path(), dir.path() / "link", dir.path() / ".."})
+    {
+        EXPECT_NE(isolation_problem(set, dir.path(), dir.path().string(), config_home.string()), std::nullopt)
+            << config_home;
+    }
     // `get` and `--help` change nothing, so they may run without a home.
     EXPECT_EQ(isolation_problem({"get", "provider"}, dir.path(), std::string()), std::nullopt);
     EXPECT_EQ(isolation_problem({"--help"}, dir.path(), std::nullopt), std::nullopt);
@@ -606,7 +633,7 @@ TEST(BenExecutable, NothingRunsThatCouldChangeSettingsOutsideTheTestDirectory)
     BenRun run;
     EXPECT_NONFATAL_FAILURE(run = run_ben(set, dir.path(), outside.path().string()), "refusing to run ben");
     EXPECT_EQ(run.status, -1);
-    EXPECT_FALSE(fs::exists(outside.path() / kConfigFileName));
+    EXPECT_FALSE(fs::exists(settings_in(outside.path())));
     EXPECT_FALSE(fs::exists(dir.path() / "stdin"));
 }
 
@@ -614,7 +641,7 @@ TEST(BenExecutable, HelpIsPrintedWithoutReadingTheSettings)
 {
     TestDir dir("exe-help");
     // A broken settings file is never read for help.
-    write(dir.path() / kConfigFileName, "default-model = [\n");
+    write(settings_in(dir.path()), "default-model = [\n");
     for (const char* flag : {"--help", "-h"})
     {
         BenRun run = run_ben({flag}, dir.path(), dir.path().string());
@@ -647,7 +674,23 @@ TEST(BenExecutable, ArgumentErrorsExitWithTheUsageStatus)
     EXPECT_EQ(run.status, kExitUsage);
     EXPECT_TRUE(run.errors.starts_with("ben: `api-key` is not accepted on the command line")) << run.errors;
     EXPECT_EQ((run.output + run.errors).find("Zq9w"), std::string::npos);
-    EXPECT_FALSE(fs::exists(dir.path() / kConfigFileName));
+    EXPECT_FALSE(fs::exists(settings_in(dir.path())));
+}
+
+TEST(BenExecutable, GetAndSetUseTheSettingsFileInTheXdgConfigDirectory)
+{
+    TestDir dir("exe-xdg");
+    const std::string home = (dir.path() / "home").string();
+    const fs::path config_home = dir.path() / "config";
+    BenRun run = run_ben({"set", "provider", "local"}, dir.path(), home, "", config_home.string());
+    EXPECT_EQ(run.status, 0) << run.errors;
+    const fs::path path = config_home / kConfigDirectoryName / kConfigFileName;
+    EXPECT_EQ(run.output, std::format("Saved provider in {}.\n", path.string()));
+    EXPECT_EQ(read(path), "provider = \"local\"\n");
+    EXPECT_FALSE(fs::exists(home));
+    EXPECT_EQ(run_ben({"get", "provider"}, dir.path(), home, "", config_home.string()).output, "local\n");
+    // Without it, the file under the home directory, which does not exist.
+    EXPECT_EQ(run_ben({"get", "provider"}, dir.path(), home).output, "<Not Set>\n");
 }
 
 TEST(BenExecutable, GetAndSetUseTheSettingsFileInTheHomeDirectory)
@@ -660,31 +703,31 @@ TEST(BenExecutable, GetAndSetUseTheSettingsFileInTheHomeDirectory)
 
     run = run_ben({"set", "default-model", "claude-haiku-5-5"}, dir.path(), home);
     EXPECT_EQ(run.status, 0);
-    EXPECT_EQ(run.output, std::format("Saved default-model in {}.\n", (dir.path() / kConfigFileName).string()));
+    EXPECT_EQ(run.output, std::format("Saved default-model in {}.\n", (settings_in(dir.path())).string()));
     run = run_ben({"set", "provider"}, dir.path(), home, "local\n");
     EXPECT_EQ(run.status, 0);
-    EXPECT_EQ(run.output, std::format("provider: Saved provider in {}.\n", (dir.path() / kConfigFileName).string()));
-    EXPECT_EQ(read(dir.path() / kConfigFileName), "default-model = \"claude-haiku-5-5\"\nprovider = \"local\"\n");
+    EXPECT_EQ(run.output, std::format("provider: Saved provider in {}.\n", (settings_in(dir.path())).string()));
+    EXPECT_EQ(read(settings_in(dir.path())), "default-model = \"claude-haiku-5-5\"\nprovider = \"local\"\n");
     EXPECT_EQ(run_ben({"get", "default-model"}, dir.path(), home).output, "claude-haiku-5-5\n");
 
     // An invalid value or file: the settings error status, and the file is kept.
     run = run_ben({"set", "default-model", "claude haiku"}, dir.path(), home);
     EXPECT_EQ(run.status, kExitError);
     EXPECT_TRUE(run.errors.starts_with("ben: ")) << run.errors;
-    write(dir.path() / kConfigFileName, "provider = 3\n");
+    write(settings_in(dir.path()), "provider = 3\n");
     run = run_ben({"get", "provider"}, dir.path(), home);
     EXPECT_EQ(run.status, kExitError);
     EXPECT_EQ(run.output, "");
     EXPECT_TRUE(run.errors.starts_with("ben: ")) << run.errors;
-    EXPECT_EQ(read(dir.path() / kConfigFileName), "provider = 3\n");
+    EXPECT_EQ(read(settings_in(dir.path())), "provider = 3\n");
 
     // A file that is not UTF-8 is a read error, and `set` keeps it.
-    write(dir.path() / kConfigFileName, "provider = \"\xFF\"\n");
+    write(settings_in(dir.path()), "provider = \"\xFF\"\n");
     run = run_ben({"set", "provider", "local"}, dir.path(), home);
     EXPECT_EQ(run.status, kExitError);
     EXPECT_EQ(run.errors,
-              std::format("ben: {}: stream did not contain valid UTF-8\n", (dir.path() / kConfigFileName).string()));
-    EXPECT_EQ(read(dir.path() / kConfigFileName), "provider = \"\xFF\"\n");
+              std::format("ben: {}: stream did not contain valid UTF-8\n", (settings_in(dir.path())).string()));
+    EXPECT_EQ(read(settings_in(dir.path())), "provider = \"\xFF\"\n");
 
     // An empty home is no home, never the account's home directory.
     // Only `get` runs this way: the isolation check refuses anything else.
@@ -720,11 +763,10 @@ TEST(BenExecutable, ALaunchReportsEachMissingSettingAndExitsWithAnError)
     EXPECT_TRUE(run.errors.starts_with("ben: cannot use the OS credential store: ")) << run.errors;
     EXPECT_TRUE(run.errors.ends_with(std::format("\nben: {}\n", kModelNotSet))) << run.errors;
 
-    write(dir.path() / kConfigFileName, "default-model = [\n");
+    write(settings_in(dir.path()), "default-model = [\n");
     run = run_ben({}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitError);
-    EXPECT_TRUE(
-        run.errors.starts_with(std::format("ben: {} is not valid TOML: ", (dir.path() / kConfigFileName).string())))
+    EXPECT_TRUE(run.errors.starts_with(std::format("ben: {} is not valid TOML: ", (settings_in(dir.path())).string())))
         << run.errors;
 }
 

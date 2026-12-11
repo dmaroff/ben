@@ -10,6 +10,6 @@ Ben is in early development on Linux. Today it runs Bash inside Ben, and its set
 | Chat and general questions | Keyboard-driven chat within the terminal and AI answers to general questions without shell context. | 2–3 |
 | Command suggestions | Preview a suggestion and place it at the prompt for editing and manual execution. | 4 |
 | Local history and contextual help | Bounded local command and output history, review and redaction, then explicit authorization for each request that shares shell context. | 5–7 |
-| Scripts and preferences | Review and approve private script files, then choose when to run them. Configure supported preferences through `~/.ben.rc`. | 8–9 |
+| Scripts and preferences | Review and approve private script files, then choose when to run them. Configure supported preferences through `~/.config/ben/settings.toml`. | 8–9 |
 
 Later platform milestones include native zsh integration on macOS and Windows support through ConPTY. Windows shell choice and platform-specific private storage remain open. macOS needs a newer Bash than the system one.
