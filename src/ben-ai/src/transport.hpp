@@ -1,5 +1,5 @@
-// The HTTP seam of `AnthropicProvider`: the provider builds an `HttpRequest` and reads the
-// response through a `Transport`. Ben uses `CurlTransport`; tests use a fake one and never
+// The HTTP seam of `AnthropicProvider` and the model list: they build an `HttpRequest` and
+// read the response through a `Transport`. Ben uses `CurlTransport`; tests use a fake one and never
 // touch the network.
 
 #pragma once
@@ -27,12 +27,21 @@ inline constexpr std::chrono::milliseconds kIdleTimeout = std::chrono::seconds{6
 // cannot leave Chat waiting forever.
 inline constexpr std::chrono::milliseconds kRequestTimeout = std::chrono::seconds{120};
 
-// One HTTPS POST, as built by the provider. Its headers hold the API key.
+enum class HttpMethod
+{
+    Post,
+    // Has no body.
+    Get,
+};
+
+// One HTTPS request, as built by the provider or the model list. Its headers hold the API
+// key.
 struct HttpRequest
 {
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
+    HttpMethod method = HttpMethod::Post;
 
     bool operator==(const HttpRequest&) const = default;
 };
@@ -41,7 +50,7 @@ struct HttpRequest
 // be the key, nor the body. GoogleTest uses it to print a request in a failure message.
 inline std::ostream& operator<<(std::ostream& stream, const HttpRequest& request)
 {
-    stream << "HttpRequest{" << request.url << ", headers:";
+    stream << "HttpRequest{" << (request.method == HttpMethod::Get ? "GET " : "POST ") << request.url << ", headers:";
     for (const auto& [name, value] : request.headers)
     {
         stream << ' ' << name;
@@ -71,12 +80,12 @@ class Transport
 public:
     virtual ~Transport() = default;
 
-    // Sends `request` and passes the response body to `sink` as it arrives. Returns the
+    // Sends `request`, a POST or a GET, and passes the response body to `sink` as it arrives. Returns the
     // status once the body has ended or `sink` has stopped it, or why that did not happen.
     // Once `stop` is requested, nothing more is sent: a transfer that has not started does
     // not start, and one in progress ends soon after, while connecting or waiting for data,
     // with `kStoppedMessage`.
-    [[nodiscard]] virtual std::expected<int, TransportError> post(const HttpRequest& request, const BodySink& sink,
+    [[nodiscard]] virtual std::expected<int, TransportError> send(const HttpRequest& request, const BodySink& sink,
                                                                   std::stop_token stop) const = 0;
 
 protected:

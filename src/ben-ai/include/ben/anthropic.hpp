@@ -12,17 +12,23 @@
 //
 // The API key is sent only in the `x-api-key` header, and it is replaced by `[API key]` in
 // every error message, so it never reaches the screen.
+//
+// `list_anthropic_models` reads the models the key may use from Anthropic's Models API, for
+// setup to offer. It follows the same rules for the key and for errors.
 
 #pragma once
 
 #include "ben/ai.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <vector>
 
 namespace ben::ai
 {
@@ -71,5 +77,40 @@ private:
     // Shared with each request's transfer, which checks it while it waits.
     std::stop_source stop_source_;
 };
+
+// A model the API key may use, as the Models API describes it. Untrusted data, checked
+// before it is kept.
+struct ModelInfo
+{
+    // Passes `is_valid_model_id`, so it is safe to show, save and send.
+    std::string id;
+    // For display: control and direction-changing characters removed, at most
+    // `kMaxModelNameChars` characters. The ID when the API gives no usable name.
+    std::string display_name;
+    // Whether the API says the model supports structured outputs, which Ben's replies need.
+    // False when it does not say.
+    bool structured_outputs = false;
+
+    bool operator==(const ModelInfo&) const = default;
+};
+
+// The longest display name kept, in characters.
+inline constexpr std::size_t kMaxModelNameChars = 64;
+// The most pages of models read. A longer list is an error, not a partial list.
+inline constexpr std::size_t kMaxModelPages = 10;
+// How long one page may take.
+inline constexpr std::chrono::milliseconds kModelListTimeout = std::chrono::seconds{30};
+
+// The models, in the API's order (newest first), or why there are none.
+using ModelListResult = std::expected<std::vector<ModelInfo>, ProviderError>;
+
+// Reads every page of `GET /v1/models` over HTTPS. Entries without a valid ID are skipped,
+// and an ID seen before is not repeated. Blocks for up to `kModelListTimeout` a page; `stop`
+// ends the wait early, with an error.
+[[nodiscard]] ModelListResult list_anthropic_models(const ApiKey& api_key, std::stop_token stop = {});
+
+// The same, through `transport`, for tests.
+[[nodiscard]] ModelListResult list_anthropic_models(const ApiKey& api_key, const Transport& transport,
+                                                    std::stop_token stop = {});
 
 } // namespace ben::ai

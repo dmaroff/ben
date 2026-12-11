@@ -21,8 +21,16 @@ std::ostream& operator<<(std::ostream& stream, ChatProvider provider)
 std::ostream& operator<<(std::ostream& stream, const ChatSettings& settings)
 {
     // Model IDs are checked before they are saved, so quoting them needs no escaping.
-    return stream << "ChatSettings { provider: " << settings.provider << ", model: \"" << settings.model
-                  << "\", api_key: " << settings.api_key << " }";
+    stream << "ChatSettings { provider: " << settings.provider << ", model: \"" << settings.model << "\", api_key: ";
+    if (settings.api_key)
+    {
+        stream << *settings.api_key;
+    }
+    else
+    {
+        stream << "none";
+    }
+    return stream << " }";
 }
 
 } // namespace ben::shell

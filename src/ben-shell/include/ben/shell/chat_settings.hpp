@@ -8,6 +8,7 @@
 #include "ben/ai.hpp"
 
 #include <iosfwd>
+#include <optional>
 #include <string>
 
 namespace ben::shell
@@ -26,14 +27,16 @@ struct ChatSettings
 {
     ChatProvider provider;
     std::string model;
-    ben::ai::ApiKey api_key;
+    // Empty for the local stand-in, which sends nothing.
+    std::optional<ben::ai::ApiKey> api_key;
 };
 
 // `Anthropic` or `Local`.
 std::ostream& operator<<(std::ostream& stream, ChatProvider provider);
 
 // The settings for diagnostics, with the key hidden:
-// `ChatSettings { provider: Anthropic, model: "claude-haiku-5-5", api_key: ApiKey(hidden) }`.
+// `ChatSettings { provider: Anthropic, model: "claude-haiku-5-5", api_key: ApiKey(hidden) }`,
+// or `api_key: none` without a key.
 std::ostream& operator<<(std::ostream& stream, const ChatSettings& settings);
 
 } // namespace ben::shell

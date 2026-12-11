@@ -123,7 +123,8 @@ using Command =
 [[nodiscard]] std::expected<Command, std::string> parse(const std::vector<std::string>& arguments);
 
 // The settings for a launch, or what to tell the user instead: a broken settings file, or
-// each missing setting, with the command that sets it up.
+// each missing setting, with the command that sets it up. The `local` provider needs no
+// key, so the credential store is not read for it.
 [[nodiscard]] std::expected<ben::shell::ChatSettings, std::vector<std::string>>
 launch_settings(const std::expected<std::filesystem::path, ConfigError>& path, const KeyStore& store);
 
@@ -136,6 +137,10 @@ using ShellStarter = std::function<std::expected<void, std::string>(const ben::s
 // reports its error, if any. Returns the exit status.
 [[nodiscard]] int launch(const std::expected<std::filesystem::path, ConfigError>& path, const KeyStore& store,
                          const ShellStarter& start_shell, std::ostream& errors);
+
+// Starts the shell with `settings` and reports its error, if any. Returns the exit status.
+[[nodiscard]] int start_session(const ben::shell::ChatSettings& settings, const ShellStarter& start_shell,
+                                std::ostream& errors);
 
 // `ben get api-key`: whether a key is saved, and at most its last four characters, so the
 // user can tell which key it is. Never the whole key.

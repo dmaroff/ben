@@ -201,8 +201,19 @@ TEST(Cli, ALaunchNeedsTheKeyAndTheModelAndSaysHowToSetEachUp)
     ASSERT_TRUE(settings);
     EXPECT_EQ(settings->provider, ben::shell::ChatProvider::Anthropic);
     EXPECT_EQ(settings->model, "claude-haiku-5-5");
-    EXPECT_EQ(settings->api_key.secret(), "sk-ant-test");
+    EXPECT_EQ(settings->api_key->secret(), "sk-ant-test");
     EXPECT_EQ(check("provider = \"local\"\n" + model, key)->provider, ben::shell::ChatProvider::Local);
+
+    // The local stand-in needs no key, and does not read the store, but still needs the model.
+    const std::string local = "provider = \"local\"\n";
+    for (const TestStore& store : {no_key(), unreachable(), key})
+    {
+        auto local_settings = check(local + model, store);
+        ASSERT_TRUE(local_settings);
+        EXPECT_EQ(local_settings->provider, ben::shell::ChatProvider::Local);
+        EXPECT_EQ(local_settings->api_key, std::nullopt);
+    }
+    EXPECT_EQ(check(local, no_key()).error(), Problems{std::string(kModelNotSet)});
 }
 
 TEST(Cli, TheApiKeyIsReportedOnlyAsSetOrNotAndSavedOnlyWhenTyped)
@@ -415,7 +426,7 @@ TEST(Cli, ALaunchThatIsSetUpStartsTheShellWithTheSettings)
     std::vector<std::string> started;
     const ShellStarter shell = [&started](const ben::shell::ChatSettings& settings) -> std::expected<void, std::string>
     {
-        started.push_back(settings.model + " " + settings.api_key.secret());
+        started.push_back(settings.model + " " + settings.api_key->secret());
         return {};
     };
     std::ostringstream errors;

@@ -14,6 +14,9 @@ add_library(ben-app STATIC
     src/secret_prompt.cpp
     src/credentials.cpp
     src/cli.cpp
+    src/model_choice.cpp
+    src/terminal_menu.cpp
+    src/setup.cpp
 )
 # Its headers are private to the program, so they stay in src/.
 target_include_directories(ben-app PUBLIC src)
@@ -41,6 +44,9 @@ add_executable(ben-tests
     tests/secret_prompt_test.cpp
     tests/credentials_test.cpp
     tests/cli_test.cpp
+    tests/model_choice_test.cpp
+    tests/terminal_menu_test.cpp
+    tests/setup_test.cpp
 )
 # The executable tests run the program they were built with.
 add_dependencies(ben-tests ben)
@@ -50,6 +56,9 @@ target_compile_options(ben-tests PRIVATE
 )
 # libsecret too, for the opt-in test's own checks and clean-up.
 target_link_libraries(ben-tests PRIVATE ben-app PkgConfig::LIBSECRET GTest::gtest_main)
+# The setup tests stand in for Anthropic with a fake `ben::ai::Transport`, declared in
+# ben-ai's private transport.hpp.
+target_include_directories(ben-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ben-ai/src)
 # Under ctest the tests get a home directory of their own in the build tree, and no
 # `XDG_CONFIG_HOME`, so nothing can reach the real settings file. The tests that run `ben`
 # also set both themselves and refuse to run any command whose home or configuration
