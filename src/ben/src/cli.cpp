@@ -12,6 +12,13 @@ namespace ben::app
 namespace
 {
 
+// A visitor made of several lambdas, one per alternative: `std::visit` calls the one that
+// matches. C++20 deduces its template arguments from the lambdas, with no deduction guide.
+template <class... Lambdas> struct Overloaded : Lambdas...
+{
+    using Lambdas::operator()...;
+};
+
 // The property names, for messages. Unlike `property_names()`, it includes `api-key`,
 // which is not kept in the settings file.
 constexpr std::string_view kPropertyNames = "provider, default-model, api-key";
@@ -288,30 +295,44 @@ int set_api_key(KeyStore& store, const KeyReader& read_key, std::ostream& output
     return 0;
 }
 
-int configure(
-    const Command& command,
-    const std::filesystem::path& path,
-    std::istream& input,
-    std::ostream& output,
-    std::ostream& errors)
+int configure(const Command& command, const std::filesystem::path& path, std::istream& input, std::ostream& output,
+              std::ostream& errors)
 {
-    std::expected<void, ConfigError> result;
-    if (const auto* get = std::get_if<command::Get>(&command))
-    {
-        std::expected<ConfigFile, ConfigError> file = ConfigFile::load(path);
-        if (file)
-        {
-            output << file->get(get->property).value_or(kNotSet) << '\n';
-        }
-        else
-        {
-            result = std::unexpected(file.error());
-        }
-    }
-    else if (const auto* set_command = std::get_if<command::Set>(&command))
-    {
-        result = set(set_command->property, set_command->value, path, input, output);
-    }
+    using Result = std::expected<void, ConfigError>;
+    // Every command is listed, so a new one must be handled here before this compiles.
+    const Result result = std::visit(
+        Overloaded{
+            [&](const command::Get& get) -> Result
+            {
+                return ConfigFile::load(path).transform(
+                    [&](const ConfigFile& file)
+                    {
+                        output << file.get(get.property).value_or(kNotSet) << '\n';
+                    });
+            },
+            [&](const command::Set& set_command) -> Result
+            {
+                return set(set_command.property, set_command.value, path, input, output);
+            },
+            // The caller's commands: nothing to do here.
+            [](const command::Launch&) -> Result
+            {
+                return {};
+            },
+            [](const command::Help&) -> Result
+            {
+                return {};
+            },
+            [](const command::GetApiKey&) -> Result
+            {
+                return {};
+            },
+            [](const command::SetApiKey&) -> Result
+            {
+                return {};
+            },
+        },
+        command);
     if (!result)
     {
         errors << "ben: " << to_string(result.error()) << '\n';
