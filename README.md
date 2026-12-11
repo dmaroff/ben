@@ -48,6 +48,7 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 
 | Feature | Status |
 |---|---|
+| Ben Setup (first run) | Implemented: on the first launch in a terminal, choose the provider (Anthropic), enter your API key, choose a model from those your key may use, and test it before anything is saved. See [Getting started](#getting-started) |
 | Configuration (`~/.config/ben/settings.toml`) | Implemented: `ben --help`, and `ben get` and `ben set` for `provider`, `default-model` and `api-key` (kept in the OS credential store). Checked at launch |
 | Bash running inside Ben, with resizing and full-screen programs | Implemented: `ben` checks its settings, then starts Bash in a pseudo-terminal |
 | Reading and replacing the shell's command line | Implemented inside the shell session (authenticated with a per-session token); not used yet, because placing a command is off |
@@ -77,9 +78,24 @@ ctest --test-dir build
 
 The build produces the `ben` executable, its static libraries (`ben-ai`, `ben-models`, `ben-data`, `ben-embeddings`, `ben-shell` and `ben-app`) and their tests. The embedding tests need the bundled model: set `BEN_ORT_LIBRARY` to the ONNX Runtime 1.31 library (`libonnxruntime.so.1.31.0`) and `BEN_EMBEDDING_MODEL_DIR` to the `all-MiniLM-L6-v2-quantized` model folder; without them they are skipped. The tests never touch your own settings or credentials: under `ctest` they get a home directory in the build tree, and the one test that uses the real Secret Service runs only with `BEN_TEST_SECRET_SERVICE=1`, under a separate test identity.
 
-Before the first launch, save your Anthropic API key and a model: `ben set api-key` asks for the key without showing what you type and keeps it in your operating system's credential store, and `ben set default-model claude-haiku-5-5` saves the model in the settings file (`build/src/ben/ben set api-key` and so on during development). Until both are saved, `ben` explains what is missing and does not start.
+## Getting started
 
-`ben --help` lists Ben's commands. `ben get <property>` prints a saved setting, or `<Not Set>`, and `ben set <property> [value]` saves one in `$XDG_CONFIG_HOME/ben/settings.toml`, by default `~/.config/ben/settings.toml`, asking for the value if you leave it out. The file and its directories are created on the first `ben set`. An older `~/.ben.rc` is not read: set the values again with `ben set`. The properties are `provider` (`anthropic`, the default, or `local` for testing), `default-model` and `api-key`. `ben get api-key` never shows the key: it prints `<Not Set>`, or `<Set>` with the key's last four characters, such as `<Set> (ends in a7K2)`, so you can tell which key is saved.
+You need an Anthropic API key. Run `ben` in a terminal (`build/src/ben/ben` during development). The first time, Ben Setup walks you through it:
+
+1. **Choose an AI provider.** Anthropic is the only provider offered for now.
+2. **API key.** Type your key at a prompt that does not show what you type. If a key is already saved, you can keep it or enter a new one.
+3. **Choose a model.** Ben asks Anthropic which models your key may use and lists those Ben can work with, from the most expensive at the top to the cheapest at the bottom. The cheapest is highlighted, or your saved model if you have one. Models Ben has no price for come last, marked `(price unknown)`. Prices are not shown.
+4. **Testing selected model...** Ben sends one short test question to the model. If the test fails, Ben tells you why and lets you try again, choose another model, enter another key, or cancel.
+
+Use Up and Down to move, Enter to choose, and Esc to go back a step. At the key prompt, Enter with nothing typed goes back. `Ctrl+C` cancels setup at any point, even while Ben waits for Anthropic.
+
+Nothing is saved until the test works. Then Ben saves the provider and model in `~/.config/ben/settings.toml` (or under `$XDG_CONFIG_HOME`) and the key in your operating system's credential store, and starts your Bash session. Later launches start straight away, without setup or a test request. If saving fails, Ben says what went wrong and does not start.
+
+Ben Setup needs a terminal. Without one, for example in a script, `ben` lists what is missing and exits; set the values first with `ben set api-key` and `ben set default-model <model-id>`.
+
+## Settings
+
+`ben --help` lists Ben's commands. `ben get <property>` prints a saved setting, or `<Not Set>`, and `ben set <property> [value]` saves one in `$XDG_CONFIG_HOME/ben/settings.toml`, by default `~/.config/ben/settings.toml`, asking for the value if you leave it out. The file and its directories are created on the first save. The properties are `provider` (`anthropic`, or `local`, a stand-in for testing that needs no API key), `default-model` and `api-key`. `ben get api-key` never shows the key: it prints `<Not Set>`, or `<Set>` with the key's last four characters, such as `<Set> (ends in a7K2)`, so you can tell which key is saved.
 
 ## Trying the Chat preview
 
