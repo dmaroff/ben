@@ -27,8 +27,9 @@ ChatSettings settings(ChatProvider provider)
 
 TEST(BashStartup, WithAnthropicSelectedBashNeverInheritsAnApiKey)
 {
-    for (const auto& [provider, inherited] : {std::pair{ChatProvider::Anthropic, std::optional<std::string_view>{}},
-                                              std::pair{ChatProvider::Local, std::optional<std::string_view>{"dummy"}}})
+    for (const auto& [provider, inherited] :
+         {std::pair{ChatProvider::Anthropic, std::optional<std::string_view>{}},
+          std::pair{ChatProvider::Local, std::optional<std::string_view>{"dummy"}}})
     {
         ChildCommand command;
         command.program = "bash";
@@ -42,8 +43,9 @@ TEST(BashStartup, WithAnthropicSelectedBashNeverInheritsAnApiKey)
 
 TEST(BashStartup, CommandRunsTheIntegrationScriptWithThePipeAndTokenFile)
 {
-    const ChildCommand command = ben::shell::bash_command("/run/s/readline-integration.bash", "/run/s/commands.fifo",
-                                                          "/run/s/session-token", settings(ChatProvider::Local), false);
+    const ChildCommand command = ben::shell::bash_command(
+        "/run/s/readline-integration.bash", "/run/s/commands.fifo", "/run/s/session-token",
+        settings(ChatProvider::Local), false);
     EXPECT_EQ(command.program, "bash");
     EXPECT_EQ(command.arguments, (std::vector<std::string>{"--init-file", "/run/s/readline-integration.bash"}));
     EXPECT_EQ(command.environment_value("BEN_COMMAND_FIFO"), "/run/s/commands.fifo");

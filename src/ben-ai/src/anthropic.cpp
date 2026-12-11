@@ -497,8 +497,11 @@ std::expected<ParsedReply, std::string> parse_reply(std::string_view text)
 
 // The request for `question`. The body holds Ben's fixed system prompt and the question,
 // and nothing else of the user's.
-HttpRequest http_request(const ApiKey& key, std::string_view model, std::uint32_t max_tokens,
-                         const ChatRequest& question)
+HttpRequest http_request(
+    const ApiKey& key,
+    std::string_view model,
+    std::uint32_t max_tokens,
+    const ChatRequest& question)
 {
     const json body = json::object({
         {"model", model},
@@ -640,11 +643,12 @@ std::expected<ModelPage, std::string> parse_model_page(std::string_view body)
                 structured_outputs = supported != nullptr && supported->is_boolean() && supported->get<bool>();
             }
         }
-        parsed.models.push_back(ModelInfo{
-            .id = std::string(*id),
-            .display_name = name.empty() ? std::string(*id) : std::move(name),
-            .structured_outputs = structured_outputs,
-        });
+        parsed.models.push_back(
+            ModelInfo{
+                .id = std::string(*id),
+                .display_name = name.empty() ? std::string(*id) : std::move(name),
+                .structured_outputs = structured_outputs,
+            });
     }
     if (has_more->get<bool>())
     {
@@ -661,8 +665,10 @@ std::expected<ModelPage, std::string> parse_model_page(std::string_view body)
 
 // The body of one page, or why it did not arrive. At most `kMaxLineBytes` are read: a
 // longer page is an error, and the rest of an error response is only a detail.
-std::expected<std::string, std::string> fetch_model_page(const Transport& transport, const HttpRequest& request,
-                                                         std::stop_token stop)
+std::expected<std::string, std::string> fetch_model_page(
+    const Transport& transport,
+    const HttpRequest& request,
+    std::stop_token stop)
 {
     std::string body;
     bool too_large = false;
@@ -705,8 +711,10 @@ std::expected<std::string, std::string> fetch_model_page(const Transport& transp
 }
 
 // Every page, or why the list is not complete.
-std::expected<std::vector<ModelInfo>, std::string> read_model_list(const ApiKey& key, const Transport& transport,
-                                                                   const std::stop_token& stop)
+std::expected<std::vector<ModelInfo>, std::string> read_model_list(
+    const ApiKey& key,
+    const Transport& transport,
+    const std::stop_token& stop)
 {
     std::vector<ModelInfo> models;
     std::unordered_set<std::string> seen;
@@ -743,14 +751,21 @@ std::expected<std::vector<ModelInfo>, std::string> read_model_list(const ApiKey&
 } // namespace
 
 AnthropicProvider::AnthropicProvider(std::optional<ApiKey> api_key, std::string model, std::uint32_t max_tokens)
-    : AnthropicProvider(std::move(api_key), std::move(model), max_tokens, std::make_unique<const CurlTransport>(),
-                        kRequestTimeout)
+    : AnthropicProvider(
+          std::move(api_key),
+          std::move(model),
+          max_tokens,
+          std::make_unique<const CurlTransport>(),
+          kRequestTimeout)
 {
 }
 
-AnthropicProvider::AnthropicProvider(std::optional<ApiKey> api_key, std::string model, std::uint32_t max_tokens,
-                                     std::unique_ptr<const Transport> transport,
-                                     std::chrono::milliseconds request_timeout)
+AnthropicProvider::AnthropicProvider(
+    std::optional<ApiKey> api_key,
+    std::string model,
+    std::uint32_t max_tokens,
+    std::unique_ptr<const Transport> transport,
+    std::chrono::milliseconds request_timeout)
     : api_key_(std::move(api_key)), model_(std::move(model)), max_tokens_(max_tokens), transport_(std::move(transport)),
       request_timeout_(request_timeout)
 {

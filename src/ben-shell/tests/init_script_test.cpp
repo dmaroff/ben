@@ -155,12 +155,13 @@ TEST(InitScript, TheTokenIsNotExportedUnderAutomaticExport)
 {
     // SHELLOPTS in the environment turns on `set -a` before the integration script runs,
     // and ~/.bashrc turns it on again.
-    IntegratedBash bash(std::string("set -a\n") + std::string(kDumpEnvironment) + "dump_environment bashrc\n",
-                        [](const SessionToken& token, const SessionDir& dir, ChildCommand& command)
-                        {
-                            command.environment.insert_or_assign("SHELLOPTS", "allexport");
-                            ben::shell::testing::deliver_token(token, dir, command);
-                        });
+    IntegratedBash bash(
+        std::string("set -a\n") + std::string(kDumpEnvironment) + "dump_environment bashrc\n",
+        [](const SessionToken& token, const SessionDir& dir, ChildCommand& command)
+        {
+            command.environment.insert_or_assign("SHELLOPTS", "allexport");
+            ben::shell::testing::deliver_token(token, dir, command);
+        });
     bash.type("[[ $- == *a* ]] && dump_environment prompt; echo dumped-$((40+2))\n");
     ASSERT_TRUE(bash.wait_for("dumped-42")) << "the prompt dump should finish";
     for (const char* stage : {"bashrc", "prompt"})
@@ -182,9 +183,11 @@ TEST(InitScript, TheTokenFileIsDeletedBeforeBashrcRuns)
 TEST(InitScript, TheTokenVariableIsReadOnlyAndNotExported)
 {
     // ~/.bashrc tries to replace the token, then to remove it.
-    IntegratedBash bash(std::string("__ben_session_token=forged 2>/dev/null\n"
-                                    "unset __ben_session_token 2>/dev/null\n"
-                                    "declare -p __ben_session_token > \"$HOME/attributes\"\n"));
+    IntegratedBash bash(
+        std::string(
+            "__ben_session_token=forged 2>/dev/null\n"
+            "unset __ben_session_token 2>/dev/null\n"
+            "declare -p __ben_session_token > \"$HOME/attributes\"\n"));
     std::string attributes = bash.read_home_file("attributes");
     while (!attributes.empty() && (attributes.back() == '\n' || attributes.back() == ' '))
     {
@@ -216,8 +219,9 @@ TEST(InitScript, TheTokenIsNotInArgumentsOrTheEnvironmentOfBash)
 // Starts bash with `delivery` deciding what it is given in place of a correctly delivered
 // token. Checks that bash reports `reason`, discloses no token, and that the integration is
 // disabled, so Ben cannot communicate with it. Returns bash, so the test can check more.
-std::unique_ptr<IntegratedBash> expect_setup_fails(const std::string& reason,
-                                                   const ben::shell::testing::Delivery& delivery)
+std::unique_ptr<IntegratedBash> expect_setup_fails(
+    const std::string& reason,
+    const ben::shell::testing::Delivery& delivery)
 {
     auto bash = std::make_unique<IntegratedBash>(std::nullopt, delivery);
     EXPECT_TRUE(bash->wait_for("ben: shell integration disabled: " + reason)) << bash->shown();
@@ -242,10 +246,11 @@ std::unique_ptr<IntegratedBash> expect_setup_fails(const std::string& reason,
 
 TEST(InitScript, SetupFailsWithoutATokenFile)
 {
-    expect_setup_fails("no session token file was given",
-                       [](const SessionToken&, const SessionDir&, ChildCommand&)
-                       {
-                       });
+    expect_setup_fails(
+        "no session token file was given",
+        [](const SessionToken&, const SessionDir&, ChildCommand&)
+        {
+        });
 }
 
 TEST(InitScript, SetupFailsIfTheTokenFileIsNotReallyDeleted)
@@ -253,37 +258,39 @@ TEST(InitScript, SetupFailsIfTheTokenFileIsNotReallyDeleted)
     // A valid token file, and an `rm` that reports success without deleting anything: an
     // exported function, which bash imports and prefers to the `rm` program. Bash must check
     // that the file is gone, not trust `rm`.
-    const auto bash = expect_setup_fails("the session token file could not be deleted",
-                                         [](const SessionToken& token, const SessionDir& dir, ChildCommand& command)
-                                         {
-                                             ben::shell::testing::deliver_token(token, dir, command);
-                                             command.environment.insert_or_assign("BASH_FUNC_rm%%", "() { return 0; }");
-                                         });
+    const auto bash = expect_setup_fails(
+        "the session token file could not be deleted",
+        [](const SessionToken& token, const SessionDir& dir, ChildCommand& command)
+        {
+            ben::shell::testing::deliver_token(token, dir, command);
+            command.environment.insert_or_assign("BASH_FUNC_rm%%", "() { return 0; }");
+        });
     EXPECT_TRUE(fs::exists(bash->token_file())) << "the fixture should leave the file in place";
 }
 
 TEST(InitScript, SetupFailsIfTheTokenFileIsMissing)
 {
-    expect_setup_fails("the session token file is missing",
-                       [](const SessionToken&, const SessionDir& dir, ChildCommand& command)
-                       {
-                           command.environment.insert_or_assign(std::string(kTokenFileEnvVar),
-                                                                (dir.path() / "absent").string());
-                       });
+    expect_setup_fails(
+        "the session token file is missing",
+        [](const SessionToken&, const SessionDir& dir, ChildCommand& command)
+        {
+            command.environment.insert_or_assign(std::string(kTokenFileEnvVar), (dir.path() / "absent").string());
+        });
 }
 
 TEST(InitScript, SetupFailsIfTheTokenFileIsALink)
 {
     // The link points to a valid token, but only a regular file is accepted.
-    expect_setup_fails("the session token file is missing",
-                       [](const SessionToken&, const SessionDir& dir, ChildCommand& command)
-                       {
-                           const fs::path target = dir.path() / "target";
-                           std::ofstream(target) << std::string(32, 'a') << "\n";
-                           const fs::path link = dir.path() / "link";
-                           fs::create_symlink(target, link);
-                           command.environment.insert_or_assign(std::string(kTokenFileEnvVar), link.string());
-                       });
+    expect_setup_fails(
+        "the session token file is missing",
+        [](const SessionToken&, const SessionDir& dir, ChildCommand& command)
+        {
+            const fs::path target = dir.path() / "target";
+            std::ofstream(target) << std::string(32, 'a') << "\n";
+            const fs::path link = dir.path() / "link";
+            fs::create_symlink(target, link);
+            command.environment.insert_or_assign(std::string(kTokenFileEnvVar), link.string());
+        });
 }
 
 TEST(InitScript, SetupFailsIfTheTokenFileIsNotValid)
@@ -300,14 +307,14 @@ TEST(InitScript, SetupFailsIfTheTokenFileIsNotValid)
     };
     for (const std::string& contents : invalid)
     {
-        const auto bash =
-            expect_setup_fails("the session token file is not valid",
-                               [&contents](const SessionToken&, const SessionDir& dir, ChildCommand& command)
-                               {
-                                   const fs::path path = dir.path() / "invalid";
-                                   std::ofstream(path, std::ios::binary) << contents;
-                                   command.environment.insert_or_assign(std::string(kTokenFileEnvVar), path.string());
-                               });
+        const auto bash = expect_setup_fails(
+            "the session token file is not valid",
+            [&contents](const SessionToken&, const SessionDir& dir, ChildCommand& command)
+            {
+                const fs::path path = dir.path() / "invalid";
+                std::ofstream(path, std::ios::binary) << contents;
+                command.environment.insert_or_assign(std::string(kTokenFileEnvVar), path.string());
+            });
         // Bash deletes only a file that held a valid token. Ben removes the rest with the
         // session directory.
         EXPECT_TRUE(fs::exists(bash->session_dir().path() / "invalid")) << contents;

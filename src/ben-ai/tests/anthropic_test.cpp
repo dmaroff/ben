@@ -77,8 +77,10 @@ public:
     {
     }
 
-    [[nodiscard]] std::expected<int, TransportError> send(const HttpRequest& request, const BodySink& sink,
-                                                          std::stop_token stop) const override
+    [[nodiscard]] std::expected<int, TransportError> send(
+        const HttpRequest& request,
+        const BodySink& sink,
+        std::stop_token stop) const override
     {
         {
             const std::scoped_lock guard(sent_.lock);
@@ -91,11 +93,12 @@ public:
             std::mutex mutex;
             std::condition_variable_any never;
             std::unique_lock lock(mutex);
-            never.wait(lock, stop,
-                       []
-                       {
-                           return false;
-                       });
+            never.wait(
+                lock, stop,
+                []
+                {
+                    return false;
+                });
             return std::unexpected(
                 TransportError{.status = std::nullopt, .message = std::string(ben::ai::kStoppedMessage)});
         }
@@ -128,12 +131,16 @@ private:
     FakeResponse response_;
 };
 
-AnthropicProvider provider_with(Sent& sent, FakeResponse response, std::optional<std::string_view> key = kKey,
-                                std::chrono::milliseconds timeout = 120s)
+AnthropicProvider provider_with(
+    Sent& sent,
+    FakeResponse response,
+    std::optional<std::string_view> key = kKey,
+    std::chrono::milliseconds timeout = 120s)
 {
     std::optional<ApiKey> api_key = key ? ApiKey::create(std::string(*key)) : std::nullopt;
-    return AnthropicProvider(std::move(api_key), std::string(kModel), ben::ai::kDefaultMaxTokens,
-                             std::make_unique<const FakeTransport>(sent, std::move(response)), timeout);
+    return AnthropicProvider(
+        std::move(api_key), std::string(kModel), ben::ai::kDefaultMaxTokens,
+        std::make_unique<const FakeTransport>(sent, std::move(response)), timeout);
 }
 
 FakeResponse ok(std::string body)
@@ -286,10 +293,12 @@ TEST(AnthropicProvider, TheQuestionIsEscapedOnlyWhereJsonRequires)
     // Control characters, DEL, a slash, and text that is not ASCII.
     ASSERT_TRUE(ask(provider, std::string("a\x01\t\x1f\x7f/\xC3\xA9\xE2\x82\xAC b")).has_value());
     ASSERT_EQ(sent.requests.size(), 1U);
-    EXPECT_NE(sent.requests[0].body.find(R"("content":"a\u0001\t\u001f)"
-                                         "\x7f/\xC3\xA9\xE2\x82\xAC"
-                                         R"( b")"),
-              std::string::npos);
+    EXPECT_NE(
+        sent.requests[0].body.find(
+            R"("content":"a\u0001\t\u001f)"
+            "\x7f/\xC3\xA9\xE2\x82\xAC"
+            R"( b")"),
+        std::string::npos);
 }
 
 TEST(AnthropicProvider, StreamedTextIsCollectedWithoutThinkingOrKeepAlives)
@@ -463,8 +472,9 @@ TEST(AnthropicProvider, AnApiMessageIsShortenedToTwoHundredCharacters)
     }
     const std::string body = json{{"error", {{"message", long_message}}}}.dump();
     Sent sent;
-    EXPECT_EQ(error_of(ask(provider_with(sent, {.status = 418, .pieces = {body}}))),
-              "Anthropic refused the request (418: " + long_message.substr(0, 400) + ")");
+    EXPECT_EQ(
+        error_of(ask(provider_with(sent, {.status = 418, .pieces = {body}}))),
+        "Anthropic refused the request (418: " + long_message.substr(0, 400) + ")");
 }
 
 TEST(AnthropicProvider, KeepAliveEventsAndUnfinishedLinesDoNotOutlastTheTimeLimit)
@@ -509,8 +519,9 @@ TEST(AnthropicProvider, LongLinesAndLongRepliesAreRefused)
     const std::string fits(kMaxReply, 'x');
     const ReplyResult at_limit = ask(provider_with(sent, ok(stream({text_event(fits)}) + stream(stop_events("x")))));
     EXPECT_EQ(error_of(at_limit), "Anthropic's reply was not in the expected form") << "read whole, then parsed";
-    EXPECT_EQ(error_of(ask(provider_with(sent, ok(stream({text_event(fits), text_event("x")}))))),
-              "the reply from Anthropic was too long");
+    EXPECT_EQ(
+        error_of(ask(provider_with(sent, ok(stream({text_event(fits), text_event("x")}))))),
+        "the reply from Anthropic was too long");
 }
 
 TEST(AnthropicProvider, DeeplyNestedJsonIsRefused)
@@ -523,8 +534,9 @@ TEST(AnthropicProvider, DeeplyNestedJsonIsRefused)
     Sent sent;
     const std::string reply = reply_stream(R"({"explanation": "hi", "choices": []})");
     EXPECT_TRUE(ask(provider_with(sent, ok("data: " + nested(127) + "\n" + reply))).has_value());
-    EXPECT_EQ(error_of(ask(provider_with(sent, ok("data: " + nested(128) + "\n" + reply)))),
-              "Anthropic sent an event Ben could not read");
+    EXPECT_EQ(
+        error_of(ask(provider_with(sent, ok("data: " + nested(128) + "\n" + reply)))),
+        "Anthropic sent an event Ben could not read");
 }
 
 TEST(AnthropicProvider, WithoutAKeyNothingIsSent)
@@ -541,8 +553,9 @@ TEST(AnthropicProvider, WithoutAKeyNothingIsSent)
 TEST(AnthropicProvider, NamesTheModelAsItsSource)
 {
     Sent sent;
-    EXPECT_EQ(provider_with(sent, ok("")).source(),
-              ben::ai::ReplySource(ben::ai::reply_source::Anthropic{.model = "claude-haiku-5-5"}));
+    EXPECT_EQ(
+        provider_with(sent, ok("")).source(),
+        ben::ai::ReplySource(ben::ai::reply_source::Anthropic{.model = "claude-haiku-5-5"}));
     // The real transport is made without touching the network.
     const AnthropicProvider real(ApiKey::create(std::string(kKey)), "claude-x", ben::ai::kDefaultMaxTokens);
     EXPECT_EQ(real.source(), ben::ai::ReplySource(ben::ai::reply_source::Anthropic{.model = "claude-x"}));
@@ -556,12 +569,14 @@ TEST(AnthropicProvider, ARequestPrintsWithoutItsHeaderValuesOrBody)
     EXPECT_TRUE(hides_key(printed));
     EXPECT_EQ(printed.find("question"), std::string::npos);
     EXPECT_EQ(printed, "HttpRequest{POST https://example.invalid/, headers: x-api-key, body: 8 bytes}");
-    const HttpRequest get{.url = "https://example.invalid/models",
-                          .headers = {{"x-api-key", std::string(kKey)}},
-                          .body = {},
-                          .method = HttpMethod::Get};
-    EXPECT_EQ(testing::PrintToString(get),
-              "HttpRequest{GET https://example.invalid/models, headers: x-api-key, body: 0 bytes}");
+    const HttpRequest get{
+        .url = "https://example.invalid/models",
+        .headers = {{"x-api-key", std::string(kKey)}},
+        .body = {},
+        .method = HttpMethod::Get};
+    EXPECT_EQ(
+        testing::PrintToString(get),
+        "HttpRequest{GET https://example.invalid/models, headers: x-api-key, body: 0 bytes}");
 }
 
 TEST(AnthropicProvider, StopIsSafeToCallRepeatedlyAndBeforeAnyRequestAndThenNothingIsSent)
@@ -623,8 +638,10 @@ public:
     {
     }
 
-    [[nodiscard]] std::expected<int, TransportError> send(const HttpRequest& request, const BodySink& sink,
-                                                          std::stop_token stop) const override
+    [[nodiscard]] std::expected<int, TransportError> send(
+        const HttpRequest& request,
+        const BodySink& sink,
+        std::stop_token stop) const override
     {
         std::size_t index = 0;
         {
@@ -643,11 +660,12 @@ public:
             std::mutex mutex;
             std::condition_variable_any never;
             std::unique_lock wait_lock(mutex);
-            never.wait(wait_lock, stop,
-                       []
-                       {
-                           return false;
-                       });
+            never.wait(
+                wait_lock, stop,
+                []
+                {
+                    return false;
+                });
             return std::unexpected(
                 TransportError{.status = std::nullopt, .message = std::string(ben::ai::kStoppedMessage)});
         }
@@ -721,27 +739,30 @@ std::string list_error(std::vector<FakeResponse> responses)
 
 TEST(ModelList, OneGetRequestReadsTheModelsInTheApisOrder)
 {
-    const ScriptedTransport transport({ok(model_page(json::array({
-        model_entry("claude-opus-5-5", "Claude Opus 5.5"),
-        model_entry("claude-haiku-5-5", "Claude Haiku 5.5", false),
-        model_entry("claude-old", "Claude Old", std::nullopt),
-    })))});
+    const ScriptedTransport transport({ok(model_page(
+        json::array({
+            model_entry("claude-opus-5-5", "Claude Opus 5.5"),
+            model_entry("claude-haiku-5-5", "Claude Haiku 5.5", false),
+            model_entry("claude-old", "Claude Old", std::nullopt),
+        })))});
     const ModelListResult result = ben::ai::list_anthropic_models(test_key(), transport);
     ASSERT_TRUE(result.has_value()) << result.error().message;
-    EXPECT_EQ(*result, (std::vector<ModelInfo>{
-                           {.id = "claude-opus-5-5", .display_name = "Claude Opus 5.5", .structured_outputs = true},
-                           {.id = "claude-haiku-5-5", .display_name = "Claude Haiku 5.5", .structured_outputs = false},
-                           {.id = "claude-old", .display_name = "Claude Old", .structured_outputs = false},
-                       }));
+    EXPECT_EQ(
+        *result, (std::vector<ModelInfo>{
+                     {.id = "claude-opus-5-5", .display_name = "Claude Opus 5.5", .structured_outputs = true},
+                     {.id = "claude-haiku-5-5", .display_name = "Claude Haiku 5.5", .structured_outputs = false},
+                     {.id = "claude-old", .display_name = "Claude Old", .structured_outputs = false},
+                 }));
 
     const std::vector<HttpRequest> requests = transport.requests();
     ASSERT_EQ(requests.size(), 1U);
-    EXPECT_EQ(requests[0], (HttpRequest{
-                               .url = "https://api.anthropic.com/v1/models?limit=1000",
-                               .headers = {{"x-api-key", std::string(kKey)}, {"anthropic-version", "2026-10-21"}},
-                               .body = {},
-                               .method = HttpMethod::Get,
-                           }));
+    EXPECT_EQ(
+        requests[0], (HttpRequest{
+                         .url = "https://api.anthropic.com/v1/models?limit=1000",
+                         .headers = {{"x-api-key", std::string(kKey)}, {"anthropic-version", "2026-10-21"}},
+                         .body = {},
+                         .method = HttpMethod::Get,
+                     }));
 }
 
 TEST(ModelList, PagesAreFollowedAfterTheLastIdAndRepeatsAreDropped)
@@ -784,25 +805,28 @@ TEST(ModelList, AListLongerThanThePageLimitIsAnErrorNotAPartialList)
 
 TEST(ModelList, AFailedLaterPageFailsTheWholeList)
 {
-    EXPECT_EQ(list_error({ok(model_page(json::array({model_entry("model-a", "A")}), true, "model-a")),
-                          FakeResponse{.unreachable = "Connection reset by peer"}}),
-              "could not reach Anthropic: Connection reset by peer");
+    EXPECT_EQ(
+        list_error(
+            {ok(model_page(json::array({model_entry("model-a", "A")}), true, "model-a")),
+             FakeResponse{.unreachable = "Connection reset by peer"}}),
+        "could not reach Anthropic: Connection reset by peer");
 }
 
 TEST(ModelList, EntriesWithoutAUsableIdAreSkipped)
 {
-    const ScriptedTransport transport({ok(model_page(json::array({
-        json::object({{"display_name", "no id"}}),
-        json::object({{"id", 7}}),
-        json::object({{"id", ""}}),
-        json::object({{"id", "two words"}}),
-        json::object({{"id", "model&limit=1"}}),
-        json::object({{"id", "model\x1b[2J"}}),
-        "model-text",
-        json::array({"model-array"}),
-        nullptr,
-        model_entry("model-kept", "Kept"),
-    })))});
+    const ScriptedTransport transport({ok(model_page(
+        json::array({
+            json::object({{"display_name", "no id"}}),
+            json::object({{"id", 7}}),
+            json::object({{"id", ""}}),
+            json::object({{"id", "two words"}}),
+            json::object({{"id", "model&limit=1"}}),
+            json::object({{"id", "model\x1b[2J"}}),
+            "model-text",
+            json::array({"model-array"}),
+            nullptr,
+            model_entry("model-kept", "Kept"),
+        })))});
     const ModelListResult result = ben::ai::list_anthropic_models(test_key(), transport);
     ASSERT_TRUE(result.has_value()) << result.error().message;
     ASSERT_EQ(result->size(), 1U);
@@ -834,20 +858,24 @@ TEST(ModelList, StructuredOutputsCountOnlyWhenTheApiSaysTrue)
 TEST(ModelList, DisplayNamesKeepOnlyCharactersThatAreSafeToShow)
 {
     const std::string long_name = std::string(60, 'a') + "\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9";
-    const ScriptedTransport transport({ok(model_page(json::array({
-        model_entry("model-escape", "\x1b[31mRed\x1b[0m\x07"),
-        model_entry("model-lines", "One\nTwo\r\tThree\xE2\x80\xA8"
-                                   "Four"),
-        model_entry("model-c1", "C1\xC2\x9B"
-                                "31m"),
-        model_entry("model-bidi", "Name\xE2\x80\xAE"
-                                  "gnp.exe\xE2\x81\xA6"
-                                  "x\xE2\x81\xA9\xE2\x80\x8F"),
-        model_entry("model-long", long_name),
-        model_entry("model-blank", " \t "),
-        model_entry("model-controls", "\x1b\x07\x7F"),
-        model_entry("model-unicode", "Modèle \xE2\x9C\x93 \xF0\x9F\x98\x80"),
-    })))});
+    const ScriptedTransport transport({ok(model_page(
+        json::array({
+            model_entry("model-escape", "\x1b[31mRed\x1b[0m\x07"),
+            model_entry(
+                "model-lines", "One\nTwo\r\tThree\xE2\x80\xA8"
+                               "Four"),
+            model_entry(
+                "model-c1", "C1\xC2\x9B"
+                            "31m"),
+            model_entry(
+                "model-bidi", "Name\xE2\x80\xAE"
+                              "gnp.exe\xE2\x81\xA6"
+                              "x\xE2\x81\xA9\xE2\x80\x8F"),
+            model_entry("model-long", long_name),
+            model_entry("model-blank", " \t "),
+            model_entry("model-controls", "\x1b\x07\x7F"),
+            model_entry("model-unicode", "Modèle \xE2\x9C\x93 \xF0\x9F\x98\x80"),
+        })))});
     const ModelListResult result = ben::ai::list_anthropic_models(test_key(), transport);
     ASSERT_TRUE(result.has_value()) << result.error().message;
     ASSERT_EQ(result->size(), 8U);
@@ -890,19 +918,25 @@ TEST(ModelList, APageNotInTheExpectedFormIsRefused)
 
 TEST(ModelList, FailuresBecomeMessagesThatNeverShowTheKey)
 {
-    EXPECT_EQ(list_error({FakeResponse{.status = 401, .pieces = {R"({"error":{"message":"bad key"}})"}}}),
-              "Anthropic rejected the API key (401)");
+    EXPECT_EQ(
+        list_error({FakeResponse{.status = 401, .pieces = {R"({"error":{"message":"bad key"}})"}}}),
+        "Anthropic rejected the API key (401)");
     EXPECT_EQ(list_error({FakeResponse{.status = 403, .pieces = {}}}), "Anthropic rejected the API key (403)");
-    EXPECT_EQ(list_error({FakeResponse{.status = 429, .pieces = {}}}),
-              "Anthropic is rate limiting or overloaded (429); try again later");
-    EXPECT_EQ(list_error({FakeResponse{.status = 529, .pieces = {}}}),
-              "Anthropic is rate limiting or overloaded (529); try again later");
-    EXPECT_EQ(list_error({FakeResponse{.status = 400, .pieces = {R"({"error":{"message":"no such thing"}})"}}}),
-              "Anthropic refused the request (400: no such thing)");
-    EXPECT_EQ(list_error({FakeResponse{.unreachable = "Could not resolve host"}}),
-              "could not reach Anthropic: Could not resolve host");
-    EXPECT_EQ(list_error({FakeResponse{.pieces = {R"({"data": [)"}, .interrupted = "Connection reset"}}),
-              "the model list from Anthropic was interrupted: Connection reset");
+    EXPECT_EQ(
+        list_error({FakeResponse{.status = 429, .pieces = {}}}),
+        "Anthropic is rate limiting or overloaded (429); try again later");
+    EXPECT_EQ(
+        list_error({FakeResponse{.status = 529, .pieces = {}}}),
+        "Anthropic is rate limiting or overloaded (529); try again later");
+    EXPECT_EQ(
+        list_error({FakeResponse{.status = 400, .pieces = {R"({"error":{"message":"no such thing"}})"}}}),
+        "Anthropic refused the request (400: no such thing)");
+    EXPECT_EQ(
+        list_error({FakeResponse{.unreachable = "Could not resolve host"}}),
+        "could not reach Anthropic: Could not resolve host");
+    EXPECT_EQ(
+        list_error({FakeResponse{.pieces = {R"({"data": [)"}, .interrupted = "Connection reset"}}),
+        "the model list from Anthropic was interrupted: Connection reset");
 
     // The key, wherever an error might repeat it.
     const std::string key(kKey);
@@ -922,8 +956,9 @@ TEST(ModelList, APageLargerThanTheLimitIsRefused)
     const std::string piece(512 * 1024, ' ');
     EXPECT_EQ(list_error({FakeResponse{.pieces = {piece, piece, "{}"}}}), "Anthropic's model list was too large");
     // An error response is only read as far as the limit: its detail is not needed whole.
-    EXPECT_EQ(list_error({FakeResponse{.status = 400, .pieces = {piece, piece, piece}}}),
-              "Anthropic refused the request (400: )");
+    EXPECT_EQ(
+        list_error({FakeResponse{.status = 400, .pieces = {piece, piece, piece}}}),
+        "Anthropic refused the request (400: )");
 }
 
 TEST(ModelList, AStopBeforeTheListSendsNothing)

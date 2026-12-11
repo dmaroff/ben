@@ -53,10 +53,11 @@ std::expected<SessionDir, IoError> SessionDir::create()
     std::expected<std::string, IoError> random = random_hex(kRandomNameBytes);
     if (!random)
     {
-        return std::unexpected(IoError{
-            .code = random.error().code,
-            .message = "could not generate a name for the session directory: " + random.error().message,
-        });
+        return std::unexpected(
+            IoError{
+                .code = random.error().code,
+                .message = "could not generate a name for the session directory: " + random.error().message,
+            });
     }
     const std::string name = "ben-" + std::to_string(::getpid()) + "-" + *random;
     return create_in(temporary_directory(), name);
@@ -69,10 +70,11 @@ std::expected<SessionDir, IoError> SessionDir::create_in(const std::filesystem::
     if (::mkdir(path.c_str(), 0700) != 0)
     {
         const IoError error = last_os_error();
-        return std::unexpected(IoError{
-            .code = error.code,
-            .message = "could not create the private session directory " + path.string() + ": " + error.message,
-        });
+        return std::unexpected(
+            IoError{
+                .code = error.code,
+                .message = "could not create the private session directory " + path.string() + ": " + error.message,
+            });
     }
     return SessionDir(std::move(path));
 }
@@ -108,8 +110,9 @@ void SessionDir::remove()
     }
 }
 
-std::expected<std::filesystem::path, IoError> SessionDir::create_private_file(std::string_view name,
-                                                                              std::string_view contents) const
+std::expected<std::filesystem::path, IoError> SessionDir::create_private_file(
+    std::string_view name,
+    std::string_view contents) const
 {
     std::filesystem::path path = path_ / name;
     // O_EXCL: fails if anything exists at the path, including a link, which is not followed.

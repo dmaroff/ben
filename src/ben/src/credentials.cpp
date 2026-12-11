@@ -71,8 +71,9 @@ StoreError locked_error()
 
 StoreError ambiguous_error()
 {
-    return StoreError{.reason = "more than one saved API key was found; remove the extra entries in the credential "
-                                "store and try again"};
+    return StoreError{
+        .reason = "more than one saved API key was found; remove the extra entries in the credential "
+                  "store and try again"};
 }
 
 std::expected<Owned<SecretService>, StoreError> connect()
@@ -226,8 +227,8 @@ std::expected<void, StoreError> OsKeyStore::set(const ben::ai::ApiKey& key)
     }
 
     // No entry yet: a new one in the default collection, unlocked first if needed.
-    const Owned<SecretCollection> collection(secret_collection_for_alias_sync(service->get(), SECRET_COLLECTION_DEFAULT,
-                                                                              SECRET_COLLECTION_NONE, nullptr, &error));
+    const Owned<SecretCollection> collection(secret_collection_for_alias_sync(
+        service->get(), SECRET_COLLECTION_DEFAULT, SECRET_COLLECTION_NONE, nullptr, &error));
     if (!collection)
     {
         return std::unexpected(store_error(error, "the credential store has no default collection"));
@@ -252,8 +253,9 @@ std::expected<void, StoreError> OsKeyStore::set(const ben::ai::ApiKey& key)
     // No schema, so libsecret adds no attribute of its own: the entry has exactly Ben's
     // two attributes.
     const std::string entry_label = label({.service = service_, .user = user_});
-    const Owned<SecretItem> created(secret_item_create_sync(collection.get(), nullptr, table.get(), entry_label.c_str(),
-                                                            value.get(), SECRET_ITEM_CREATE_REPLACE, nullptr, &error));
+    const Owned<SecretItem> created(secret_item_create_sync(
+        collection.get(), nullptr, table.get(), entry_label.c_str(), value.get(), SECRET_ITEM_CREATE_REPLACE, nullptr,
+        &error));
     if (!created)
     {
         return std::unexpected(store_error(error, "the API key could not be saved"));

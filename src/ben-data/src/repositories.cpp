@@ -19,8 +19,10 @@ using Parameter = std::variant<std::int64_t, std::string_view, std::nullopt_t>;
 
 // Prepares `sql`, binds `parameters` to ?1, ?2 and so on, and runs it. Text parameters are copied by SQLite when bound,
 // so they need only last for this call.
-std::expected<void, DataError> execute(Connection& connection, std::string_view sql,
-                                       std::initializer_list<Parameter> parameters)
+std::expected<void, DataError> execute(
+    Connection& connection,
+    std::string_view sql,
+    std::initializer_list<Parameter> parameters)
 {
     std::expected<Statement, DataError> statement = connection.prepare(sql);
     if (!statement)
@@ -101,8 +103,11 @@ std::expected<void, DataError> complete(Database& database, std::int64_t id, Tim
 namespace shell_interaction_repository
 {
 
-std::expected<std::int64_t, DataError> create(Database& database, std::int64_t session_id,
-                                              models::InteractionType interaction_type, Timestamp created_at)
+std::expected<std::int64_t, DataError> create(
+    Database& database,
+    std::int64_t session_id,
+    models::InteractionType interaction_type,
+    Timestamp created_at)
 {
     Connection& connection = database.connection();
     const std::expected<void, DataError> inserted = execute(
@@ -128,10 +133,13 @@ std::expected<std::int64_t, DataError> create(Database& database, std::int64_t s
 namespace bash_execution_repository
 {
 
-std::expected<std::int64_t, DataError> record_start(Database& database, std::int64_t interaction_id,
-                                                    std::optional<std::int64_t> originating_message_id,
-                                                    std::string_view command, std::string_view working_directory,
-                                                    Timestamp started_at)
+std::expected<std::int64_t, DataError> record_start(
+    Database& database,
+    std::int64_t interaction_id,
+    std::optional<std::int64_t> originating_message_id,
+    std::string_view command,
+    std::string_view working_directory,
+    Timestamp started_at)
 {
     Connection& connection = database.connection();
     const Parameter originating = originating_message_id ? Parameter(*originating_message_id) : Parameter(std::nullopt);
@@ -151,9 +159,9 @@ std::expected<std::int64_t, DataError> record_start(Database& database, std::int
 std::expected<void, DataError> complete(Database& database, std::int64_t id, Timestamp completed_at, int exit_code)
 {
     Connection& connection = database.connection();
-    const std::expected<void, DataError> updated =
-        execute(connection, "UPDATE bash_execution SET completed_at = ?1, exit_code = ?2 WHERE id = ?3",
-                {timestamp_text(completed_at), std::int64_t{exit_code}, id});
+    const std::expected<void, DataError> updated = execute(
+        connection, "UPDATE bash_execution SET completed_at = ?1, exit_code = ?2 WHERE id = ?3",
+        {timestamp_text(completed_at), std::int64_t{exit_code}, id});
     if (!updated)
     {
         return updated;

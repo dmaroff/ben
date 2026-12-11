@@ -125,8 +125,14 @@ struct Value
 } // namespace config_error
 
 // Why the file could not be read or saved.
-using ConfigError = std::variant<config_error::NoHome, config_error::Io, config_error::Encoding, config_error::Syntax,
-                                 config_error::Invalid, config_error::SymbolicLink, config_error::Value>;
+using ConfigError = std::variant<
+    config_error::NoHome,
+    config_error::Io,
+    config_error::Encoding,
+    config_error::Syntax,
+    config_error::Invalid,
+    config_error::SymbolicLink,
+    config_error::Value>;
 
 // The message to show.
 [[nodiscard]] std::string to_string(const ConfigError& error);
@@ -165,8 +171,9 @@ private:
     ConfigFile() = default;
 
     // Checks `text` as the contents of the file at `path`.
-    [[nodiscard]] static std::expected<ConfigFile, ConfigError> parse(const std::filesystem::path& path,
-                                                                      std::string text);
+    [[nodiscard]] static std::expected<ConfigFile, ConfigError> parse(
+        const std::filesystem::path& path,
+        std::string text);
     // The text with `value` saved for `property`.
     [[nodiscard]] std::string edited(Property property, std::string_view value) const;
     [[nodiscard]] std::expected<void, ConfigError> save(const std::string& text) const;

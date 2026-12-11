@@ -51,11 +51,12 @@ public:
     bool push(T value)
     {
         std::unique_lock lock(mutex_);
-        not_full_.wait(lock,
-                       [this]
-                       {
-                           return closed_ || !capacity_ || values_.size() < *capacity_;
-                       });
+        not_full_.wait(
+            lock,
+            [this]
+            {
+                return closed_ || !capacity_ || values_.size() < *capacity_;
+            });
         if (closed_)
         {
             return false;

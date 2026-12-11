@@ -44,8 +44,8 @@ std::int64_t insert_session(Database& database)
 
 std::int64_t insert_interaction(Database& database)
 {
-    return shell_interaction_repository::create(database, insert_session(database), InteractionType::BashExecution,
-                                                now())
+    return shell_interaction_repository::create(
+               database, insert_session(database), InteractionType::BashExecution, now())
         .value();
 }
 
@@ -108,8 +108,8 @@ TEST(ShellInteractionRepository, CreateStoresInteractionTypeAsText)
 TEST(BashExecutionRepository, CompleteStoresExitCodeAndEndTime)
 {
     Database database = Database::open_in_memory().value();
-    const std::int64_t id = bash_execution_repository::record_start(database, insert_interaction(database),
-                                                                    std::nullopt, "ls -la", "/tmp", now())
+    const std::int64_t id = bash_execution_repository::record_start(
+                                database, insert_interaction(database), std::nullopt, "ls -la", "/tmp", now())
                                 .value();
 
     ASSERT_TRUE(bash_execution_repository::complete(database, id, now(), 2).has_value());
@@ -148,8 +148,8 @@ TEST(BashExecutionRepository, StoresWhatItIsGiven)
     const std::int64_t interaction_id = insert_interaction(database);
     const Timestamp started_at = std::chrono::sys_days{std::chrono::year{2026} / 12 / 9} + std::chrono::hours{14};
 
-    const std::int64_t id = bash_execution_repository::record_start(database, interaction_id, std::nullopt,
-                                                                    "echo 'h\xC3\xA9llo'", "/home/user", started_at)
+    const std::int64_t id = bash_execution_repository::record_start(
+                                database, interaction_id, std::nullopt, "echo 'h\xC3\xA9llo'", "/home/user", started_at)
                                 .value();
 
     const std::string row = "FROM bash_execution WHERE id = ?1";

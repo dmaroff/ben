@@ -16,8 +16,12 @@ void bash_environment(ChildCommand& command, const ChatSettings& settings)
     }
 }
 
-ChildCommand bash_command(const std::filesystem::path& script, const std::filesystem::path& pipe,
-                          const std::filesystem::path& token_file, const ChatSettings& settings, bool chat_preview)
+ChildCommand bash_command(
+    const std::filesystem::path& script,
+    const std::filesystem::path& pipe,
+    const std::filesystem::path& token_file,
+    const ChatSettings& settings,
+    bool chat_preview)
 {
     ChildCommand command = ChildCommand::inherit(std::string(kBash));
     command.arguments = {"--init-file", script.string()};

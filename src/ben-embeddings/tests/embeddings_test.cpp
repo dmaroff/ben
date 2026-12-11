@@ -75,8 +75,8 @@ protected:
         {
             GTEST_SKIP() << "needs BEN_EMBEDDING_MODEL_DIR";
         }
-        auto loaded = Tokenizer::from_json(read_file(*model_dir / "tokenizer.json"),
-                                           read_file(*model_dir / "tokenizer_config.json"));
+        auto loaded = Tokenizer::from_json(
+            read_file(*model_dir / "tokenizer.json"), read_file(*model_dir / "tokenizer_config.json"));
         ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
         tokenizer_.emplace(std::move(*loaded));
     }
@@ -278,8 +278,8 @@ TEST_F(EmbedderTest, ReportsAMissingRuntimeOrModel)
 // with one file missing or replaced.
 TEST_F(EmbedderTest, RequiresConfigAndSpecialTokensMap)
 {
-    const std::vector<std::string> model_files = {"model_quantized.onnx", "tokenizer.json", "config.json",
-                                                  "special_tokens_map.json", "tokenizer_config.json"};
+    const std::vector<std::string> model_files = {
+        "model_quantized.onnx", "tokenizer.json", "config.json", "special_tokens_map.json", "tokenizer_config.json"};
     const std::filesystem::path folder = std::filesystem::path(::testing::TempDir()) / "ben-embeddings-model";
 
     for (const std::string& required : {std::string("config.json"), std::string("special_tokens_map.json")})

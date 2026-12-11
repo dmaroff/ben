@@ -293,8 +293,9 @@ TEST(Run, BashDoesNotInheritBensSettingsOrTheToken)
 {
     RunningBen ben;
     ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
-    ben.type("env | grep -c -E '^(BEN_SESSION_TOKEN_FILE|BEN_COMMAND_FIFO|BEN_ACTIVATION|BEN_CHAT_PREVIEW|__ben_|"
-             "BASH_FUNC___ben_)'; echo checked-$((40+2))\r");
+    ben.type(
+        "env | grep -c -E '^(BEN_SESSION_TOKEN_FILE|BEN_COMMAND_FIFO|BEN_ACTIVATION|BEN_CHAT_PREVIEW|__ben_|"
+        "BASH_FUNC___ben_)'; echo checked-$((40+2))\r");
     ASSERT_TRUE(ben.wait_for("checked-42")) << ben.output();
     EXPECT_NE(ben.output().find("\r0\r\nchecked-42"), std::string::npos) << ben.output();
     EXPECT_EQ(ben.output().find("sk-ant-test-key"), std::string::npos);

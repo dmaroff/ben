@@ -66,8 +66,8 @@ TEST(ActivationMessage, IsParsedOnlyInItsExactForm)
     EXPECT_EQ(parse(token, "declined;id=7"), ActivationMessage(activation_message::Declined{.id = 7}));
     // Leading zeros are digits too, and the largest 32-bit number fits.
     EXPECT_EQ(parse(token, "activate;id=007"), ActivationMessage(activation_message::Activate{.id = 7}));
-    EXPECT_EQ(parse(token, "activate;id=4294967295"),
-              ActivationMessage(activation_message::Activate{.id = 4294967295U}));
+    EXPECT_EQ(
+        parse(token, "activate;id=4294967295"), ActivationMessage(activation_message::Activate{.id = 4294967295U}));
     for (const char* other :
          {"prompt", "focused;id=", "focused;id=+7", "focused;id=7;x", "focus;id=7", "activate;id=4294967296",
           "activate;id=-1", "activate;id= 7", "activation-available;x", ";id=7", "activate;id=7\n"})
@@ -163,8 +163,9 @@ TEST(Handoff, HeldInputGoesToChatOnATimelyMatchingConfirmation)
 {
     Driver driver;
     // Text, the key and what follows arrive in one read.
-    driver.type("ls -l\x1d"
-                "echo hi\r");
+    driver.type(
+        "ls -l\x1d"
+        "echo hi\r");
     EXPECT_EQ(driver.forwarded, "ls -l\x1d") << "forwarded up to and including the key";
     driver.receive(activation_message::Activate{.id = 1});
     driver.type("x");
@@ -259,8 +260,9 @@ TEST(Handoff, HeldInputNeverReachesBashWhenTheHandoffFails)
     for (const Case& test : cases)
     {
         Driver driver;
-        driver.type("\x1d"
-                    "echo hi\r");
+        driver.type(
+            "\x1d"
+            "echo hi\r");
         test.end_hold(driver);
         EXPECT_EQ(driver.resolutions, std::vector{discarded(test.reason)}) << test.name;
         EXPECT_EQ(driver.forwarded, kKey) << test.name << ": nothing held reached bash";
@@ -315,10 +317,12 @@ TEST(Handoff, TheKeyPassesThroughWhenNoHoldCanStart)
     for (Driver* driver : {&not_bound, &not_at_prompt, &in_paste})
     {
         const std::size_t before = driver->forwarded.size();
-        driver->type("\x1d"
-                     "echo hi\r");
-        EXPECT_EQ(driver->forwarded.substr(before), "\x1d"
-                                                    "echo hi\r");
+        driver->type(
+            "\x1d"
+            "echo hi\r");
+        EXPECT_EQ(
+            driver->forwarded.substr(before), "\x1d"
+                                              "echo hi\r");
         EXPECT_EQ(driver->handoff.deadline(), std::nullopt) << "no hold started";
         // An activation bash reports anyway is declined.
         driver->receive(activation_message::Activate{.id = 1});
@@ -466,8 +470,8 @@ TEST(ActivationWithBash, WithoutBracketedPasteAPastedKeyStartsTheHandoff)
 TEST(ActivationWithBash, ABindingOfTheUsersOwnIsKept)
 {
     // A binding in one keymap keeps the key unbound in all of them.
-    IntegratedBash bash("bind '\"\\C-]\": \"[user-macro]\"'\n", ben::shell::testing::deliver_token,
-                        Activation::Requested);
+    IntegratedBash bash(
+        "bind '\"\\C-]\": \"[user-macro]\"'\n", ben::shell::testing::deliver_token, Activation::Requested);
     expect_message(bash, "prompt");
     bash.type(kKey);
     EXPECT_TRUE(bash.wait_for("[user-macro]")) << "the user's macro should still run";

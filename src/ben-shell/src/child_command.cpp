@@ -91,8 +91,8 @@ ChildCommand ChildCommand::inherit(std::string program)
         {
             continue;
         }
-        command.environment.insert_or_assign(std::string(variable.substr(0, separator)),
-                                             std::string(variable.substr(separator + 1)));
+        command.environment.insert_or_assign(
+            std::string(variable.substr(0, separator)), std::string(variable.substr(separator + 1)));
     }
     if (!command.environment.contains("SHELL"))
     {
@@ -130,8 +130,9 @@ std::filesystem::path resolve_directory(const ChildCommand& command)
     return entry->pw_dir;
 }
 
-std::expected<std::filesystem::path, std::string> resolve_executable(const ChildCommand& command,
-                                                                     const std::filesystem::path& directory)
+std::expected<std::filesystem::path, std::string> resolve_executable(
+    const ChildCommand& command,
+    const std::filesystem::path& directory)
 {
     const std::filesystem::path program(command.program);
     if (program.is_absolute())
@@ -148,8 +149,9 @@ std::expected<std::filesystem::path, std::string> resolve_executable(const Child
                 return std::unexpected(
                     std::format("Unable to spawn {} because it is not executable ({})", program.string(), reason));
             }
-            return std::unexpected(std::format("Unable to spawn {} because it doesn't exist on the filesystem ({})",
-                                               program.string(), reason));
+            return std::unexpected(
+                std::format(
+                    "Unable to spawn {} because it doesn't exist on the filesystem ({})", program.string(), reason));
         }
         return program;
     }

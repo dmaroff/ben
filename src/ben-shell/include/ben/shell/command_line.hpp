@@ -76,9 +76,12 @@ struct InvalidUtf8
 } // namespace command_line_error
 
 // Why text was not accepted as a `CommandLine`.
-using CommandLineError =
-    std::variant<command_line_error::Empty, command_line_error::WhitespaceOnly, command_line_error::TooLong,
-                 command_line_error::ProhibitedCharacter, command_line_error::InvalidUtf8>;
+using CommandLineError = std::variant<
+    command_line_error::Empty,
+    command_line_error::WhitespaceOnly,
+    command_line_error::TooLong,
+    command_line_error::ProhibitedCharacter,
+    command_line_error::InvalidUtf8>;
 
 // A sentence naming the rule the text broke.
 [[nodiscard]] std::string to_string(const CommandLineError& error);

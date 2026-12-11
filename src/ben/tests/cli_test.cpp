@@ -125,18 +125,20 @@ TEST(Cli, EachInvocationIsRecognizedAndAnythingElseIsRefused)
     EXPECT_EQ(parsed({}), Command(command::Launch{}));
     EXPECT_EQ(parsed({"--help"}), Command(command::Help{}));
     EXPECT_EQ(parsed({"get", "provider"}), Command(command::Get{.property = Property::Provider}));
-    EXPECT_EQ(parsed({"set", "default-model"}),
-              Command(command::Set{.property = Property::DefaultModel, .value = std::nullopt}));
-    EXPECT_EQ(parsed({"set", "provider", "local"}),
-              Command(command::Set{.property = Property::Provider, .value = "local"}));
+    EXPECT_EQ(
+        parsed({"set", "default-model"}),
+        Command(command::Set{.property = Property::DefaultModel, .value = std::nullopt}));
+    EXPECT_EQ(
+        parsed({"set", "provider", "local"}), Command(command::Set{.property = Property::Provider, .value = "local"}));
     EXPECT_EQ(parsed({"get", "api-key"}), Command(command::GetApiKey{}));
     EXPECT_EQ(parsed({"set", "api-key"}), Command(command::SetApiKey{}));
     // The key itself is never taken from the command line.
     ASSERT_FALSE(parsed({"set", "api-key", "sk-ant-x"}));
     EXPECT_TRUE(parsed({"set", "api-key", "sk-ant-x"})
                     .error()
-                    .starts_with("`api-key` is not accepted on the "
-                                 "command line"));
+                    .starts_with(
+                        "`api-key` is not accepted on the "
+                        "command line"));
     const std::vector<std::pair<std::vector<std::string>, std::string>> refused = {
         {{"get", "colour"}, "unknown property `colour`. Properties: provider, default-model, api-key"},
         {{"get"}, "a property is needed. Properties: provider, default-model, api-key"},
@@ -169,8 +171,9 @@ TEST(Cli, GetPrintsTheSavedValueOrNotSetAndSetAsksWhenNoValueIsGiven)
     EXPECT_TRUE(output.starts_with("default-model: Saved default-model in ")) << output;
     EXPECT_EQ(run(command::Get{.property = Property::DefaultModel}, ""), std::tuple(0, "claude-haiku-5-5\n", ""));
     // Nothing typed: nothing saved.
-    EXPECT_EQ(std::get<2>(run(command::Set{.property = Property::Provider, .value = std::nullopt}, "\n")),
-              "ben: no value was given; nothing was saved\n");
+    EXPECT_EQ(
+        std::get<2>(run(command::Set{.property = Property::Provider, .value = std::nullopt}, "\n")),
+        "ben: no value was given; nothing was saved\n");
     EXPECT_EQ(std::get<0>(run(command::Set{.property = Property::Provider, .value = std::nullopt}, "\n")), kExitError);
     EXPECT_EQ(std::get<1>(run(command::Get{.property = Property::Provider}, "")), "<Not Set>\n");
 }
@@ -222,8 +225,9 @@ TEST(Cli, TheApiKeyIsReportedOnlyAsSetOrNotAndSavedOnlyWhenTyped)
     EXPECT_EQ(get(store), (Result{.status = 0, .text = "<Not Set>\n"}));
     // Cancelled, by a key or a signal, or nothing typed: nothing is saved.
     EXPECT_EQ(set(store, outcome::Cancelled{}).status, kExitError);
-    EXPECT_EQ(set(store, outcome::Signalled{.signal = SIGTERM}),
-              (Result{.status = 143, .text = "ben: cancelled; nothing was saved.\n"}));
+    EXPECT_EQ(
+        set(store, outcome::Signalled{.signal = SIGTERM}),
+        (Result{.status = 143, .text = "ben: cancelled; nothing was saved.\n"}));
     EXPECT_EQ(set(store, outcome::Entered{}).status, kExitError);
     EXPECT_EQ(get(store).text, "<Not Set>\n");
 
@@ -258,8 +262,9 @@ TEST(Cli, TheApiKeyIsReportedOnlyAsSetOrNotAndSavedOnlyWhenTyped)
         output, errors);
     EXPECT_EQ(status, kExitError);
     EXPECT_FALSE(asked);
-    EXPECT_EQ(get(broken),
-              (Result{.status = kExitError, .text = "ben: cannot use the OS credential store: no Secret Service\n"}));
+    EXPECT_EQ(
+        get(broken),
+        (Result{.status = kExitError, .text = "ben: cannot use the OS credential store: no Secret Service\n"}));
 }
 
 TEST(Cli, ArgumentsThatAreNotUtf8OrOutOfPlaceAreRefused)
@@ -281,8 +286,9 @@ TEST(Cli, ArgumentsThatAreNotUtf8OrOutOfPlaceAreRefused)
         EXPECT_EQ(parsed(arguments), std::unexpected("unexpected arguments")) << arguments.at(0);
     }
     // Property names are exact.
-    EXPECT_EQ(parsed({"get", "Provider"}),
-              std::unexpected("unknown property `Provider`. Properties: provider, default-model, api-key"));
+    EXPECT_EQ(
+        parsed({"get", "Provider"}),
+        std::unexpected("unknown property `Provider`. Properties: provider, default-model, api-key"));
 }
 
 TEST(Cli, AKeyOnTheCommandLineIsNeverRepeated)
@@ -304,14 +310,16 @@ TEST(Cli, TheTypedKeyIsSavedButNeverPrinted)
     EXPECT_TRUE(store.get().value()->secret() == key);
     EXPECT_EQ(get(store), (Result{.status = 0, .text = "<Set> (ends in Zq9w)\n"}));
     // Whitespace only is no key. A signal gives 128 plus its number.
-    EXPECT_EQ(set(store, outcome::Entered{.text = " \t"}),
-              (Result{.status = kExitError, .text = "ben: no key was given; nothing was saved.\n"}));
+    EXPECT_EQ(
+        set(store, outcome::Entered{.text = " \t"}),
+        (Result{.status = kExitError, .text = "ben: no key was given; nothing was saved.\n"}));
     EXPECT_EQ(set(store, outcome::Signalled{.signal = SIGINT}).status, 130);
     EXPECT_EQ(set(store, outcome::Signalled{.signal = SIGHUP}).status, 129);
     EXPECT_TRUE(store.get().value()->secret() == key);
     // A prompt that cannot run is reported as it says.
-    EXPECT_EQ(set(store, std::unexpected("a terminal is needed to type the key")),
-              (Result{.status = kExitError, .text = "ben: a terminal is needed to type the key\n"}));
+    EXPECT_EQ(
+        set(store, std::unexpected("a terminal is needed to type the key")),
+        (Result{.status = kExitError, .text = "ben: a terminal is needed to type the key\n"}));
 }
 
 TEST(Cli, AStoreThatFailsToSaveIsReported)
@@ -330,10 +338,12 @@ TEST(Cli, AStoreThatFailsToSaveIsReported)
         }
     };
     ReadOnlyStore store;
-    EXPECT_EQ(set(store, outcome::Entered{.text = "sk-ant-dummy-a7K2"}),
-              (Result{.status = kExitError,
-                      .text = "ben: cannot use the OS credential store: the collection is "
-                              "locked\n"}));
+    EXPECT_EQ(
+        set(store, outcome::Entered{.text = "sk-ant-dummy-a7K2"}),
+        (Result{
+            .status = kExitError,
+            .text = "ben: cannot use the OS credential store: the collection is "
+                    "locked\n"}));
 }
 
 TEST(Cli, ATypedValueIsTrimmedAndAnUnusableLineSavesNothing)
@@ -359,9 +369,11 @@ TEST(Cli, ATypedValueIsTrimmedAndAnUnusableLineSavesNothing)
 
     // Unicode whitespace too; only the first line is read; the end of
     // input ends the line.
-    EXPECT_EQ(std::get<0>(set_typed(Property::DefaultModel, "\xE3\x80\x80"
-                                                            "claude-haiku-5-5\t\r\nnext\n")),
-              0);
+    EXPECT_EQ(
+        std::get<0>(set_typed(
+            Property::DefaultModel, "\xE3\x80\x80"
+                                    "claude-haiku-5-5\t\r\nnext\n")),
+        0);
     EXPECT_EQ(saved(Property::DefaultModel), "claude-haiku-5-5\n");
     EXPECT_EQ(std::get<0>(set_typed(Property::Provider, "local")), 0);
     EXPECT_EQ(saved(Property::Provider), "local\n");
@@ -451,8 +463,8 @@ TEST(Cli, ALaunchThatIsSetUpStartsTheShellWithTheSettings)
     EXPECT_EQ(problems.str(), std::format("ben: {}\nben: {}\n", kKeyNotSet, kModelNotSet));
 
     std::ostringstream no_home;
-    EXPECT_EQ(launch(std::unexpected(config_error::NoHome{}), with_key("sk-ant-dummy-a7K2"), shell, no_home),
-              kExitError);
+    EXPECT_EQ(
+        launch(std::unexpected(config_error::NoHome{}), with_key("sk-ant-dummy-a7K2"), shell, no_home), kExitError);
     EXPECT_TRUE(started.empty());
     EXPECT_EQ(no_home.str(), std::format("ben: {}\n", to_string(ConfigError(config_error::NoHome{}))));
 }
@@ -500,9 +512,11 @@ bool is_inside(const fs::path& path, const fs::path& directory)
 // must not. Only `get` and `--help` never change anything; every other command, including a
 // launch, must have a home directory inside the test's own directory, and a configuration
 // directory there too when one is given.
-std::optional<std::string> isolation_problem(const std::vector<std::string>& arguments, const fs::path& directory,
-                                             const std::optional<std::string>& home,
-                                             const std::optional<std::string>& config_home = std::nullopt)
+std::optional<std::string> isolation_problem(
+    const std::vector<std::string>& arguments,
+    const fs::path& directory,
+    const std::optional<std::string>& home,
+    const std::optional<std::string>& config_home = std::nullopt)
 {
     const bool reads_only =
         !arguments.empty() && (arguments[0] == "get" || arguments[0] == "--help" || arguments[0] == "-h");
@@ -512,16 +526,18 @@ std::optional<std::string> isolation_problem(const std::vector<std::string>& arg
     }
     if (config_home && !is_inside(*config_home, directory))
     {
-        return std::format("refusing to run ben: its configuration directory {} is outside the test directory {}",
-                           *config_home, directory.string());
+        return std::format(
+            "refusing to run ben: its configuration directory {} is outside the test directory {}", *config_home,
+            directory.string());
     }
     const fs::path reachable = reachable_home(home);
     if (is_inside(reachable, directory))
     {
         return std::nullopt;
     }
-    return std::format("refusing to run ben: its home directory could be {}, outside the test directory {}",
-                       reachable.string(), directory.string());
+    return std::format(
+        "refusing to run ben: its home directory could be {}, outside the test directory {}", reachable.string(),
+        directory.string());
 }
 
 struct BenRun
@@ -531,8 +547,12 @@ struct BenRun
     std::string errors;
 };
 
-BenRun run_ben(const std::vector<std::string>& arguments, const fs::path& dir, std::optional<std::string> home,
-               std::string_view input = "", std::optional<std::string> config_home = std::nullopt)
+BenRun run_ben(
+    const std::vector<std::string>& arguments,
+    const fs::path& dir,
+    std::optional<std::string> home,
+    std::string_view input = "",
+    std::optional<std::string> config_home = std::nullopt)
 {
     // Checked before anything runs: a failure here means the test itself is wrong.
     if (std::optional<std::string> problem = isolation_problem(arguments, dir, home, config_home))
@@ -672,8 +692,9 @@ TEST(BenExecutable, ArgumentErrorsExitWithTheUsageStatus)
 
     run = run_ben({"get", "colour"}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitUsage);
-    EXPECT_EQ(run.errors, "ben: unknown property `colour`. Properties: provider, default-model, api-key. Run `ben "
-                          "--help` for usage.\n");
+    EXPECT_EQ(
+        run.errors, "ben: unknown property `colour`. Properties: provider, default-model, api-key. Run `ben "
+                    "--help` for usage.\n");
 
     run = run_ben({"get", "\xFF"}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitUsage);
@@ -736,8 +757,8 @@ TEST(BenExecutable, GetAndSetUseTheSettingsFileInTheHomeDirectory)
     write(settings_in(dir.path()), "provider = \"\xFF\"\n");
     run = run_ben({"set", "provider", "local"}, dir.path(), home);
     EXPECT_EQ(run.status, kExitError);
-    EXPECT_EQ(run.errors,
-              std::format("ben: {}: stream did not contain valid UTF-8\n", (settings_in(dir.path())).string()));
+    EXPECT_EQ(
+        run.errors, std::format("ben: {}: stream did not contain valid UTF-8\n", (settings_in(dir.path())).string()));
     EXPECT_EQ(read(settings_in(dir.path())), "provider = \"\xFF\"\n");
 
     // An empty home is no home, never the account's home directory.

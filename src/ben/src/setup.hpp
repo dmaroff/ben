@@ -69,8 +69,10 @@ using Verification = std::variant<Verified, ben::ai::ProviderError, Interrupted>
 struct SetupIo
 {
     // A menu; in Ben, `choose`.
-    std::function<std::expected<MenuResult, std::string>(std::string_view title, const std::vector<std::string>& labels,
-                                                         std::size_t selected)>
+    std::function<std::expected<MenuResult, std::string>(
+        std::string_view title,
+        const std::vector<std::string>& labels,
+        std::size_t selected)>
         choose;
     // The hidden key prompt; in Ben, `read_hidden`.
     std::function<std::expected<Outcome, std::string>(std::string_view prompt)> read_key;
@@ -115,15 +117,18 @@ inline constexpr std::string_view kTestQuestion = "Reply with a one-line greetin
 // Runs setup for the settings file at `path` and the key in `store`. Progress and failures
 // are written to `messages`. The error is a message to show: the settings file or the
 // credential store could not be used, the terminal failed, or saving failed.
-[[nodiscard]] std::expected<SetupResult, std::string> run_setup(const std::filesystem::path& path, KeyStore& store,
-                                                                const SetupIo& io, std::ostream& messages);
+[[nodiscard]] std::expected<SetupResult, std::string> run_setup(
+    const std::filesystem::path& path,
+    KeyStore& store,
+    const SetupIo& io,
+    std::ostream& messages);
 
 // Runs `work` on a worker thread while watching the terminal: `Ctrl+C`, SIGTERM, SIGHUP or
 // SIGINT asks it to stop through its stop token, and waits for it to finish. Without a
 // terminal, `work` runs here, and only finishing ends it. `std::nullopt` when it finished
 // without being interrupted. The error is a message to show.
-[[nodiscard]] std::expected<std::optional<Interrupted>, std::string>
-run_until_cancelled(const std::function<void(std::stop_token)>& work);
+[[nodiscard]] std::expected<std::optional<Interrupted>, std::string> run_until_cancelled(
+    const std::function<void(std::stop_token)>& work);
 
 // `list_anthropic_models`, which `Ctrl+C` stops.
 [[nodiscard]] ListedModels list_models_until_cancelled(const ben::ai::ApiKey& key);
@@ -150,8 +155,12 @@ run_until_cancelled(const std::function<void(std::stop_token)>& work);
 // Without `setup` (no terminal), the same as `launch`, where an unset provider still means
 // Anthropic. Setup's progress goes to `messages`; problems go to `errors`. Returns the exit
 // status: after a signal, 128 plus its number.
-[[nodiscard]] int launch_or_set_up(const std::expected<std::filesystem::path, ConfigError>& path, KeyStore& store,
-                                   const std::optional<SetupIo>& setup, const ShellStarter& start_shell,
-                                   std::ostream& messages, std::ostream& errors);
+[[nodiscard]] int launch_or_set_up(
+    const std::expected<std::filesystem::path, ConfigError>& path,
+    KeyStore& store,
+    const std::optional<SetupIo>& setup,
+    const ShellStarter& start_shell,
+    std::ostream& messages,
+    std::ostream& errors);
 
 } // namespace ben::app

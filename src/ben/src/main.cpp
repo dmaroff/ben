@@ -44,8 +44,8 @@ int main(int argc, char** argv)
         {
             setup = ben::app::terminal_setup_io();
         }
-        return ben::app::launch_or_set_up(ben::app::default_config_path(), store, setup, ben::shell::run, std::cout,
-                                          std::cerr);
+        return ben::app::launch_or_set_up(
+            ben::app::default_config_path(), store, setup, ben::shell::run, std::cout, std::cerr);
     }
     if (std::holds_alternative<ben::app::command::GetApiKey>(*command))
     {

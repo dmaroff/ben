@@ -156,9 +156,12 @@ void print(std::string_view text)
 // The order of the declarations is the order of shutdown, in reverse: the reader threads stop
 // and the queue closes, then the provider is stopped, then the core restores the screen and
 // joins its worker, and only then are the queue and the provider destroyed.
-std::expected<bool, std::string> relay(const ShellSession& session, SessionToken token,
-                                       const std::filesystem::path& pipe, const ChatSettings& settings,
-                                       bool chat_preview)
+std::expected<bool, std::string> relay(
+    const ShellSession& session,
+    SessionToken token,
+    const std::filesystem::path& pipe,
+    const ChatSettings& settings,
+    bool chat_preview)
 {
     SessionProvider provider(settings, chat_preview);
     std::expected<PtyWriter, IoError> pty_input = PtyWriter::start(session.master());

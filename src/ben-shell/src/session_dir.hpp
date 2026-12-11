@@ -32,8 +32,9 @@ public:
 
     // Creates the directory `name` in `parent`. It must not exist: an existing directory,
     // or a link to one, is never reused, so nobody else can choose where Ben's files go.
-    [[nodiscard]] static std::expected<SessionDir, IoError> create_in(const std::filesystem::path& parent,
-                                                                      std::string_view name);
+    [[nodiscard]] static std::expected<SessionDir, IoError> create_in(
+        const std::filesystem::path& parent,
+        std::string_view name);
 
     SessionDir(const SessionDir&) = delete;
     SessionDir& operator=(const SessionDir&) = delete;
@@ -45,8 +46,9 @@ public:
     // to it, and returns its path. Fails if the file already exists, so it never writes
     // into a file, or through a link, that someone else put there. If writing fails, the
     // file is removed.
-    [[nodiscard]] std::expected<std::filesystem::path, IoError> create_private_file(std::string_view name,
-                                                                                    std::string_view contents) const;
+    [[nodiscard]] std::expected<std::filesystem::path, IoError> create_private_file(
+        std::string_view name,
+        std::string_view contents) const;
 
     // Creates the named pipe `commands.fifo` (`0600`) and returns its path.
     [[nodiscard]] std::expected<std::filesystem::path, IoError> create_pipe() const;

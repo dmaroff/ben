@@ -95,22 +95,29 @@ public:
     // Asks bash for the current line: writes the command, tagged with `token`, then sends
     // the read key with `keys`. The reply arrives through `handle_reply`, or the request
     // times out at `now + timeout`.
-    [[nodiscard]] std::expected<void, LineError> start_read(const SessionToken& token, const KeySender& keys,
-                                                            Clock::time_point now, Clock::duration timeout);
+    [[nodiscard]] std::expected<void, LineError> start_read(
+        const SessionToken& token,
+        const KeySender& keys,
+        Clock::time_point now,
+        Clock::duration timeout);
 
     // Asks bash to replace the current line with `line`. Only a validated `CommandLine` can
     // be placed (SH-7). The reply holds bash's line after the replacement. Not used by the
     // running application.
-    [[nodiscard]] std::expected<void, LineError> start_replace(const SessionToken& token, const CommandLine& line,
-                                                               const KeySender& keys, Clock::time_point now,
-                                                               Clock::duration timeout);
+    [[nodiscard]] std::expected<void, LineError> start_replace(
+        const SessionToken& token,
+        const CommandLine& line,
+        const KeySender& keys,
+        Clock::time_point now,
+        Clock::duration timeout);
 
     // Checks an authenticated payload from bash's output, received at `now`. Returns the
     // reply if it is well formed and answers the pending request, which is then complete.
     // The deadline is checked first, so an expired request cannot succeed. Anything else is
     // discarded and changes nothing.
-    [[nodiscard]] std::optional<BashLineMessage> handle_reply(const AuthenticatedPayload& payload,
-                                                              Clock::time_point now);
+    [[nodiscard]] std::optional<BashLineMessage> handle_reply(
+        const AuthenticatedPayload& payload,
+        Clock::time_point now);
 
     // Ends the pending request if its deadline has passed, and suspends line requests for
     // the rest of the session. Returns whether it did. A reply that arrives afterwards is
@@ -134,10 +141,13 @@ private:
 
     // Writes the command for the next request, then the key. The key is sent only if the
     // command was written, so a key never reaches bash without its command.
-    std::expected<void, LineError> start(const SessionToken& token,
-                                         const std::function<std::string(std::uint64_t)>& command,
-                                         std::string_view trigger, const KeySender& keys, Clock::time_point now,
-                                         Clock::duration timeout);
+    std::expected<void, LineError> start(
+        const SessionToken& token,
+        const std::function<std::string(std::uint64_t)>& command,
+        std::string_view trigger,
+        const KeySender& keys,
+        Clock::time_point now,
+        Clock::duration timeout);
 
     // Writes `command` to the pipe, preceded by the token, as one line.
     [[nodiscard]] std::expected<void, IoError> send_command(const SessionToken& token, std::string_view command) const;

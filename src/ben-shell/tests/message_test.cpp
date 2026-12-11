@@ -24,8 +24,8 @@ std::optional<BashLineMessage> parse(std::string_view fields)
 
 TEST(BashLineMessage, ParsesRequestLineAndCursor)
 {
-    EXPECT_EQ(parse("request=1;line=6c73202d6c;point=5"),
-              (BashLineMessage{.request = 1, .line = "ls -l", .cursor = 5}));
+    EXPECT_EQ(
+        parse("request=1;line=6c73202d6c;point=5"), (BashLineMessage{.request = 1, .line = "ls -l", .cursor = 5}));
 }
 
 TEST(BashLineMessage, ParsesAnEmptyLine)

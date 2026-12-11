@@ -93,11 +93,12 @@ std::optional<ModelMenu> model_menu(const std::vector<ben::ai::ModelInfo>& model
 
     // The most expensive first. Stable, so models of the same price keep the API's order,
     // newest first.
-    std::ranges::stable_sort(priced,
-                             [](const Priced& left, const Priced& right)
-                             {
-                                 return costs_more(left.price, right.price);
-                             });
+    std::ranges::stable_sort(
+        priced,
+        [](const Priced& left, const Priced& right)
+        {
+            return costs_more(left.price, right.price);
+        });
 
     ModelMenu menu;
     for (const Priced& entry : priced)
@@ -113,11 +114,12 @@ std::optional<ModelMenu> model_menu(const std::vector<ben::ai::ModelInfo>& model
     if (!priced.empty())
     {
         const ModelPrice cheapest = priced.back().price;
-        const auto first_cheapest = std::ranges::find_if(priced,
-                                                         [&cheapest](const Priced& entry)
-                                                         {
-                                                             return entry.price == cheapest;
-                                                         });
+        const auto first_cheapest = std::ranges::find_if(
+            priced,
+            [&cheapest](const Priced& entry)
+            {
+                return entry.price == cheapest;
+            });
         menu.default_index = static_cast<std::size_t>(first_cheapest - priced.begin());
     }
     return menu;

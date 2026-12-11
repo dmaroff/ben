@@ -294,8 +294,11 @@ std::string fit_width(std::string_view text, std::size_t columns)
     return std::string(text);
 }
 
-std::vector<MenuLine> menu_lines(std::string_view title, const std::vector<std::string>& labels,
-                                 MenuSelection& selection, TerminalSize size)
+std::vector<MenuLine> menu_lines(
+    std::string_view title,
+    const std::vector<std::string>& labels,
+    MenuSelection& selection,
+    TerminalSize size)
 {
     const std::size_t visible = visible_choices(labels.size(), size);
     selection.scroll_into_view(visible);
@@ -339,8 +342,10 @@ std::optional<MenuResult> apply(MenuKey key, MenuSelection& selection)
     std::unreachable();
 }
 
-std::expected<MenuResult, std::string> choose(std::string_view title, const std::vector<std::string>& labels,
-                                              std::size_t selected)
+std::expected<MenuResult, std::string> choose(
+    std::string_view title,
+    const std::vector<std::string>& labels,
+    std::size_t selected)
 {
     if (labels.empty())
     {

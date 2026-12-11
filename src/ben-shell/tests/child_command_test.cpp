@@ -92,14 +92,15 @@ TEST(ChildCommand, FindsTheProgramOnItsOwnPath)
     command.environment["PATH"] = "first:second";
     const auto missing = resolve_executable(command, dir.path());
     ASSERT_FALSE(missing.has_value());
-    EXPECT_EQ(missing.error(), "Unable to spawn tool because:\n" + (dir.path() / "first" / "tool").string() +
-                                   " exists but is a directory.\n" + (dir.path() / "second" / "tool").string() +
-                                   " exists but is not executable.\nNo viable candidates found in PATH "
-                                   "\"first:second\"");
+    EXPECT_EQ(
+        missing.error(), "Unable to spawn tool because:\n" + (dir.path() / "first" / "tool").string() +
+                             " exists but is a directory.\n" + (dir.path() / "second" / "tool").string() +
+                             " exists but is not executable.\nNo viable candidates found in PATH "
+                             "\"first:second\"");
 
     command.environment.erase("PATH");
-    EXPECT_EQ(resolve_executable(command, dir.path()).error(),
-              "Unable to spawn tool because:\nUnable to resolve the PATH");
+    EXPECT_EQ(
+        resolve_executable(command, dir.path()).error(), "Unable to spawn tool because:\nUnable to resolve the PATH");
 }
 
 TEST(ChildCommand, TakesAPathWithADirectoryAsItIs)
@@ -114,13 +115,15 @@ TEST(ChildCommand, TakesAPathWithADirectoryAsItIs)
     command.program = "./tool";
     EXPECT_EQ(resolve_executable(command, dir.path()), dir.path() / "./tool");
     command.program = "./absent";
-    EXPECT_EQ(resolve_executable(command, dir.path()).error(),
-              "Unable to spawn " + (dir.path() / "./absent").string() + " because it does not exist");
+    EXPECT_EQ(
+        resolve_executable(command, dir.path()).error(),
+        "Unable to spawn " + (dir.path() / "./absent").string() + " because it does not exist");
 
     command.program = (dir.path() / "absent").string();
-    EXPECT_EQ(resolve_executable(command, "/").error(),
-              "Unable to spawn " + command.program +
-                  " because it doesn't exist on the filesystem (ENOENT: No such file or directory)");
+    EXPECT_EQ(
+        resolve_executable(command, "/").error(),
+        "Unable to spawn " + command.program +
+            " because it doesn't exist on the filesystem (ENOENT: No such file or directory)");
 }
 
 } // namespace

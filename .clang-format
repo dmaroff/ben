@@ -38,3 +38,14 @@ InsertBraces: true
 AccessModifierOffset: -4      # public:/private: in line with the class keyword
 IndentCaseLabels: true        # case labels indented inside switch
 PointerAlignment: Left        # char* name
+
+# Parameter lists (CLAUDE.md, "Function parameters"): a declaration that fits in the column
+# limit stays on one line. One that does not breaks right after the opening parenthesis and
+# puts each parameter on its own line, with the closing parenthesis after the last one.
+# clang-format has one setting for every bracket, so a call that does not fit also breaks
+# after its opening parenthesis; its arguments are still packed.
+AlignAfterOpenBracket: AlwaysBreak
+BinPackParameters: OnePerLine
+AllowAllParametersOfDeclarationOnNextLine: false
+# Keep the return type on the function's line, so the break comes after the parenthesis.
+PenaltyReturnTypeOnItsOwnLine: 1000

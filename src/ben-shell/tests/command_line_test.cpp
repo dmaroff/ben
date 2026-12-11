@@ -170,8 +170,9 @@ TEST(CommandLine, RejectsEveryProhibitedRangeAtItsBoundaries)
     for (char32_t character : {0x0000, 0x0001, 0x0009, 0x000A, 0x000D, 0x001B, 0x001F, 0x007F, 0x0080, 0x0085, 0x009B,
                                0x009F, 0x061C, 0x200E, 0x200F, 0x202A, 0x202E, 0x2066, 0x2069, 0x2028, 0x2029, 0xFEFF})
     {
-        EXPECT_EQ(rejected("echo a" + utf8(character) + "b"),
-                  CommandLineError(ProhibitedCharacter{.character = character, .offset = 6}))
+        EXPECT_EQ(
+            rejected("echo a" + utf8(character) + "b"),
+            CommandLineError(ProhibitedCharacter{.character = character, .offset = 6}))
             << std::format("U+{:04X}", static_cast<std::uint32_t>(character));
     }
 }
@@ -208,8 +209,9 @@ TEST(CommandLine, AcceptsTextAtTheByteLimit)
 
 TEST(CommandLine, RejectsTextOneByteOverTheLimit)
 {
-    EXPECT_EQ(rejected(std::string(kMaxCommandLineBytes + 1, 'a')),
-              CommandLineError(TooLong{.length = kMaxCommandLineBytes + 1, .maximum = kMaxCommandLineBytes}));
+    EXPECT_EQ(
+        rejected(std::string(kMaxCommandLineBytes + 1, 'a')),
+        CommandLineError(TooLong{.length = kMaxCommandLineBytes + 1, .maximum = kMaxCommandLineBytes}));
 }
 
 TEST(CommandLine, CountsTheLimitInBytesNotCharacters)
@@ -229,10 +231,12 @@ TEST(CommandLine, ErrorMessagesNameTheRule)
 {
     EXPECT_EQ(to_string(Empty{}), "the command is empty");
     EXPECT_EQ(to_string(WhitespaceOnly{}), "the command contains only whitespace");
-    EXPECT_EQ(to_string(TooLong{.length = 5000, .maximum = 4096}),
-              "the command is 5000 bytes long, more than the maximum of 4096 bytes");
-    EXPECT_EQ(to_string(ProhibitedCharacter{.character = '\n', .offset = 3}),
-              "the command contains the prohibited character U+000A at byte 3");
+    EXPECT_EQ(
+        to_string(TooLong{.length = 5000, .maximum = 4096}),
+        "the command is 5000 bytes long, more than the maximum of 4096 bytes");
+    EXPECT_EQ(
+        to_string(ProhibitedCharacter{.character = '\n', .offset = 3}),
+        "the command contains the prohibited character U+000A at byte 3");
 }
 
 // Bytes that are not UTF-8 are rejected at the first bad byte.
@@ -260,8 +264,9 @@ TEST(CommandLine, ReportsWhicheverComesFirstOfAProhibitedCharacterAndInvalidUtf8
     EXPECT_EQ(rejected("a\nb\xFF"), CommandLineError(ProhibitedCharacter{.character = '\n', .offset = 1}));
     EXPECT_EQ(rejected("a\xFF\nb"), CommandLineError(InvalidUtf8{.offset = 1}));
     // Length is checked before content.
-    EXPECT_EQ(rejected(std::string(kMaxCommandLineBytes, 'a') + "\xFF"),
-              CommandLineError(TooLong{.length = kMaxCommandLineBytes + 1, .maximum = kMaxCommandLineBytes}));
+    EXPECT_EQ(
+        rejected(std::string(kMaxCommandLineBytes, 'a') + "\xFF"),
+        CommandLineError(TooLong{.length = kMaxCommandLineBytes + 1, .maximum = kMaxCommandLineBytes}));
 }
 
 } // namespace

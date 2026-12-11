@@ -46,8 +46,11 @@ std::string to_string(const LineError& error)
     return "line requests are suspended for this session, after a request timed out";
 }
 
-std::expected<void, LineError> LineAccess::start_read(const SessionToken& token, const KeySender& keys,
-                                                      Clock::time_point now, Clock::duration timeout)
+std::expected<void, LineError> LineAccess::start_read(
+    const SessionToken& token,
+    const KeySender& keys,
+    Clock::time_point now,
+    Clock::duration timeout)
 {
     return start(
         token,
@@ -58,9 +61,12 @@ std::expected<void, LineError> LineAccess::start_read(const SessionToken& token,
         kReadTrigger, keys, now, timeout);
 }
 
-std::expected<void, LineError> LineAccess::start_replace(const SessionToken& token, const CommandLine& line,
-                                                         const KeySender& keys, Clock::time_point now,
-                                                         Clock::duration timeout)
+std::expected<void, LineError> LineAccess::start_replace(
+    const SessionToken& token,
+    const CommandLine& line,
+    const KeySender& keys,
+    Clock::time_point now,
+    Clock::duration timeout)
 {
     const std::string hex = encode_hex(line.text());
     return start(
@@ -108,10 +114,13 @@ std::optional<Clock::time_point> LineAccess::deadline() const
     return pending_->deadline;
 }
 
-std::expected<void, LineError> LineAccess::start(const SessionToken& token,
-                                                 const std::function<std::string(std::uint64_t)>& command,
-                                                 std::string_view trigger, const KeySender& keys, Clock::time_point now,
-                                                 Clock::duration timeout)
+std::expected<void, LineError> LineAccess::start(
+    const SessionToken& token,
+    const std::function<std::string(std::uint64_t)>& command,
+    std::string_view trigger,
+    const KeySender& keys,
+    Clock::time_point now,
+    Clock::duration timeout)
 {
     if (suspended_)
     {

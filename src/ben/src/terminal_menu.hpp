@@ -125,8 +125,11 @@ struct MenuLine
 // The lines to draw for the choices in view: the title, one line for each choice, the
 // highlighted one marked, and the keys, with the position when the list does not fit.
 // Every line fits in `size.columns`. Scrolls `selection` to keep its choice in view.
-[[nodiscard]] std::vector<MenuLine> menu_lines(std::string_view title, const std::vector<std::string>& labels,
-                                               MenuSelection& selection, TerminalSize size);
+[[nodiscard]] std::vector<MenuLine> menu_lines(
+    std::string_view title,
+    const std::vector<std::string>& labels,
+    MenuSelection& selection,
+    TerminalSize size);
 
 // The alternatives of `MenuResult`: how the menu ended.
 namespace menu_result
@@ -167,7 +170,9 @@ using MenuResult = std::variant<menu_result::Chosen, menu_result::Back, menu_res
 
 // Shows the menu on the terminal with `labels` (at least one) and `selected` highlighted,
 // and waits for a choice. The error is a message to show.
-[[nodiscard]] std::expected<MenuResult, std::string>
-choose(std::string_view title, const std::vector<std::string>& labels, std::size_t selected);
+[[nodiscard]] std::expected<MenuResult, std::string> choose(
+    std::string_view title,
+    const std::vector<std::string>& labels,
+    std::size_t selected);
 
 } // namespace ben::app

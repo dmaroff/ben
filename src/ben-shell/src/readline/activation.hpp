@@ -83,8 +83,11 @@ struct Declined
 
 } // namespace activation_message
 
-using ActivationMessage = std::variant<activation_message::Available, activation_message::Activate,
-                                       activation_message::Focused, activation_message::Declined>;
+using ActivationMessage = std::variant<
+    activation_message::Available,
+    activation_message::Activate,
+    activation_message::Focused,
+    activation_message::Declined>;
 
 // The fields that follow the token, if they are an activation message in its exact form:
 // `activation-available`, or `activate`, `focused` or `declined` with `;id=` and a decimal
@@ -179,8 +182,11 @@ public:
     // Decides what happens to `bytes`, the next input the user typed. `paste` follows the
     // input, held or not. A hold starts at an activation key that is outside a paste, while
     // bash is `at_prompt` and has bound the key.
-    [[nodiscard]] InputDecision input(std::string_view bytes, PasteTracker& paste, bool at_prompt,
-                                      Clock::time_point now);
+    [[nodiscard]] InputDecision input(
+        std::string_view bytes,
+        PasteTracker& paste,
+        bool at_prompt,
+        Clock::time_point now);
 
     // Decides what happens after an authenticated activation message.
     [[nodiscard]] MessageDecision message(const ActivationMessage& message, Clock::time_point now);

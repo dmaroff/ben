@@ -45,7 +45,8 @@ struct ChildCommand
 // The file to execute for `command`: `program` itself if it is absolute, `directory`/`program`
 // if it starts with `.` or `..`, otherwise the first executable match in the child's `PATH`,
 // with relative entries taken from `directory`. The error says why nothing could be started.
-[[nodiscard]] std::expected<std::filesystem::path, std::string>
-resolve_executable(const ChildCommand& command, const std::filesystem::path& directory);
+[[nodiscard]] std::expected<std::filesystem::path, std::string> resolve_executable(
+    const ChildCommand& command,
+    const std::filesystem::path& directory);
 
 } // namespace ben::shell

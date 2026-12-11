@@ -60,8 +60,11 @@ struct TooOld
 } // namespace bash_version_error
 
 // Why bash cannot be used.
-using BashVersionError = std::variant<bash_version_error::NotFound, bash_version_error::CouldNotRun,
-                                      bash_version_error::Unrecognized, bash_version_error::TooOld>;
+using BashVersionError = std::variant<
+    bash_version_error::NotFound,
+    bash_version_error::CouldNotRun,
+    bash_version_error::Unrecognized,
+    bash_version_error::TooOld>;
 
 [[nodiscard]] std::string to_string(const BashVersionError& error);
 

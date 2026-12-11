@@ -37,8 +37,9 @@ class Embedder
 public:
     // Loads the ONNX Runtime from `runtime_library` and the model files from `model_dir`.
     // Nothing is downloaded.
-    [[nodiscard]] static std::expected<Embedder, EmbeddingError> load(const std::filesystem::path& runtime_library,
-                                                                      const std::filesystem::path& model_dir);
+    [[nodiscard]] static std::expected<Embedder, EmbeddingError> load(
+        const std::filesystem::path& runtime_library,
+        const std::filesystem::path& model_dir);
 
     Embedder(Embedder&&) noexcept;
     Embedder& operator=(Embedder&&) noexcept;

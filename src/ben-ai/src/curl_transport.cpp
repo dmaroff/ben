@@ -68,11 +68,12 @@ struct Transfer
 void initialize_curl()
 {
     static std::once_flag once;
-    std::call_once(once,
-                   []
-                   {
-                       curl_global_init(CURL_GLOBAL_DEFAULT);
-                   });
+    std::call_once(
+        once,
+        []
+        {
+            curl_global_init(CURL_GLOBAL_DEFAULT);
+        });
 }
 
 int response_status(CURL* handle)
@@ -118,8 +119,12 @@ std::size_t receive_header(char* /*data*/, std::size_t size, std::size_t count, 
 
 // Called about once a second, and whenever data moves. Ends the transfer once it is asked to
 // stop, or once nothing has been sent or received for `idle_timeout`.
-int check_progress(void* user, curl_off_t /*download_total*/, curl_off_t /*downloaded*/, curl_off_t /*upload_total*/,
-                   curl_off_t uploaded)
+int check_progress(
+    void* user,
+    curl_off_t /*download_total*/,
+    curl_off_t /*downloaded*/,
+    curl_off_t /*upload_total*/,
+    curl_off_t uploaded)
 {
     Transfer& transfer = *static_cast<Transfer*>(user);
     if (transfer.stop_requested.stop_requested())
@@ -206,8 +211,10 @@ CurlTransport::CurlTransport(CurlSettings settings) : settings_(settings)
     initialize_curl();
 }
 
-std::expected<int, TransportError> CurlTransport::send(const HttpRequest& request, const BodySink& sink,
-                                                       std::stop_token stop) const
+std::expected<int, TransportError> CurlTransport::send(
+    const HttpRequest& request,
+    const BodySink& sink,
+    std::stop_token stop) const
 {
     if (stop.stop_requested())
     {
@@ -308,10 +315,11 @@ std::expected<int, TransportError> CurlTransport::send(const HttpRequest& reques
         return status;
     }
     const bool response_started = status != 0;
-    return std::unexpected(TransportError{
-        .status = response_started ? std::optional(status) : std::nullopt,
-        .message = describe_failure(code, handle.get(), detail.data(), transfer.stop, response_started),
-    });
+    return std::unexpected(
+        TransportError{
+            .status = response_started ? std::optional(status) : std::nullopt,
+            .message = describe_failure(code, handle.get(), detail.data(), transfer.stop, response_started),
+        });
 }
 
 } // namespace ben::ai
