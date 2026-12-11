@@ -98,6 +98,13 @@ struct Collected
     std::size_t forged = 0;
 };
 
+// Whether bash is asked to bind the activation key, as `BEN_CHAT_PREVIEW=1` asks.
+enum class Activation
+{
+    NotRequested,
+    Requested,
+};
+
 // Bash started with the integration script and a session token, as Ben starts it, with its
 // output filtered as Ben filters it. Destroying it stops bash and removes its session
 // directory, home directory included.
@@ -106,7 +113,8 @@ class IntegratedBash
 public:
     // Starts bash and waits for its first prompt. The prompt appears only after the
     // integration script has run, so the command pipe is open by then.
-    explicit IntegratedBash(const std::optional<std::string>& bashrc, const Delivery& delivery = deliver_token);
+    explicit IntegratedBash(const std::optional<std::string>& bashrc, const Delivery& delivery = deliver_token,
+                            Activation activation = Activation::NotRequested);
 
     // Waits until `text` has been displayed.
     bool wait_for(std::string_view text, std::chrono::milliseconds limit = kWaitLimit);
@@ -126,6 +134,13 @@ public:
 
     // Collects payloads for `duration`, authenticated as the core authenticates them.
     Collected collect(std::chrono::milliseconds duration);
+
+    // The fields of the next authenticated payload, of any kind, waiting up to `limit`.
+    // Payloads that fail authentication are skipped.
+    std::optional<std::string> next_fields(std::chrono::milliseconds limit = kWaitLimit);
+
+    // Writes Ben's answer to an activation through `LineAccess`, as the core writes it.
+    void send_answer(const readline::Answer& answer) const;
 
     // Writes `line` to the command pipe, as Ben writes its commands.
     void write_to_pipe(std::string_view line) const;

@@ -7,19 +7,30 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <format>
 #include <fstream>
+#include <mutex>
 #include <thread>
 
+#include "ben/ai.hpp"
+#include "child_command.hpp"
 #include "file_descriptor.hpp"
+#include "integration_script.hpp"
 #include "session_dir.hpp"
+#include "shell_session.hpp"
 #include "shell_test_support.hpp"
+#include "stop_signal.hpp"
 
 namespace
 {
 
 using namespace ben::shell;
 using namespace std::chrono_literals;
+namespace ai = ben::ai;
+namespace support = ben::shell::testing;
 using namespace std::string_literals;
 using readline::BashLineMessage;
 using readline::FilterOutput;
@@ -317,6 +328,568 @@ TEST(EventLoop, TheWriterStopsEvenWhileBashReadsNothing)
         std::this_thread::sleep_for(50ms);
     }
     EXPECT_LT(std::chrono::steady_clock::now() - started, 1s);
+}
+
+// Answers Chat's questions, recording each request. Each reply waits until the test releases
+// it, or until the wait limit passes, so a failing test cannot hang.
+class HeldProvider final : public ai::Provider
+{
+public:
+    [[nodiscard]] ai::ReplySource source() const override
+    {
+        return ai::reply_source::LocalStandIn{};
+    }
+
+    [[nodiscard]] ai::ReplyResult reply(ai::ChatRequest request) const override
+    {
+        std::unique_lock lock(mutex_);
+        requests_.push_back(request.message());
+        changed_.notify_all();
+        changed_.wait_for(lock, support::kWaitLimit,
+                          [this]
+                          {
+                              return releases_ > 0;
+                          });
+        if (releases_ > 0)
+        {
+            --releases_;
+        }
+        return ai::Reply{
+            .source = ai::reply_source::LocalStandIn{}, .text = "You asked: " + request.message(), .choices = {}};
+    }
+
+    // Lets one waiting or future reply return.
+    void release() const
+    {
+        const std::scoped_lock lock(mutex_);
+        ++releases_;
+        changed_.notify_all();
+    }
+
+    // Waits until `count` requests have arrived.
+    bool wait_for_requests(std::size_t count) const
+    {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(lock, support::kWaitLimit,
+                                 [&]
+                                 {
+                                     return requests_.size() >= count;
+                                 });
+    }
+
+    [[nodiscard]] std::vector<std::string> requests() const
+    {
+        const std::scoped_lock lock(mutex_);
+        return requests_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    mutable std::condition_variable changed_;
+    mutable std::vector<std::string> requests_;
+    mutable int releases_ = 0;
+};
+
+constexpr std::string_view kKey = "\x1d";
+
+// Reads `screen` into `shown` until `text` appears after position `from`, or the wait limit
+// passes.
+bool wait_on_screen(const Pipe& screen, std::string& shown, std::string_view text, std::size_t from = 0)
+{
+    const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+    while (shown.find(text, std::min(from, shown.size())) == std::string::npos)
+    {
+        if (std::chrono::steady_clock::now() >= deadline)
+        {
+            return false;
+        }
+        shown += drain(screen, 0, 20ms);
+    }
+    return true;
+}
+
+// A screen pipe with room for everything a test draws, so the core rarely waits on it.
+void enlarge(const Pipe& pipe)
+{
+    ::fcntl(pipe.write_end.get(), F_SETPIPE_SZ, 1024 * 1024);
+}
+
+// A core on its own thread over a live queue, with bash's input and the screen as pipes. The
+// test plays bash by queueing its output and messages.
+class LiveCore
+{
+public:
+    explicit LiveCore(const ai::Provider* provider = nullptr)
+    {
+        enlarge(harness_.screen);
+        thread_ = std::jthread(
+            [this, provider]
+            {
+                {
+                    Core core = harness_.core();
+                    if (provider)
+                    {
+                        core.set_assistant(Assistant{.provider = *provider, .replies = events_});
+                    }
+                    result_ = core.run(events_);
+                    // As `run` does before the core is destroyed, so a worker cannot wait on a
+                    // full queue.
+                    events_.close();
+                }
+                finished_ = true;
+            });
+    }
+
+    LiveCore(const LiveCore&) = delete;
+    LiveCore& operator=(const LiveCore&) = delete;
+
+    ~LiveCore()
+    {
+        events_.close();
+    }
+
+    void push(Event event)
+    {
+        ASSERT_TRUE(events_.push(std::move(event)));
+    }
+
+    void type(std::string_view keys)
+    {
+        push(event::Input{.bytes = std::string(keys)});
+    }
+
+    // A message from bash, with the session token.
+    [[nodiscard]] std::string message(std::string_view fields) const
+    {
+        return "token=" + hex_ + ";" + std::string(fields);
+    }
+
+    // Plays bash through a confirmed handoff of activation `id`.
+    void open_chat(int id)
+    {
+        const std::size_t before = shown_.size();
+        push(output("$ ", {message("activation-available"), message("prompt")}));
+        type(kKey);
+        push(output("", {message(std::format("activate;id={}", id))}));
+        push(output("", {message(std::format("focused;id={}", id))}));
+        ASSERT_TRUE(wait_for(kEnterScreen, before)) << shown_;
+    }
+
+    bool wait_for(std::string_view text, std::size_t from = 0)
+    {
+        return wait_on_screen(harness_.screen, shown_, text, from);
+    }
+
+    // Waits for the core's thread to end, reading the screen meanwhile.
+    void finish()
+    {
+        const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+        while (!finished_ && std::chrono::steady_clock::now() < deadline)
+        {
+            shown_ += drain(harness_.screen, 0, 20ms);
+        }
+        thread_.join();
+        shown_ += drain(harness_.screen, 0, 20ms);
+    }
+
+    [[nodiscard]] bool finished() const
+    {
+        return finished_;
+    }
+
+    [[nodiscard]] const std::string& shown() const
+    {
+        return shown_;
+    }
+
+    [[nodiscard]] const std::optional<std::expected<void, IoError>>& result() const
+    {
+        return result_;
+    }
+
+private:
+    Harness harness_;
+    std::string hex_ = harness_.hex;
+    EventQueue events_{kEventCapacity};
+    std::string shown_;
+    std::optional<std::expected<void, IoError>> result_;
+    std::atomic<bool> finished_ = false;
+    // Declared last, so it is joined before the members it uses are destroyed.
+    std::jthread thread_;
+};
+
+TEST(ChatCore, OutputWhileChatIsShownIsDisplayedWhenItClosesOrWhenThereIsTooMuch)
+{
+    LiveCore core;
+    core.open_chat(1);
+    core.push(output("printed while chat was open\r\n"));
+    // Without a provider, a question gets an error as its reply.
+    core.type("q\r");
+    ASSERT_TRUE(core.wait_for("ben: no reply (no provider is configured)")) << core.shown();
+    EXPECT_EQ(core.shown().find("printed while chat"), std::string::npos) << "kept while Chat is shown";
+
+    std::size_t before = core.shown().size();
+    core.type(kKey);
+    ASSERT_TRUE(core.wait_for("printed while chat was open", before));
+    EXPECT_LT(core.shown().find(kLeaveScreen, before), core.shown().find("printed while chat", before))
+        << "displayed on the shell's screen, after leaving Chat";
+
+    // More than a mebibyte closes Chat, and all of it is displayed.
+    core.open_chat(2);
+    before = core.shown().size();
+    const std::string chunk(600 * 1024, 'o');
+    core.push(output(chunk));
+    core.push(output(chunk + "end of output"));
+    ASSERT_TRUE(core.wait_for("end of output", before));
+    const std::size_t left = core.shown().find(kLeaveScreen, before);
+    ASSERT_NE(left, std::string::npos);
+    EXPECT_EQ(core.shown().size() - left - kLeaveScreen.size(), 2 * chunk.size() + 13);
+    core.push(event::OutputClosed{});
+    core.finish();
+    ASSERT_TRUE(core.result().has_value());
+    EXPECT_TRUE(core.result()->has_value());
+}
+
+TEST(ChatCore, AReplyForAnyButThePendingQuestionIsIgnored)
+{
+    const HeldProvider provider;
+    LiveCore core(&provider);
+    core.open_chat(1);
+    core.type("first?\r");
+    ASSERT_TRUE(core.wait_for("Waiting for a reply..."));
+    ASSERT_TRUE(provider.wait_for_requests(1));
+
+    // Replies to no question, or to one that was never asked.
+    for (const std::uint64_t id : {std::uint64_t{0}, std::uint64_t{2}, std::uint64_t{99}})
+    {
+        core.push(event::Reply{
+            .id = id,
+            .result = ai::Reply{.source = ai::reply_source::LocalStandIn{}, .text = "stale answer", .choices = {}}});
+    }
+    std::size_t before = core.shown().size();
+    core.type("x");
+    ASSERT_TRUE(core.wait_for("> x", before));
+    EXPECT_EQ(core.shown().find("stale answer"), std::string::npos);
+
+    provider.release();
+    ASSERT_TRUE(core.wait_for("You asked: first?")) << core.shown();
+
+    // The next question gets a new worker, once the first has finished.
+    before = core.shown().size();
+    core.type("\r");
+    ASSERT_TRUE(core.wait_for("you: x", before));
+    provider.release();
+    ASSERT_TRUE(core.wait_for("You asked: x", before)) << core.shown();
+    EXPECT_EQ(provider.requests(), (std::vector<std::string>{"first?", "x"}));
+    EXPECT_EQ(core.shown().find("stale answer"), std::string::npos);
+    core.push(event::OutputClosed{});
+    core.finish();
+}
+
+TEST(ChatCore, EndingWhileAQuestionIsPendingRestoresTheScreenThenWaitsOnlyForTheProvider)
+{
+    const HeldProvider provider;
+    LiveCore core(&provider);
+    core.open_chat(1);
+    core.type("still pending?\r");
+    ASSERT_TRUE(provider.wait_for_requests(1));
+
+    // Bash exits while the provider is still answering. The shell's screen comes back at
+    // once, and the core then waits for its worker.
+    const std::size_t before = core.shown().size();
+    core.push(event::OutputClosed{});
+    ASSERT_TRUE(core.wait_for(kLeaveScreen, before)) << "the shell's screen is restored first";
+    std::this_thread::sleep_for(200ms);
+    EXPECT_FALSE(core.finished()) << "no thread is left behind: the core waits for its worker";
+
+    // When the provider returns, the worker's reply finds the queue closed, and the core ends.
+    const auto released = std::chrono::steady_clock::now();
+    provider.release();
+    core.finish();
+    EXPECT_TRUE(core.finished());
+    EXPECT_LT(std::chrono::steady_clock::now() - released, 1s);
+    EXPECT_EQ(core.shown().find("You asked"), std::string::npos);
+    ASSERT_TRUE(core.result().has_value());
+    EXPECT_TRUE(core.result()->has_value());
+}
+
+// The core running against bash in a PTY, with the activation key bound as `run` binds it
+// with `BEN_CHAT_PREVIEW=1`. The test types through the core's queue and reads what the core
+// writes to the screen.
+class ChatSession
+{
+public:
+    explicit ChatSession(const ai::Provider* provider = nullptr)
+        : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()),
+          home_(support::make_home(dir_, std::nullopt))
+    {
+        enlarge(screen_);
+        SessionToken token = SessionToken::generate().value();
+        const std::filesystem::path script =
+            dir_.create_private_file("readline-integration.bash", kIntegrationScript).value();
+        ChildCommand command = support::bash_in(home_);
+        command.arguments = {"--init-file", script.string()};
+        command.environment.insert_or_assign("BEN_COMMAND_FIFO", fifo_.string());
+        command.environment.insert_or_assign("BEN_ACTIVATION", "1");
+        support::deliver_token(token, dir_, command);
+        session_.emplace(ShellSession::spawn(WindowSize{.rows = 24, .columns = 80}, command).value());
+        output_ = start_output_reader(session_->master(), events_, stop_.descriptor());
+        core_ = std::jthread(
+            [this, provider, token = std::move(token), pty = PtyWriter::start(session_->master()).value()]() mutable
+            {
+                {
+                    Core core(std::move(pty), screen_.write_end.get(), std::move(token), readline::LineAccess(fifo_));
+                    if (provider)
+                    {
+                        core.set_assistant(Assistant{.provider = *provider, .replies = events_});
+                    }
+                    result_ = core.run(events_);
+                    events_.close();
+                }
+                finished_ = true;
+            });
+        EXPECT_TRUE(wait_for("$ ")) << "bash should show its prompt: " << shown_;
+    }
+
+    ChatSession(const ChatSession&) = delete;
+    ChatSession& operator=(const ChatSession&) = delete;
+
+    ~ChatSession()
+    {
+        session_->terminate();
+        events_.close();
+        stop_.raise();
+    }
+
+    void type(std::string_view keys)
+    {
+        ASSERT_TRUE(events_.push(event::Input{.bytes = std::string(keys)}));
+    }
+
+    // Waits until `text` appears on the screen after everything shown before `from`.
+    bool wait_for(std::string_view text, std::size_t from = 0)
+    {
+        return wait_on_screen(screen_, shown_, text, from);
+    }
+
+    // Stops bash, then waits for the core to end, as `run` does on exit.
+    std::expected<void, IoError> finish()
+    {
+        session_->terminate();
+        const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+        while (!finished_ && std::chrono::steady_clock::now() < deadline)
+        {
+            shown_ += drain(screen_, 0, 20ms);
+        }
+        core_.join();
+        shown_ += drain(screen_, 0, 20ms);
+        return result_.value_or(std::unexpected(IoError{.code = {}, .message = "the core did not end"}));
+    }
+
+    [[nodiscard]] const std::string& shown() const
+    {
+        return shown_;
+    }
+
+    [[nodiscard]] pid_t pid() const
+    {
+        return session_->pid();
+    }
+
+private:
+    SessionDir dir_;
+    std::filesystem::path fifo_;
+    std::filesystem::path home_;
+    // Declared after the directory, so bash is stopped before the directory is removed.
+    std::optional<ShellSession> session_;
+    Pipe screen_ = make_pipe();
+    EventQueue events_{kEventCapacity};
+    StopSignal stop_ = StopSignal::create().value();
+    std::string shown_;
+    std::optional<std::expected<void, IoError>> result_;
+    std::atomic<bool> finished_ = false;
+    // Declared last, so both threads are joined before the members they use are destroyed.
+    std::jthread output_;
+    std::jthread core_;
+};
+
+// Typed right after the activation key. The quotes keep the typed text from matching
+// `kHeldKeysRan`, which only running it would display.
+constexpr std::string_view kHeldKeys = "echo he\"\"ld-keys\r";
+constexpr std::string_view kHeldKeysRan = "held-keys";
+
+bool contains(std::string_view text, std::string_view part)
+{
+    return text.find(part) != std::string_view::npos;
+}
+
+TEST(ChatWithBash, TextAndEnterTypedRightAfterTheKeyBecomeAChatMessageAndNeverRunInBash)
+{
+    ChatSession preview;
+    // A line with the cursor moved back one character, between `a""` and `b`.
+    preview.type("echo a\"\"b\x1b[D");
+    ASSERT_TRUE(preview.wait_for("echo a\"\"b"));
+
+    // The key, the text and Enter, all in one read.
+    std::size_t before = preview.shown().size();
+    preview.type(std::string(kKey) + std::string(kHeldKeys));
+    ASSERT_TRUE(preview.wait_for("you: echo he\"\"ld-keys", before))
+        << "Chat shows the held keys as a message: " << preview.shown();
+    EXPECT_NE(preview.shown().find(kEnterScreen, before), std::string::npos);
+    // Keys typed while Chat has focus are Chat's too.
+    preview.type("echo ty\"\"ped-in-chat\r");
+    ASSERT_TRUE(preview.wait_for("you: echo ty\"\"ped-in-chat"));
+
+    // Ctrl+] returns to the shell, with its line and cursor as they were.
+    before = preview.shown().size();
+    preview.type(kKey);
+    ASSERT_TRUE(preview.wait_for(kLeaveScreen, before));
+    preview.type("X\r");
+    ASSERT_TRUE(preview.wait_for("aXb")) << preview.shown();
+    EXPECT_FALSE(contains(preview.shown(), kHeldKeysRan));
+
+    // Chat keeps its messages. Ending while it is shown restores the shell's screen. The key
+    // opens Chat only once bash is back at its prompt.
+    const std::size_t ran = preview.shown().rfind("aXb");
+    ASSERT_TRUE(preview.wait_for("$ ", ran));
+    before = preview.shown().size();
+    preview.type(kKey);
+    ASSERT_TRUE(preview.wait_for("you: echo he\"\"ld-keys", before));
+    ASSERT_TRUE(preview.finish().has_value());
+    const std::size_t entered = preview.shown().rfind(kEnterScreen);
+    const std::size_t left = preview.shown().rfind(kLeaveScreen);
+    ASSERT_NE(entered, std::string::npos);
+    ASSERT_NE(left, std::string::npos);
+    EXPECT_GT(left, entered) << "the shell's screen is restored at the end";
+    EXPECT_FALSE(contains(preview.shown(), kHeldKeysRan));
+    EXPECT_FALSE(contains(preview.shown(), "typed-in-chat"));
+}
+
+TEST(ChatWithBash, AQuestionIsAnsweredWhileChatStaysOpenAndOnlyItsTextIsSent)
+{
+    const HeldProvider provider;
+    ChatSession preview(&provider);
+    // A command line, with the cursor between `a""` and `b`. It is shell context, never part
+    // of a question.
+    preview.type("echo a\"\"b\x1b[D");
+    ASSERT_TRUE(preview.wait_for("echo a\"\"b"));
+    std::size_t before = preview.shown().size();
+    preview.type(kKey);
+    ASSERT_TRUE(preview.wait_for("Ben Chat (preview)", before));
+
+    preview.type("what is ls?\r");
+    ASSERT_TRUE(preview.wait_for("you: what is ls?"));
+    ASSERT_TRUE(preview.wait_for("Waiting for a reply..."));
+    // The provider holds its reply. Chat still takes typing, and Enter sends nothing more.
+    preview.type("next\r");
+    ASSERT_TRUE(preview.wait_for("> next")) << preview.shown();
+
+    provider.release();
+    ASSERT_TRUE(preview.wait_for("ben (local stand-in, nothing was sent): You asked: what is ls?")) << preview.shown();
+    EXPECT_EQ(provider.requests(), std::vector<std::string>{"what is ls?"})
+        << "exactly one request, holding only the submitted text";
+
+    // Back in the shell, the line and cursor are as they were.
+    before = preview.shown().size();
+    preview.type(kKey);
+    ASSERT_TRUE(preview.wait_for(kLeaveScreen, before));
+    preview.type("X\r");
+    ASSERT_TRUE(preview.wait_for("aXb")) << preview.shown();
+    ASSERT_TRUE(preview.finish().has_value());
+}
+
+TEST(ChatWithBash, TheCursorKeysEditTheQuestionAndNeverReachBash)
+{
+    const HeldProvider provider;
+    provider.release();
+    ChatSession preview(&provider);
+    preview.type("echo a\"\"b\x1b[D");
+    ASSERT_TRUE(preview.wait_for("echo a\"\"b"));
+    std::size_t before = preview.shown().size();
+    preview.type(kKey);
+    ASSERT_TRUE(preview.wait_for("Ben Chat (preview)", before));
+
+    // Left four times, past the two-byte `é`, and Backspace remove the `x`; End and `a` add to
+    // the end; Home, Delete, then `l` replace the first character; Right five times, past `é`
+    // again, puts `!` after it.
+    preview.type("Lsx -l\xC3\xA9");
+    preview.type("\x1b[D\x1b[D\x1b[D\x1b[D\x7f");
+    preview.type("\x1b[Fa\x1b[H\x1b[3~l");
+    preview.type("\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C!");
+    ASSERT_TRUE(preview.wait_for("> ls -l\xC3\xA9!a")) << preview.shown();
+    preview.type("\r");
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    EXPECT_EQ(provider.requests(), std::vector<std::string>{"ls -l\xC3\xA9!a"});
+
+    // Back in the shell, bash's line and cursor are as they were.
+    before = preview.shown().size();
+    preview.type(kKey);
+    ASSERT_TRUE(preview.wait_for(kLeaveScreen, before));
+    preview.type("X\r");
+    ASSERT_TRUE(preview.wait_for("aXb")) << preview.shown();
+    ASSERT_TRUE(preview.finish().has_value());
+}
+
+TEST(ChatWithBash, EscapeReturnsToTheSameLineAndChatKeepsItsConversationAndDraft)
+{
+    ChatSession preview;
+    // A line with the cursor moved back one character, between `a""` and `b`.
+    preview.type("echo a\"\"b\x1b[D");
+    ASSERT_TRUE(preview.wait_for("echo a\"\"b"));
+    std::size_t before = preview.shown().size();
+    preview.type(kKey);
+    ASSERT_TRUE(preview.wait_for("Ben Chat (preview)", before));
+    preview.type("first question\r");
+    ASSERT_TRUE(preview.wait_for("you: first question"));
+
+    // An arrow key whose bytes arrive in two reads leaves Chat open. Up does nothing in the
+    // input.
+    before = preview.shown().size();
+    preview.type("my dra\x1b");
+    preview.type("[A");
+    preview.type("ft");
+    ASSERT_TRUE(preview.wait_for("> my draft", before)) << preview.shown();
+    EXPECT_EQ(preview.shown().find(kLeaveScreen, before), std::string::npos);
+
+    // Escape alone returns to the shell, with its line and cursor as they were.
+    before = preview.shown().size();
+    preview.type("\x1b");
+    ASSERT_TRUE(preview.wait_for(kLeaveScreen, before));
+    preview.type("X\r");
+    ASSERT_TRUE(preview.wait_for("aXb")) << preview.shown();
+
+    // Reopened, Chat still has the conversation and the unsent draft.
+    const std::size_t ran = preview.shown().rfind("aXb");
+    ASSERT_TRUE(preview.wait_for("$ ", ran));
+    before = preview.shown().size();
+    preview.type(kKey);
+    ASSERT_TRUE(preview.wait_for("> my draft", before));
+    EXPECT_TRUE(contains(std::string_view(preview.shown()).substr(before), "you: first question"));
+    ASSERT_TRUE(preview.finish().has_value());
+}
+
+TEST(ChatWithBash, HeldInputStaysOutOfBashWhenBashDoesNotConfirm)
+{
+    ChatSession preview;
+    preview.type("echo ke\"\"pt-line");
+    ASSERT_TRUE(preview.wait_for("echo ke\"\"pt-line"));
+
+    // Bash cannot read the key, so no activation comes. The hold times out, and the bell says
+    // the held keys were discarded.
+    ASSERT_EQ(::kill(preview.pid(), SIGSTOP), 0);
+    const std::size_t before = preview.shown().size();
+    preview.type(std::string(kKey) + std::string(kHeldKeys));
+    const bool rang = preview.wait_for("\x07", before);
+    ASSERT_EQ(::kill(preview.pid(), SIGCONT), 0);
+    ASSERT_TRUE(rang) << "the bell rings";
+
+    // Bash then reads the key and activates, but Ben is no longer holding: it declines. Enter
+    // runs the line bash had, and nothing that was held.
+    preview.type("\r");
+    ASSERT_TRUE(preview.wait_for("kept-line")) << preview.shown();
+    ASSERT_TRUE(preview.finish().has_value());
+    EXPECT_FALSE(contains(preview.shown(), kHeldKeysRan));
+    EXPECT_EQ(preview.shown().find(kEnterScreen), std::string::npos) << "Chat never opened";
 }
 
 } // namespace

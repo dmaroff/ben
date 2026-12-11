@@ -1,0 +1,229 @@
+// The activation key and its handoff from bash to Ben (ARCHITECTURE.md, "Execution
+// Capture"). Temporary: `Ctrl+]` opens the Chat preview, and is bound only on request.
+//
+// Readline recognizes the key itself, only when it reads it at the prompt, and tells Ben
+// with `activate;id=n`. Bash keeps reading input as soon as its handler returns, so Ben
+// must make sure no key typed after the activation key can reach bash once it might belong
+// to Chat:
+// 1. Ben forwards input up to and including the key, and holds everything after it.
+// 2. On `activate`, Ben answers `focus n` through the command pipe.
+// 3. Bash answers `focused;id=n` only if nothing is queued behind the key.
+//
+// The held bytes go to Chat only on a timely `focused` with the matching number. On anything
+// else (a decline, a timeout, too much input, a confirmation that does not match, or a
+// command that starts before any activation) they are discarded. Held bytes are never
+// forwarded to bash.
+//
+// `Handoff` makes these decisions and does no I/O: the core forwards, writes the answers
+// and shows Chat.
+
+#pragma once
+
+#include "readline/prompt.hpp"
+#include "session_token.hpp"
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+
+namespace ben::shell::readline
+{
+
+// The clock of every deadline in the core: holds here, line requests in `LineAccess`.
+using Clock = std::chrono::steady_clock;
+
+// The byte `Ctrl+]` sends. A temporary choice for the preview: the documented default,
+// `Ctrl+Space`, sends NUL, which readline drops when it follows text in the same read.
+inline constexpr char kActivationKey = '\x1d';
+
+// The most input Ben holds while it waits for bash. More is discarded.
+inline constexpr std::size_t kMaxHeldBytes = 4096;
+
+// How long Ben holds input for bash's `activate`.
+inline constexpr std::chrono::milliseconds kActivationTimeout{1000};
+
+// How long Ben waits for `focused` after answering `focus`. Longer than bash waits for the
+// answer (0.5 seconds), so bash's own decline normally arrives first.
+inline constexpr std::chrono::milliseconds kConfirmationTimeout{1000};
+
+// The messages from the integration script about the activation key.
+namespace activation_message
+{
+
+// The key is bound: bash will report it. Sent once, at startup.
+struct Available
+{
+    bool operator==(const Available&) const = default;
+};
+
+// Readline read the key at the prompt.
+struct Activate
+{
+    std::uint32_t id = 0;
+    bool operator==(const Activate&) const = default;
+};
+
+// No input was queued behind the key when Ben's `focus` arrived.
+struct Focused
+{
+    std::uint32_t id = 0;
+    bool operator==(const Focused&) const = default;
+};
+
+// Ben declined, input was queued, or no answer came in time.
+struct Declined
+{
+    std::uint32_t id = 0;
+    bool operator==(const Declined&) const = default;
+};
+
+} // namespace activation_message
+
+using ActivationMessage = std::variant<activation_message::Available, activation_message::Activate,
+                                       activation_message::Focused, activation_message::Declined>;
+
+// The fields that follow the token, if they are an activation message in its exact form:
+// `activation-available`, or `activate`, `focused` or `declined` with `;id=` and a decimal
+// number.
+[[nodiscard]] std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPayload& payload);
+
+// Ben's answer to an activation, written to the command pipe after the token.
+struct Answer
+{
+    enum class Kind
+    {
+        Focus,
+        Decline,
+    };
+
+    Kind kind = Kind::Decline;
+    std::uint32_t id = 0;
+
+    // The command, without the token: `focus <id>` or `decline <id>`.
+    [[nodiscard]] std::string command() const;
+
+    bool operator==(const Answer&) const = default;
+};
+
+// Why held bytes were dropped.
+enum class DiscardReason
+{
+    // Bash sent `declined`.
+    Declined,
+    // No `activate`, or no `focused`, in time.
+    TimedOut,
+    // A command started before any activation: the key went past the prompt.
+    CommandStarted,
+    // More than `kMaxHeldBytes` were typed.
+    Overflow,
+    // A confirmation or activation that does not match the one answered.
+    Ambiguous,
+    // The core could not write the answer.
+    AnswerNotSent,
+};
+
+// How a hold ended.
+namespace resolution
+{
+
+// Bash confirmed in time: the held bytes belong to Chat, in the order they were typed.
+struct ToChat
+{
+    std::string held;
+    bool operator==(const ToChat&) const = default;
+};
+
+// The held bytes were dropped.
+struct Discarded
+{
+    DiscardReason reason = DiscardReason::Declined;
+    bool operator==(const Discarded&) const = default;
+};
+
+} // namespace resolution
+
+using Resolution = std::variant<resolution::ToChat, resolution::Discarded>;
+
+// What the core does with a chunk of input.
+struct InputDecision
+{
+    // The bytes to send to bash.
+    std::string forward;
+    std::optional<Resolution> resolution;
+};
+
+// What the core does after an activation message.
+struct MessageDecision
+{
+    // To be written to the command pipe.
+    std::optional<Answer> answer;
+    std::optional<Resolution> resolution;
+};
+
+// The activation key's handoff: whether input is held, and what happens to it. Copying is
+// not needed and not allowed: a copy would hold the same input twice.
+class Handoff
+{
+public:
+    Handoff() = default;
+    Handoff(const Handoff&) = delete;
+    Handoff& operator=(const Handoff&) = delete;
+    Handoff(Handoff&&) = default;
+    Handoff& operator=(Handoff&&) = default;
+    ~Handoff() = default;
+
+    // Decides what happens to `bytes`, the next input the user typed. `paste` follows the
+    // input, held or not. A hold starts at an activation key that is outside a paste, while
+    // bash is `at_prompt` and has bound the key.
+    [[nodiscard]] InputDecision input(std::string_view bytes, PasteTracker& paste, bool at_prompt,
+                                      Clock::time_point now);
+
+    // Decides what happens after an authenticated activation message.
+    [[nodiscard]] MessageDecision message(const ActivationMessage& message, Clock::time_point now);
+
+    // Bash accepted a command line (its `start` message). A hold that had no activation yet
+    // ends: the key went past the prompt, to a program or into the queue for the next one.
+    [[nodiscard]] std::optional<Resolution> command_started();
+
+    // The core could not write the answer to the pipe.
+    [[nodiscard]] std::optional<Resolution> answer_not_sent();
+
+    // Ends a hold whose deadline has passed, and stops discarding after an overflow.
+    [[nodiscard]] std::optional<Resolution> check_timeout(Clock::time_point now);
+
+    // When `check_timeout` next has something to do.
+    [[nodiscard]] std::optional<Clock::time_point> deadline() const;
+
+private:
+    // Input passes through.
+    struct Idle
+    {
+    };
+    // Input after the key is held, waiting for bash.
+    struct Holding
+    {
+        std::string held;
+        Clock::time_point deadline;
+        // The activation Ben answered `focus` to, if any.
+        std::optional<std::uint32_t> answered;
+    };
+    // The held bytes overflowed and were discarded. Input is dropped until the hold would
+    // have ended, so the rest of a long paste cannot reach bash either.
+    struct Discarding
+    {
+        Clock::time_point until;
+    };
+
+    // Drops the held bytes. They are never returned, so they cannot be forwarded.
+    Resolution discard(DiscardReason reason);
+
+    // Whether bash bound the key. Until it says so, the key passes through.
+    bool available_ = false;
+    std::variant<Idle, Holding, Discarding> state_;
+};
+
+} // namespace ben::shell::readline

@@ -17,7 +17,7 @@ void bash_environment(ChildCommand& command, const ChatSettings& settings)
 }
 
 ChildCommand bash_command(const std::filesystem::path& script, const std::filesystem::path& pipe,
-                          const std::filesystem::path& token_file, const ChatSettings& settings)
+                          const std::filesystem::path& token_file, const ChatSettings& settings, bool chat_preview)
 {
     ChildCommand command = ChildCommand::inherit(std::string(kBash));
     command.arguments = {"--init-file", script.string()};
@@ -29,9 +29,16 @@ ChildCommand bash_command(const std::filesystem::path& script, const std::filesy
         command.directory = std::move(directory);
     }
     bash_environment(command, settings);
-    // The activation key belongs to the Chat preview, which is not implemented yet, so bash
-    // is never asked to bind it, even if an inherited value would ask.
-    command.environment.erase("BEN_ACTIVATION");
+    // The Chat preview is opt-in: only `BEN_CHAT_PREVIEW=1` asks bash to bind its key. An
+    // inherited value must not turn the key on.
+    if (chat_preview)
+    {
+        command.environment.insert_or_assign("BEN_ACTIVATION", "1");
+    }
+    else
+    {
+        command.environment.erase("BEN_ACTIVATION");
+    }
     command.environment.insert_or_assign(std::string(kTokenFileEnvVar), token_file.string());
     return command;
 }

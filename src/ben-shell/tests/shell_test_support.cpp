@@ -142,7 +142,8 @@ void deliver_token(const SessionToken& token, const SessionDir& dir, ChildComman
     command.environment.insert_or_assign(std::string(kTokenFileEnvVar), path->string());
 }
 
-IntegratedBash::IntegratedBash(const std::optional<std::string>& bashrc, const Delivery& delivery)
+IntegratedBash::IntegratedBash(const std::optional<std::string>& bashrc, const Delivery& delivery,
+                               Activation activation)
     : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(make_home(dir_, bashrc)),
       token_(SessionToken::generate().value()), token_hex_(token_.as_hex()), line_access_(fifo_)
 {
@@ -152,6 +153,10 @@ IntegratedBash::IntegratedBash(const std::optional<std::string>& bashrc, const D
     command.arguments = {"--init-file", script.string()};
     command.environment.insert_or_assign("BEN_COMMAND_FIFO", fifo_.string());
     command.environment.insert_or_assign("BEN_TEST_SESSION_DIR", dir_.path().string());
+    if (activation == Activation::Requested)
+    {
+        command.environment.insert_or_assign("BEN_ACTIVATION", "1");
+    }
     delivery(token_, dir_, command);
     std::expected<ShellSession, std::string> session = ShellSession::spawn(kTestSize, command);
     if (!session)
@@ -325,6 +330,35 @@ Collected IntegratedBash::collect(std::chrono::milliseconds duration)
         }
     }
     return collected;
+}
+
+std::optional<std::string> IntegratedBash::next_fields(std::chrono::milliseconds limit)
+{
+    const Clock::time_point deadline = Clock::now() + limit;
+    while (true)
+    {
+        while (!payloads_.empty())
+        {
+            const std::string payload = std::move(payloads_.front());
+            payloads_.pop_front();
+            if (const std::optional<AuthenticatedPayload> authenticated = token_.authenticate(payload))
+            {
+                return std::string(authenticated->fields());
+            }
+        }
+        if (Clock::now() >= deadline || !pump(until(deadline)))
+        {
+            if (payloads_.empty())
+            {
+                return std::nullopt;
+            }
+        }
+    }
+}
+
+void IntegratedBash::send_answer(const readline::Answer& answer) const
+{
+    EXPECT_TRUE(line_access_.send_answer(token_, answer).has_value()) << "the answer should be written";
 }
 
 void IntegratedBash::write_to_pipe(std::string_view line) const

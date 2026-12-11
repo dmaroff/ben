@@ -137,6 +137,11 @@ std::expected<void, LineError> LineAccess::start(const SessionToken& token,
     return {};
 }
 
+std::expected<void, IoError> LineAccess::send_answer(const SessionToken& token, const Answer& answer) const
+{
+    return send_command(token, answer.command());
+}
+
 std::expected<void, IoError> LineAccess::send_command(const SessionToken& token, std::string_view command) const
 {
     // Non-blocking: if bash is not reading the pipe, opening fails at once (ENXIO) instead

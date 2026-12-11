@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 
 namespace ben::ai
@@ -34,7 +35,8 @@ inline constexpr std::uint32_t kDefaultMaxTokens = 2048;
 
 // Sends each question to Anthropic and returns the model's answer. `reply` blocks for up to
 // two minutes, so callers run it on a worker thread. It is safe to call from several
-// threads at once: each call has its own connection.
+// threads at once: each call has its own connection. `stop` ends that wait early, so a
+// program can shut down without waiting for the model.
 class AnthropicProvider final : public Provider
 {
 public:
@@ -54,12 +56,20 @@ public:
     [[nodiscard]] ReplySource source() const override;
     [[nodiscard]] ReplyResult reply(ChatRequest request) const override;
 
+    // Stops every request, for good: one in progress ends soon after, usually within a
+    // second, while connecting or waiting for data, and any later one sends nothing. Each
+    // such `reply` returns an error. Safe to call from any thread, more than once, and with
+    // no request in progress.
+    void stop();
+
 private:
     std::optional<ApiKey> api_key_;
     std::string model_;
     std::uint32_t max_tokens_;
     std::unique_ptr<const Transport> transport_;
     std::chrono::milliseconds request_timeout_;
+    // Shared with each request's transfer, which checks it while it waits.
+    std::stop_source stop_source_;
 };
 
 } // namespace ben::ai
