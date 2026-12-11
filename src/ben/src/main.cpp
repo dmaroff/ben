@@ -44,8 +44,20 @@ int main(int argc, char** argv)
         {
             setup = ben::app::terminal_setup_io();
         }
+        const std::expected<std::filesystem::path, ben::app::ConfigError> path = ben::app::default_config_path();
+        // Alt+M in the session reads the models and saves the chosen one in the same file.
+        ben::shell::ModelEditing editing;
+        if (path)
+        {
+            editing = ben::app::session_model_editing(*path);
+        }
         return ben::app::launch_or_set_up(
-            ben::app::default_config_path(), store, setup, ben::shell::run, std::cout, std::cerr);
+            path, store, setup,
+            [&editing](const ben::shell::ChatSettings& settings)
+            {
+                return ben::shell::run(settings, editing);
+            },
+            std::cout, std::cerr);
     }
     if (std::holds_alternative<ben::app::command::GetApiKey>(*command))
     {

@@ -8,7 +8,7 @@ Each phase is delivered as a series of small tasks. Each task is proposed, appro
 
 ## Current State
 
-Ben is a C++23 application, built with CMake and tested with GoogleTest. Each library is a static library (`lib<name>.a`) linked into the `ben` executable. 450 GoogleTest tests pass with strict warnings, clean under AddressSanitizer and UBSan; the threaded tests are also clean under ThreadSanitizer (December 11, 2026).
+Ben is a C++23 application, built with CMake and tested with GoogleTest. Each library is a static library (`lib<name>.a`) linked into the `ben` executable. 474 GoogleTest tests pass with strict warnings, clean under AddressSanitizer and UBSan; the threaded tests are also clean under ThreadSanitizer (December 11, 2026).
 
 | Area | State |
 |---|---|
@@ -70,13 +70,14 @@ Statuses: **Not Started**, **In Progress**, **Complete** (implemented, its tests
 | 24 | All | End-to-end check in a real terminal on Kubuntu | Not Started | After rows 5 to 21. |
 | 25 | `ben` program | Ben Setup: first-run detection, provider menu, hidden key entry, model discovery, family-ordered model menu, test request, saving, shell start | Complete | Approved 2026-12-11. Added on purpose: there is no reference behaviour to compare. Anthropic only; models are grouped by family, prices choose the highlight and are never shown. |
 | 26 | Shell | Prompt mark: `β` (or `-B` outside UTF-8 locales) before the Bash prompt, in `[appearance] hint_color` | Complete | Added on purpose (SH-11, CFG-9). Drawn by Ben's prompt hook; the colour follows the terminal's colour support. |
+| 27 | Shell | Model dialog: `Alt+M` shows the provider and model; `E` lists the models in SET-5 order; Enter saves and switches, Esc cancels | Complete | Added on purpose (SET-10, TEST-35); awaiting review. Always available, not behind the Chat preview, unless the user binds `\em`. No test request on selection. A question already sent finishes with its original provider. |
 
 ## Requirement Coverage
 
 | Group | Status | Notes |
 |---|---|---|
 | SEC | Partial | The Chat preview shows AI replies, but nothing executes or places AI output: placement is off, and nothing is ever sent to Bash from Chat (SEC-1, SEC-3). The request has no `tools` field (SEC-4). Only the submitted question is sent. `CommandLine` is implemented (SH-7). `ben-ai` links neither `ben-shell` nor `ben-data`. The authorization types and placement from Chat are planned. |
-| SH | Partial | SH-7 is met by `CommandLine`. The shell session, the session token, authenticated messages, prompt state and line access exist and are tested. Chat opens only at the prompt outside bracketed paste, and keys typed after `Ctrl+]` are held and never reach Bash (SH-4). Placement from Chat waits for Phase 4. The prompt mark is shown before the prompt (SH-11). |
+| SH | Partial | SH-7 is met by `CommandLine`. The shell session, the session token, authenticated messages, prompt state and line access exist and are tested. Chat opens only at the prompt outside bracketed paste, and keys typed after `Ctrl+]` are held and never reach Bash (SH-4). Placement from Chat waits for Phase 4. The prompt mark is shown before the prompt (SH-11). `Alt+M` opens the model dialog under the same rules, and a binding of the user's own is kept. |
 | HIST | Schema only | The schema holds executions and their output. No capture, boundaries, sanitizing or retention. |
 | CHAT, CONV | Partial | In the opt-in preview: Chat opens at the prompt (CHAT-1, with `Ctrl+]`, not configurable yet); only the submitted question is sent, never shell context (CHAT-3); a reply may have no choices (CHAT-4); the conversation and draft are kept for the session while Chat opens and closes (CONV-1, CONV-2). Earlier questions and replies are not sent, so there is no ongoing conversation for the AI yet (CHAT-2, CHAT-5), nothing is stored, and there is no new-conversation or clear key (CONV-3, CONV-4). The `Chat` model must belong to the session (Decided). |
 | CTX, RED, AUTH | Not started | — |
@@ -84,7 +85,7 @@ Statuses: **Not Started**, **In Progress**, **Complete** (implemented, its tests
 | CMD | Not started | `CommandLine` is the foundation. |
 | SCR, TMP | Not started | — |
 | CFG | Partial | `$XDG_CONFIG_HOME/ben/settings.toml` (by default `~/.config/ben/settings.toml`) in TOML, with `ben get`, `ben set` and `ben --help` for `provider`, `default-model` and `api-key`, the key in the OS credential store (CFG-1, CFG-2, CFG-4, CFG-5, CFG-8), and the `[appearance]` table with `hint_color` for the prompt mark (CFG-9). Other settings (CFG-3, CFG-6) wait for Phase 9. |
-| SET | Complete | Ben Setup (SET-1 to SET-9), with TEST-29 to TEST-33. |
+| SET | Complete | Ben Setup (SET-1 to SET-9), with TEST-29 to TEST-33. The model dialog (SET-10), with TEST-35. |
 | UI | Partial | The Chat preview is drawn on the alternate screen, so the shell's screen comes back unchanged. A static waiting line is shown while a reply is awaited, and waiting never blocks the shell or Chat (UI-5, without animation). At exit Ben stops the provider, restores the screen and the terminal's mode, and removes its private directory without waiting more than about a second (UI-12). There is no cancel key (UI-11). The compact pane needs a prototype. |
 | PLAT | Partial | The bash version check runs at startup (PLAT-3). Platforms other than Linux are planned. |
 
@@ -232,6 +233,7 @@ Ben Setup is Complete (approved 2026-12-11, checklist row 25): the settings file
 | D-3 | Blocking HTTPS with streaming responses. libcurl (decided 2026-12-09). | 2026-12-04 |
 | — | Settings file in TOML at `$XDG_CONFIG_HOME/ben/settings.toml` (location decided 2026-12-10), with `ben get`, `ben set` and `ben --help`. A normal launch requires a saved `default-model` and API key (CFG-1 revised); an invalid file stops a launch (CFG-8 revised). Anthropic is the provider after setup; `local` is for testing. | 2026-12-07 |
 | — | Ben Setup runs on the first launch in a terminal when the provider, model or (except for `local`) key is missing; an unset provider counts as missing there, and still means Anthropic without a terminal. Nothing is saved before one test request works; then the settings file (changed values only), then the key (only a new one), with no rollback. Models are grouped by family (Fable, Mythos, Opus, Sonnet, Haiku, then others alphabetically), highest version first; an internal price table chooses the highlighted model, and prices are never shown (revised 2026-12-11). Anthropic is the only provider offered. | 2026-12-11 |
+| — | The model can be changed during a session with `Alt+M` (not `Ctrl+M`, which terminals send as Enter). Enter saves the highlighted model with no confirmation and no test request; replaced providers live until the session ends, so a question already sent finishes with its original model. `Alt+M` is bound in every keymap unless the user has bound `\em`, and starts a hold only when `ESC m` arrives in one read. | 2026-12-11 |
 | D-6 | Keep `ShellInteraction` as the session timeline. Entries are a `BashExecution` or a `Message`. | 2026-12-04 |
 | D-7 | Earlier AI responses may be resent as conversation history, and this is documented. Original captured context is never reattached without new authorization. | 2026-12-04 |
 | D-8 | `Ctrl+R` redacts the selection or token immediately. Lines and blocks are selected with separate keys (`Ctrl+L`, `Ctrl+K`, `Shift` + movement). | 2026-12-04 |

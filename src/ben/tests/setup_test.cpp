@@ -1073,6 +1073,69 @@ TEST(SetupWrappers, AModelListThatFailsGivesTheReasonWithoutTheKey)
     EXPECT_EQ(error->message, "Anthropic rejected the API key (401)");
 }
 
+TEST(SessionModelEditing, ListsTheModelsInMenuOrderWithTheCheapestAsDefault)
+{
+    std::vector<ben::ai::HttpRequest> requests;
+    const FakeTransport transport(requests, {.status = 200, .body = kModelPage});
+    const TestDir dir("session-list");
+    const ben::shell::ModelEditing editing = session_model_editing(dir.settings(), transport);
+
+    const std::expected<ben::shell::ModelOptions, std::string> listed = editing.list(key(kNewKey), {});
+
+    ASSERT_TRUE(listed.has_value()) << listed.error();
+    ASSERT_EQ(listed->options.size(), 2U);
+    EXPECT_EQ(listed->options[0].id, "claude-opus-5-5");
+    EXPECT_EQ(listed->options[1].id, "claude-haiku-5-5");
+    EXPECT_EQ(listed->options[1].label, "Claude Haiku 5.5");
+    EXPECT_EQ(listed->default_index, 1U);
+    ASSERT_EQ(requests.size(), 1U);
+    EXPECT_TRUE(has_header(requests[0], "x-api-key", kNewKey));
+    EXPECT_FALSE(fs::exists(dir.settings())) << "listing saves nothing";
+}
+
+TEST(SessionModelEditing, AFailedListGivesTheReasonWithoutTheKey)
+{
+    std::vector<ben::ai::HttpRequest> requests;
+    const FakeTransport transport(
+        requests, {.status = 401, .body = R"({"type": "error", "error": {"type": "authentication_error"}})"});
+    const TestDir dir("session-list-fails");
+
+    const auto listed = session_model_editing(dir.settings(), transport).list(key(kNewKey), {});
+
+    ASSERT_FALSE(listed.has_value());
+    EXPECT_EQ(listed.error(), "Anthropic rejected the API key (401)");
+}
+
+TEST(SessionModelEditing, SavingChangesOnlyTheModelAndAFailureLeavesTheFileAsItWas)
+{
+    const TestDir dir("session-save");
+    write(dir.settings(), "provider = \"anthropic\"\ndefault-model = \"claude-sonnet-5-5\"\n");
+    std::vector<ben::ai::HttpRequest> requests;
+    const FakeTransport transport(requests, {.status = 200, .body = kModelPage});
+    const ben::shell::ModelEditing editing = session_model_editing(dir.settings(), transport);
+
+    const std::expected<void, std::string> saved = editing.save("claude-haiku-5-5");
+
+    ASSERT_TRUE(saved.has_value()) << saved.error();
+    EXPECT_EQ(read(dir.settings()), "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n");
+    EXPECT_TRUE(requests.empty()) << "saving sends nothing";
+
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root can write to read-only files";
+    }
+    const std::string before = read(dir.settings());
+    fs::permissions(dir.settings(), fs::perms::owner_read);
+    fs::permissions(dir.settings().parent_path(), fs::perms::owner_read | fs::perms::owner_exec);
+
+    const std::expected<void, std::string> refused = editing.save("claude-opus-5-5");
+
+    fs::permissions(dir.settings().parent_path(), fs::perms::owner_all);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_TRUE(refused.error().ends_with("Permission denied (os error 13)")) << refused.error();
+    EXPECT_EQ(read(dir.settings()), before);
+}
+
 TEST(SetupWrappers, TheTestAsksTheChosenModelOneSmallQuestion)
 {
     std::vector<ben::ai::HttpRequest> requests;

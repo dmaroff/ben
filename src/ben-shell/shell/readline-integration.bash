@@ -272,6 +272,25 @@ __ben_install_activation() {
     printf '\033]7777;token=%s;activation-available\007' "$__ben_session_token"
 }
 
+# Binds Alt+M (`\em`), which opens Ben's model dialog, in every keymap, but only if no
+# keymap has a binding of the user's own for it; readline has none by default. It uses the
+# same handoff as the activation key. Bound whether or not the Chat preview is on. Once
+# bound, tells Ben, which holds input after the key only when it has been told.
+__ben_install_model_key() {
+    local keymap bound
+    for keymap in emacs vi-insert vi-command; do
+        bound=$( { bind -m "$keymap" -p; bind -m "$keymap" -s
+            bind -m "$keymap" -X; } 2>/dev/null | grep -F '"\em"')
+        [[ -z $bound ]] || return
+    done
+    for keymap in emacs vi-insert vi-command; do
+        bind -m "$keymap" -x '"\em": __ben_activate'
+    done
+    local -
+    set +x
+    printf '\033]7777;token=%s;model-activation-available\007' "$__ben_session_token"
+}
+
 # Appends Ben's hooks after the user's, so their PROMPT_COMMAND runs first, in its own
 # order, and sees the real $?. Bash restores $? after PROMPT_COMMAND, so PS1 sees it too.
 # An array PROMPT_COMMAND (run element by element since bash 5.1) gets a new element. A
@@ -298,7 +317,7 @@ export -n __ben_max_line_bytes __ben_command_fd __ben_command_fifo __ben_activat
     __ben_answer_timeout
 export -nf __ben_read_latest_command __ben_is_authentic __ben_print_line \
     __ben_send_line __ben_replace_line __ben_prompt __ben_mark_prompt __ben_start \
-    __ben_install_hooks __ben_activate __ben_install_activation
+    __ben_install_hooks __ben_activate __ben_install_activation __ben_install_model_key
 
 # Bound in every keymap: `bind -x` without `-m` binds only the current one, so users of vi
 # mode would lose the keys in command mode, or after switching modes.
@@ -313,6 +332,7 @@ if [ -n "${__ben_command_fd-}" ]; then
     if [[ $__ben_activation_requested == 1 ]]; then
         __ben_install_activation
     fi
+    __ben_install_model_key
 fi
-unset -f __ben_install_hooks __ben_install_activation
+unset -f __ben_install_hooks __ben_install_activation __ben_install_model_key
 unset __ben_activation_requested

@@ -250,48 +250,57 @@ Assumptions kept out of the design so these remain possible:
 - **Decided:** The key that accepts a recommendation is not Enter. If it were, a double press or a held key could deliver the second Enter to bash, executing the command the user has not yet reviewed. See [Keyboard](#keyboard).
 - **Note:** Continuation prompts (`PS2`) are still "at prompt". Placing a command there replaces only the continuation line. This is unusual, but cannot execute anything.
 
-### Proposed: Model dialog and in-session editing (under review)
+### Model dialog (Checkpoint 2, implemented)
 
-Not implemented. Awaiting approval before any code (Checkpoint 2).
+**Interaction (decided 2026-12-11).**
+- **Alt+M** at the Bash prompt opens a small dialog showing the current provider and model, with `E: Edit` and `Esc: Close`. The model list is not shown yet: the dialog is for checking the active model.
+- **E** shows the models the key may use, in the family-and-version order of SET-5, with the current model highlighted. Up and Down move the highlight.
+  - **Enter** saves the highlighted model as `default-model`, closes the dialog and returns straight to Bash.
+  - **Esc** returns straight to Bash with nothing changed.
+  - There is no confirmation screen.
+- Opening and closing keeps the partly typed command, the cursor and the shell's state.
+- A question already being answered finishes with its original model.
+- If the list cannot be read or the model cannot be saved, the previous model stays in use and saved, and the dialog shows the error.
 
-**Goal.** At the Bash prompt, Alt+M shows a small dialog with the current provider and model. `E` edits them with Ben Setup's steps; Esc closes it. The shell comes back exactly as it was, partly typed command and cursor included. A cancelled edit changes nothing. A completed edit is saved, and Chat uses it from its next question.
+**Why not Ctrl+M.** Terminals send the same byte, `0x0D`, for `Ctrl+M` and Enter, and Ben relays keys to bash as raw bytes (D-20). Telling them apart needs the kitty keyboard protocol or xterm's modifyOtherKeys. Either re-encodes every key, which bash, readline and most programs do not understand. Alt+M (`ESC m`) has no default readline binding in bash 5.3.
 
-**Why not Ctrl+M.** Terminals send the same byte, `0x0D`, for `Ctrl+M` and Enter, and Ben relays keys to bash as raw bytes (D-20). Telling them apart needs the kitty keyboard protocol or xterm's modifyOtherKeys. Either one re-encodes every key, which bash, readline and most programs do not understand, and many terminals lack both. Alt+M (`ESC m`) has no default readline binding in bash 5.3.
+**Design.** It follows the Chat preview: the core does all reading of keys and drawing, and slow work runs on a worker thread.
 
-**Constraints, and the options they rule out.**
+1. **Key and handoff.** The integration script binds `\em` to the same `__ben_activate` handler as `Ctrl+]`, in the emacs, vi-insert and vi-command keymaps.
+   - The key is always bound, not only with `BEN_CHAT_PREVIEW=1`, but only when the user has no `\em` binding of their own in any keymap. Bash then reports `model-activation-available`.
+   - `Handoff` starts a hold on Alt+M only when `ESC` and `m` arrive in one read, outside a paste, at the prompt. A terminal sends the chord in one write, while a person typing Esc and then `m` produces two reads.
+     - Keeping the bytes together keeps Ben in step with readline. In vi mode, readline treats Esc then `m` as Alt+M only within its `keyseq-timeout`. A hold that bash never confirmed would drop the keys typed after it.
+     - When bash reports an activation Ben did not hold for, Ben declines it, so nothing happens and nothing is lost.
+   - The hold records its target, Chat or the model dialog. The rest of the handoff (hold, `focus`, `focused`, timeouts) is unchanged, and readline's line and cursor are never touched.
+2. **Dialog** (`ModelDialog`, `src/ben-shell/src/model_dialog.hpp`). Plain state with no I/O, like `ChatPreview`: it decodes keys (Up, Down, Enter, `E`, Esc, with the same lone-Esc timeout) and renders on the alternate screen. The core shows it, keeps bash's output meanwhile under Chat's limit, and closes it the way Chat closes.
+   - It shows the model ID, since Ben knows the saved ID without asking Anthropic.
+   - With the `local` provider there are no models to list, so `E` says so.
+   - Keys that arrive in the same read as `E` or Enter are dropped: they were typed for a view that is no longer there.
+3. **Listing.** On `E` the core starts a worker thread, which reads the models with the session's API key and posts the result to the event queue, so the core never waits. Esc stops it through its stop token.
+4. **The `ben` program provides two functions to `run()`**, because ben-shell cannot depend on ben-app (`ModelEditing`, `include/ben/shell/run.hpp`):
+   - `list(key, stop)`, on the worker: `list_anthropic_models`, then `model_menu` and `menu_label`, the setup code as it is. It returns the labels, the IDs and the default highlight.
+   - `save(model)`, on the core: `ConfigFile::set(DefaultModel)`, which checks the ID and saves atomically, as `ben set default-model` does. The file is small and local, so the core does it in place.
+5. **Selection.** Any model in the list may be chosen: it comes from the key's own model list, filtered to models that support structured outputs, and `save` checks the ID. No test request is sent, so Enter closes at once. If saving fails, nothing changes and the error is shown in the list.
+6. **Switching the provider.** On a successful save, the core records the new model, and with Chat on asks `SessionProvider` for a provider for it. `SessionProvider` keeps every provider it replaces until the session ends, so a question being answered finishes with its own provider and model. Only the core starts questions and switches models, both on its own thread. Shutdown stops all of them, as now. Chat's title shows the new model.
 
-| Option | Rejected because |
-|---|---|
-| Run setup as it is, on the core thread | Its menus read `/dev/tty` and its network calls block, so the core would stop handling events, and setup would write to the terminal the core owns (non-negotiable rules). |
-| Pause the core and hand `/dev/tty` to setup | The keyboard reader and setup would both read the terminal, and setup's signal handlers would replace the session's. A shutdown signal during the edit would not end the session cleanly. |
-| Rewrite setup's steps as an event-driven state machine in ben-shell | Duplicates setup's flow: the provider, key, model, test and save steps, and the recovery menus. |
+**Tests.**
+- `Handoff`: Alt+M as one read starts a hold; split reads and pastes do not; it needs `model-activation-available`; the hold's target.
+- `ModelDialog`: keys, the default highlight, scrolling, errors, and display-safe text.
+- In a PTY, with the real script:
+  - Alt+M with a partly typed line, then Esc, keeps the line and cursor;
+  - E then Esc changes nothing;
+  - E, Down, Enter saves through `save`, closes, and keeps the line;
+  - a failed save shows the error and changes nothing;
+  - Alt+M while a program runs reaches the program.
+- Unit test: a model switch while a question is pending leaves that question on the old provider.
+- The `ben` program's `list` and `save` against a fake transport and a temporary settings file.
 
-**Proposed design.**
+**New C++ features.** A second worker thread owned by the core (`std::jthread`, as for Chat's worker), and `std::function` members in `ModelEditing`, as `ShellStarter` uses. No new interfaces, templates or dependencies.
 
-1. **Key and handoff.** The integration script binds `\em` to `__ben_activate model` with `bind -x`, always, not only with `BEN_CHAT_PREVIEW=1`. As with `Ctrl+]`, it binds the key only where the user has no binding of their own. The `activate` message gains a target: `activate;id=n;target=model`. Otherwise the handoff is the one Chat uses: Ben holds the input typed after the key, bash confirms with `focused` only if no input is queued, and readline's line and cursor are never touched. Inside a running program the key is that program's, since readline is not reading.
-2. **Dialog** (`ModelDialog`, ben-shell, core thread). Plain state and a draw function, like `ChatPreview`, shown on the alternate screen. Bash's output is kept while it is open, under the same limit as Chat's, and shown when it closes. Esc closes it the way Chat closes. `E` starts the edit.
-3. **Edit on its own thread, with setup's flow unchanged.** `run()` receives a settings editor from the `ben` program, `std::function<EditResult(SessionUi&, std::stop_token)>`, because ben-shell cannot depend on ben-app. The core runs it on an editor `std::jthread` that it owns and joins, like Chat's worker. The `ben` program's editor builds a `SetupIo` and calls `run_setup` unchanged:
-   - `choose` and `read_key` call `SessionUi`. Each call puts a request in a mailbox, a mutex and a condition variable guarding one request and its answer, and waits for the answer. The core takes the request as an event, draws the menu or hidden prompt on the alternate screen, decodes keys, and answers on Enter, Esc or `Ctrl+C`. Only the core reads keys and writes the screen.
-   - `list_models` and `verify` call `list_anthropic_models` and `AnthropicProvider` directly on the editor thread. Both take the jthread's stop token, which the core requests on `Ctrl+C` or shutdown. The terminal-watching `run_until_cancelled` is not used here.
-   - Setup's progress messages become status lines in the dialog.
-   - The menu and prompt logic that has no terminal I/O (`KeyDecoder`, `MenuSelection`, `menu_lines`, `fit_width`, and the key-entry `feed`) moves from `src/ben` into ben-shell. The core draws with it, and the first-run setup keeps its `/dev/tty` loops around the same code. Nothing is duplicated.
-4. **Cancel and save.** `run_setup` saves nothing before the test request works, so Esc at the first step, `Ctrl+C` or a shutdown leaves the file and the credential store as they were. On success it saves as it does now, the settings file first, then a newly typed key. It then returns the tested `ChatSettings`, which the editor thread sends to the core as an event.
-5. **Safe provider switch.** The core takes ownership of the session's provider from `run.cpp`, as a `std::unique_ptr<ai::Provider>` (plain ownership, no sharing). Only the core starts Chat's worker, and only the core replaces the provider, both on its own thread. If no question is pending, the worker has finished: the core joins it and replaces the provider at once. If a question is pending, the new settings wait until that reply arrives, so a provider is never destroyed while a request uses it. The dialog and Chat's title show the new model. Without the Chat preview there is no provider; only the shown settings change.
-6. **Shutdown.** Bash exiting or a shutdown signal while editing: the core requests stop on the editor thread, answers any waiting UI request with "cancelled", ends the network call through its stop token, and joins the thread before the core is destroyed. Nothing is saved unless the save had already begun. The terminal is restored as it is today.
-
-**Security.** The typed key is held by the core's prompt state, never drawn, and moved to the editor thread as an `ApiKey`; it is never written to a log, a message or an error. Programs run in the shell still never receive it (`bash_environment`). The dialog shows the provider and the model only.
-
-**Tests (no UI needed for the rules).** The `target` field in activation messages. The script binding Alt+M only where it is unbound, in each keymap. In a PTY: Alt+M at the prompt with a partly typed line, then Esc, keeps the line and cursor, and the key does nothing to a running program. `SessionUi` request and answer, and cancellation on shutdown, under ThreadSanitizer. The whole edit with a fake transport and an in-memory key store: cancelling changes nothing, success saves and is used for the next question, and a switch while a reply is pending waits for it.
-
-**New C++ features to approve.** A second core-owned thread (the editor `std::jthread`), with a mutex and condition-variable mailbox between it and the core. A `std::function` editor passed to `run()`, as `ShellStarter` is today. The core owning the provider through `std::unique_ptr`. No new virtual interfaces, templates or dependencies.
-
-**Files.** New: `src/ben-shell/src/model_dialog.{hpp,cpp}`, `src/ben-shell/src/session_ui.{hpp,cpp}`, and the menu and prompt logic moved from `src/ben/src/terminal_menu.*` and `secret_prompt.*` into ben-shell (a new `menu.{hpp,cpp}`), with their tests. Changed: the integration script, `readline/activation.*`, `event_loop.*`, `run.{hpp,cpp}`, `bash_startup.*`, and in `src/ben`, `setup.*` (the in-session `SetupIo`) and `main.cpp`.
-
-**Open questions.**
-- **vi mode.** In the vi keymaps, `ESC m` is also Esc followed quickly by `m`: leaving insert mode, then setting a mark. Binding Alt+M there would take that sequence when typed within readline's `keyseq-timeout`. Proposal: bind Alt+M in the emacs keymap only, unless you want it in vi modes despite this.
-- **A reply in flight.** The proposal applies the new model after that reply arrives. The alternative is to cancel the request.
-
-**Steps.** (a) Alt+M, the handoff target, and a dialog that shows and closes; (b) move the menu and prompt logic into ben-shell; (c) `SessionUi`, the editor thread and the `E` flow, with fakes; (d) the provider switch; (e) docs and requirement IDs. Each step builds, passes its tests and is reviewed before the next.
+**Files.** New: `src/ben-shell/src/model_dialog.{hpp,cpp}` and `src/ben-shell/tests/model_dialog_test.cpp`. Changed:
+- the integration script, `readline/activation.*` and `event_loop.*`;
+- `run.{hpp,cpp}` and `run_test.cpp`;
+- `src/ben/src/setup.*` and `main.cpp`, and their tests.
 
 ### Proposed: Ask from Bash and Enter executes (under review)
 

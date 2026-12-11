@@ -589,6 +589,70 @@ Verification verify_until_cancelled(ben::ai::AnthropicProvider& provider)
     return Verified{};
 }
 
+namespace
+{
+
+// The dialog's options for `listed`: setup's model menu, as IDs and labels.
+ben::shell::ModelOptions model_options(const std::vector<ben::ai::ModelInfo>& listed)
+{
+    ben::shell::ModelOptions options;
+    const std::optional<ModelMenu> menu = model_menu(listed);
+    if (!menu)
+    {
+        return options;
+    }
+    for (const ModelChoice& choice : menu->choices)
+    {
+        options.options.push_back({.id = choice.model.id, .label = menu_label(choice)});
+    }
+    options.default_index = menu->default_index;
+    return options;
+}
+
+// `session_model_editing`, through `transport` when it is given.
+ben::shell::ModelEditing model_editing(std::filesystem::path path, const ben::ai::Transport* transport)
+{
+    return ben::shell::ModelEditing{
+        .list = [transport](const ben::ai::ApiKey& key, std::stop_token stop)
+            -> std::expected<ben::shell::ModelOptions, std::string>
+        {
+            const ben::ai::ModelListResult listed = transport != nullptr
+                                                        ? ben::ai::list_anthropic_models(key, *transport, stop)
+                                                        : ben::ai::list_anthropic_models(key, stop);
+            if (!listed)
+            {
+                return std::unexpected(listed.error().message);
+            }
+            return model_options(*listed);
+        },
+        .save = [path = std::move(path)](const std::string& model) -> std::expected<void, std::string>
+        {
+            std::expected<ConfigFile, ConfigError> file = ConfigFile::load(path);
+            if (!file)
+            {
+                return std::unexpected(to_string(file.error()));
+            }
+            if (std::expected<void, ConfigError> saved = file->set(Property::DefaultModel, model); !saved)
+            {
+                return std::unexpected(to_string(saved.error()));
+            }
+            return {};
+        },
+    };
+}
+
+} // namespace
+
+ben::shell::ModelEditing session_model_editing(std::filesystem::path path)
+{
+    return model_editing(std::move(path), nullptr);
+}
+
+ben::shell::ModelEditing session_model_editing(std::filesystem::path path, const ben::ai::Transport& transport)
+{
+    return model_editing(std::move(path), &transport);
+}
+
 SetupIo terminal_setup_io()
 {
     return SetupIo{
