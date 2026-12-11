@@ -113,13 +113,7 @@ struct SetApiKey
 } // namespace command
 
 using Command =
-    std::variant<
-        command::Launch,
-        command::Help,
-        command::Get,
-        command::Set,
-        command::GetApiKey,
-        command::SetApiKey>;
+    std::variant<command::Launch, command::Help, command::Get, command::Set, command::GetApiKey, command::SetApiKey>;
 
 // Reads the arguments after the program's name. The error is the message to show.
 [[nodiscard]] std::expected<Command, std::string> parse(const std::vector<std::string>& arguments);
