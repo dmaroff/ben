@@ -2,10 +2,15 @@
 // `ben` program. No terminal and no keys: setup's menu shows the result.
 //
 // Only models the Models API says support structured outputs are offered, since every Chat
-// reply needs them. Models whose price Ben knows come first, the most expensive at the top
-// and the cheapest at the bottom; the cheapest is chosen at first. Models whose price Ben
-// does not know follow, in the API's order, marked as such; an unknown price is never taken
-// to be low. Prices only order the list: they are never shown.
+// reply needs them. They are grouped by family: Fable, Mythos, Opus, Sonnet, Haiku, then any
+// other family in alphabetical order. This is Ben's preferred display order, not a claim
+// about the models' relative capabilities. Within a family the highest version comes first,
+// compared by number (5.5 before 5.2 before 5). IDs Ben cannot take apart come last, in the
+// API's order.
+//
+// The cheapest model whose price Ben knows is chosen at first, wherever it is in the list.
+// Models whose price Ben does not know are marked as such, and an unknown price is never
+// taken to be low. Prices are never shown.
 
 #pragma once
 
