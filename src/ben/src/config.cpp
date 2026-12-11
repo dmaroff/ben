@@ -250,9 +250,10 @@ std::string to_string(const ConfigError& error)
     }
     if (const auto* link = std::get_if<config_error::SymbolicLink>(&error))
     {
-        return std::format("{} is a symbolic link, and Ben does not save settings through links, so nothing was "
-                           "saved. Replace the link with the file it points to.",
-                           link->path.string());
+        return std::format(
+            "{} is a symbolic link, and Ben does not save settings through links, so nothing was "
+            "saved. Replace the link with the file it points to.",
+            link->path.string());
     }
     return std::get<config_error::Value>(error).message;
 }
@@ -314,11 +315,13 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::
     if (!result)
     {
         const toml::parse_error& error = result.error();
-        return std::unexpected(config_error::Syntax{
-            .path = path,
-            .message = std::format("TOML parse error at line {}, column {}: {}", error.source().begin.line,
-                                   error.source().begin.column, error.description()),
-        });
+        return std::unexpected(
+            config_error::Syntax{
+                .path = path,
+                .message = std::format(
+                    "TOML parse error at line {}, column {}: {}", error.source().begin.line,
+                    error.source().begin.column, error.description()),
+            });
     }
 
     // In the order they are written, so the first problem in the file is reported; a
@@ -334,11 +337,12 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::
     {
         entries.push_back({.key = key.str(), .node = &node, .position = key.source().begin});
     }
-    std::ranges::sort(entries, {},
-                      [](const Entry& entry)
-                      {
-                          return std::pair(entry.position.line, entry.position.column);
-                      });
+    std::ranges::sort(
+        entries, {},
+        [](const Entry& entry)
+        {
+            return std::pair(entry.position.line, entry.position.column);
+        });
 
     const auto invalid = [&path](std::string message)
     {

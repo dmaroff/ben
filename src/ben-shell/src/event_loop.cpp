@@ -28,8 +28,8 @@ constexpr std::string_view kBell = "\x07";
 constexpr WindowSize kFallbackSize{.rows = 24, .columns = 80};
 
 // The earliest of the deadlines that are set, if any.
-std::optional<readline::Clock::time_point>
-earliest(std::initializer_list<std::optional<readline::Clock::time_point>> deadlines)
+std::optional<readline::Clock::time_point> earliest(
+    std::initializer_list<std::optional<readline::Clock::time_point>> deadlines)
 {
     std::optional<readline::Clock::time_point> first;
     for (const std::optional<readline::Clock::time_point>& deadline : deadlines)
@@ -462,8 +462,9 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
             }
         }
     }
-    else if (const std::optional<readline::ActivationMessage> activation =
-                 readline::parse_activation_message(*authenticated))
+    else if (
+        const std::optional<readline::ActivationMessage> activation =
+            readline::parse_activation_message(*authenticated))
     {
         readline::MessageDecision decision = handoff_.message(*activation, readline::Clock::now());
         std::optional<readline::Resolution> resolution = std::move(decision.resolution);
@@ -482,8 +483,9 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
             return resolve(std::move(*resolution));
         }
     }
-    else if (std::optional<readline::BashLineMessage> reply =
-                 line_access_.handle_reply(*authenticated, readline::Clock::now()))
+    else if (
+        std::optional<readline::BashLineMessage> reply =
+            line_access_.handle_reply(*authenticated, readline::Clock::now()))
     {
         outcome_ = line_outcome::Line{.message = std::move(*reply)};
     }

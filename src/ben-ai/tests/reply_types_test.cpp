@@ -70,15 +70,16 @@ TEST(LocalStandIn, RepeatsTheQuestionWithTwoFixedChoices)
     EXPECT_EQ(stand_in.source(), ReplySource(reply_source::LocalStandIn{}));
     const ben::ai::ReplyResult reply = stand_in.reply(ChatRequest("where am I?"));
     ASSERT_TRUE(reply.has_value());
-    EXPECT_EQ(*reply, (Reply{
-                          .source = reply_source::LocalStandIn{},
-                          .text = "You asked: where am I?",
-                          .choices =
-                              {
-                                  CommandChoice{.label = "Show the current directory", .command = "pwd"},
-                                  CommandChoice{.label = "List files, including hidden ones", .command = "ls -la"},
-                              },
-                      }));
+    EXPECT_EQ(
+        *reply, (Reply{
+                    .source = reply_source::LocalStandIn{},
+                    .text = "You asked: where am I?",
+                    .choices =
+                        {
+                            CommandChoice{.label = "Show the current directory", .command = "pwd"},
+                            CommandChoice{.label = "List files, including hidden ones", .command = "ls -la"},
+                        },
+                }));
 }
 
 TEST(LocalStandIn, WaitsBeforeAnswering)

@@ -85,8 +85,10 @@ public:
     // Once `stop` is requested, nothing more is sent: a transfer that has not started does
     // not start, and one in progress ends soon after, while connecting or waiting for data,
     // with `kStoppedMessage`.
-    [[nodiscard]] virtual std::expected<int, TransportError> send(const HttpRequest& request, const BodySink& sink,
-                                                                  std::stop_token stop) const = 0;
+    [[nodiscard]] virtual std::expected<int, TransportError> send(
+        const HttpRequest& request,
+        const BodySink& sink,
+        std::stop_token stop) const = 0;
 
 protected:
     Transport() = default;

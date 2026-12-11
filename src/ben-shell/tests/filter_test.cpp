@@ -82,9 +82,10 @@ TEST(MessageFilter, OtherOscSequencesPassThrough)
 
 TEST(MessageFilter, MessageTerminatedByBelIsRemoved)
 {
-    expect_all_splits("before\x1b]7777;line=6c73;point=2\x07"
-                      "after",
-                      "beforeafter", {"line=6c73;point=2"});
+    expect_all_splits(
+        "before\x1b]7777;line=6c73;point=2\x07"
+        "after",
+        "beforeafter", {"line=6c73;point=2"});
 }
 
 TEST(MessageFilter, MessageTerminatedByStIsRemoved)

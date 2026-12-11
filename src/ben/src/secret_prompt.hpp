@@ -125,8 +125,8 @@ public:
     [[nodiscard]] std::expected<void, std::string> start();
 
     // Waits for input, for at most `wait` when given. The error is a message to show.
-    [[nodiscard]] std::expected<TerminalInput, std::string>
-    read(std::optional<std::chrono::milliseconds> wait = std::nullopt) const;
+    [[nodiscard]] std::expected<TerminalInput, std::string> read(
+        std::optional<std::chrono::milliseconds> wait = std::nullopt) const;
 
     // The cancelling signal recorded since `start`, or 0.
     [[nodiscard]] int signal() const;

@@ -92,8 +92,9 @@ struct Harness
 
     Core core()
     {
-        return Core(PtyWriter::start(bash.write_end.get()).value(), screen.write_end.get(), std::move(token),
-                    readline::LineAccess(commands));
+        return Core(
+            PtyWriter::start(bash.write_end.get()).value(), screen.write_end.get(), std::move(token),
+            readline::LineAccess(commands));
     }
 };
 
@@ -144,8 +145,9 @@ TEST(Core, AGenuineReplyCompletesTheRequestWhileOutputIsDisplayed)
     const std::string genuine = "token=" + harness.hex + ";request=1;line=6c73;point=2";
     run(core, {output("before ", {forged}), output("after", {genuine}), event::OutputClosed{}});
 
-    EXPECT_EQ(core.outcome(),
-              (LineOutcome{line_outcome::Line{.message = BashLineMessage{.request = 1, .line = "ls", .cursor = 2}}}));
+    EXPECT_EQ(
+        core.outcome(),
+        (LineOutcome{line_outcome::Line{.message = BashLineMessage{.request = 1, .line = "ls", .cursor = 2}}}));
     EXPECT_EQ(drain(harness.screen), "before after");
     EXPECT_EQ(drain(harness.bash, 2, 5s), readline::kReadTrigger);
     EXPECT_EQ(ben::shell::testing::read_file(harness.commands), harness.hex + " read 1\n");
@@ -202,8 +204,9 @@ TEST(Core, AClosedWriterIsAKeyNotSentAndSuspendsRequests)
     }
     ASSERT_FALSE(writer.send("x"));
 
-    Core core(std::move(writer), harness.screen.write_end.get(), std::move(harness.token),
-              readline::LineAccess(harness.commands));
+    Core core(
+        std::move(writer), harness.screen.write_end.get(), std::move(harness.token),
+        readline::LineAccess(harness.commands));
     const auto first = core.start_read(1s);
     ASSERT_FALSE(first.has_value());
     EXPECT_TRUE(std::holds_alternative<readline::line_error::KeyNotSent>(first.error()));
@@ -242,8 +245,9 @@ TEST(Core, AScreenThatCannotBeWrittenEndsTheLoopWithAnError)
 {
     Harness harness;
     const FileDescriptor read_only(::open("/dev/null", O_RDONLY | O_CLOEXEC));
-    Core core(PtyWriter::start(harness.bash.write_end.get()).value(), read_only.get(), std::move(harness.token),
-              readline::LineAccess(harness.commands));
+    Core core(
+        PtyWriter::start(harness.bash.write_end.get()).value(), read_only.get(), std::move(harness.token),
+        readline::LineAccess(harness.commands));
     EventQueue queue(kEventCapacity);
     queue.push(output("text"));
     queue.close();
@@ -345,11 +349,12 @@ public:
         std::unique_lock lock(mutex_);
         requests_.push_back(request.message());
         changed_.notify_all();
-        changed_.wait_for(lock, support::kWaitLimit,
-                          [this]
-                          {
-                              return releases_ > 0;
-                          });
+        changed_.wait_for(
+            lock, support::kWaitLimit,
+            [this]
+            {
+                return releases_ > 0;
+            });
         if (releases_ > 0)
         {
             --releases_;
@@ -370,11 +375,12 @@ public:
     bool wait_for_requests(std::size_t count) const
     {
         std::unique_lock lock(mutex_);
-        return changed_.wait_for(lock, support::kWaitLimit,
-                                 [&]
-                                 {
-                                     return requests_.size() >= count;
-                                 });
+        return changed_.wait_for(
+            lock, support::kWaitLimit,
+            [&]
+            {
+                return requests_.size() >= count;
+            });
     }
 
     [[nodiscard]] std::vector<std::string> requests() const
@@ -562,9 +568,11 @@ TEST(ChatCore, AReplyForAnyButThePendingQuestionIsIgnored)
     // Replies to no question, or to one that was never asked.
     for (const std::uint64_t id : {std::uint64_t{0}, std::uint64_t{2}, std::uint64_t{99}})
     {
-        core.push(event::Reply{
-            .id = id,
-            .result = ai::Reply{.source = ai::reply_source::LocalStandIn{}, .text = "stale answer", .choices = {}}});
+        core.push(
+            event::Reply{
+                .id = id,
+                .result =
+                    ai::Reply{.source = ai::reply_source::LocalStandIn{}, .text = "stale answer", .choices = {}}});
     }
     std::size_t before = core.shown().size();
     core.type("x");

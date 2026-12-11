@@ -213,13 +213,14 @@ TEST(MenuLines, ALongListShowsTheChoicesInViewAndThePosition)
     }
     MenuSelection selection(10, 9);
     const std::vector<MenuLine> lines = menu_lines("Choose a model:", labels, selection, {.rows = 5, .columns = 80});
-    EXPECT_EQ(lines, (std::vector<MenuLine>{
-                         {.text = "Choose a model:", .highlighted = false},
-                         {.text = "  Model 7", .highlighted = false},
-                         {.text = "  Model 8", .highlighted = false},
-                         {.text = "> Model 9", .highlighted = true},
-                         {.text = "Up/Down: move, Enter: choose, Esc: back  (10 of 10)", .highlighted = false},
-                     }));
+    EXPECT_EQ(
+        lines, (std::vector<MenuLine>{
+                   {.text = "Choose a model:", .highlighted = false},
+                   {.text = "  Model 7", .highlighted = false},
+                   {.text = "  Model 8", .highlighted = false},
+                   {.text = "> Model 9", .highlighted = true},
+                   {.text = "Up/Down: move, Enter: choose, Esc: back  (10 of 10)", .highlighted = false},
+               }));
     EXPECT_EQ(selection.top(), 7U);
 }
 
@@ -228,12 +229,13 @@ TEST(MenuLines, EveryLineFitsANarrowTerminal)
     MenuSelection selection(2, 0);
     const std::vector<MenuLine> lines =
         menu_lines("Choose a model for Chat:", {"A very long model name", "B"}, selection, {.rows = 24, .columns = 12});
-    EXPECT_EQ(lines, (std::vector<MenuLine>{
-                         {.text = "Choose a mo", .highlighted = false},
-                         {.text = "> A very lo", .highlighted = true},
-                         {.text = "  B", .highlighted = false},
-                         {.text = "Up/Down: mo", .highlighted = false},
-                     }));
+    EXPECT_EQ(
+        lines, (std::vector<MenuLine>{
+                   {.text = "Choose a mo", .highlighted = false},
+                   {.text = "> A very lo", .highlighted = true},
+                   {.text = "  B", .highlighted = false},
+                   {.text = "Up/Down: mo", .highlighted = false},
+               }));
 }
 
 TEST(MenuKeys, MoveOrEndTheMenu)

@@ -219,8 +219,9 @@ private:
 
     // The conversation, the latest reply's choices and the waiting line, as screen lines,
     // and with the list focused, the line of the highlighted choice's label.
-    [[nodiscard]] std::pair<std::vector<std::string>, std::optional<std::size_t>>
-    conversation_lines(std::size_t cols, std::string_view waiting) const;
+    [[nodiscard]] std::pair<std::vector<std::string>, std::optional<std::size_t>> conversation_lines(
+        std::size_t cols,
+        std::string_view waiting) const;
 
     // The highlighted choice shown whole: its label, then its command exactly, broken only at
     // the screen's edge, or why it cannot be placed.

@@ -52,8 +52,9 @@ TEST(BashVersion, StartupErrorsNameTheProblemAndTheMinimum)
     const auto result = check_bash_version(old_bash.string());
     std::filesystem::remove(old_bash);
     ASSERT_FALSE(result.has_value()) << "bash 3.2 is too old";
-    EXPECT_EQ(to_string(result.error()), "bash 3.2.57(1)-release is too old. Ben needs bash 4.4 or later. "
-                                         "Install a newer bash and put it first on PATH.");
+    EXPECT_EQ(
+        to_string(result.error()), "bash 3.2.57(1)-release is too old. Ben needs bash 4.4 or later. "
+                                   "Install a newer bash and put it first on PATH.");
 
     const auto installed = check_bash_version("bash");
     ASSERT_TRUE(installed.has_value()) << "the installed bash should be supported";

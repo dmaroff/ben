@@ -45,9 +45,11 @@ TEST(Prompt, BashReportsPromptThenStartThenPromptAndForgeriesAreRejected)
 TEST(Prompt, AScalarPromptCommandAndPs0KeepWorkingBeforeBensHook)
 {
     // The user's hook ends in `;`, which breaks a hook joined on with another `;`.
-    IntegratedBash bash(std::string("PROMPT_COMMAND='echo \"user-hook last=$?\";'\n"
-                                    "PS0='[ps0-marker]'\n"
-                                    "PS1='ps1-last=$? $ '\n"));
+    IntegratedBash bash(
+        std::string(
+            "PROMPT_COMMAND='echo \"user-hook last=$?\";'\n"
+            "PS0='[ps0-marker]'\n"
+            "PS1='ps1-last=$? $ '\n"));
     bash.type("false\r");
 
     // PS0 is shown, then Ben's start message; the user's hook sees the status of `false`,

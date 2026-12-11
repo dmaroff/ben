@@ -176,8 +176,10 @@ private:
     }
 
     // A menu, with Esc going to `back`.
-    std::expected<MenuOutcome, std::string> menu(std::string_view title, const std::vector<std::string>& labels,
-                                                 std::size_t selected)
+    std::expected<MenuOutcome, std::string> menu(
+        std::string_view title,
+        const std::vector<std::string>& labels,
+        std::size_t selected)
     {
         std::expected<MenuResult, std::string> result = io_.choose(title, labels, selected);
         if (!result)
@@ -326,8 +328,8 @@ private:
         if (const auto* error = std::get_if<ben::ai::ProviderError>(&verification))
         {
             messages_ << "The test did not work: " << error->message << '\n' << std::flush;
-            return recover({Next::TryAgain, Next::ChooseModel, Next::EnterKey, Next::Cancel}, Step::Verify,
-                           Step::Model);
+            return recover(
+                {Next::TryAgain, Next::ChooseModel, Next::EnterKey, Next::Cancel}, Step::Verify, Step::Model);
         }
         return save();
     }
@@ -356,28 +358,34 @@ private:
             }
             if (!saved)
             {
-                return std::unexpected(std::format("the test worked, but the provider and model could not be saved: "
-                                                   "{}. Setup is not complete.",
-                                                   to_string(saved.error())));
+                return std::unexpected(
+                    std::format(
+                        "the test worked, but the provider and model could not be saved: "
+                        "{}. Setup is not complete.",
+                        to_string(saved.error())));
             }
         }
         if (key_entered_)
         {
             if (std::expected<void, StoreError> stored = store_.set(*key_); !stored)
             {
-                return std::unexpected(std::format("the test worked, but the API key could not be saved: {}. Setup "
-                                                   "is not complete.",
-                                                   to_string(stored.error())));
+                return std::unexpected(
+                    std::format(
+                        "the test worked, but the API key could not be saved: {}. Setup "
+                        "is not complete.",
+                        to_string(stored.error())));
             }
         }
         messages_ << "Setup complete. The API key is saved in the OS credential store, and the provider and model in "
                   << path_.string() << ".\n"
                   << std::flush;
-        return SetupResult(setup_result::Completed{.settings = ben::shell::ChatSettings{
-                                                       .provider = ben::shell::ChatProvider::Anthropic,
-                                                       .model = *model_,
-                                                       .api_key = *key_,
-                                                   }});
+        return SetupResult(
+            setup_result::Completed{
+                .settings = ben::shell::ChatSettings{
+                    .provider = ben::shell::ChatProvider::Anthropic,
+                    .model = *model_,
+                    .api_key = *key_,
+                }});
     }
 
     // Offers `choices` after a failure. Trying again goes to `retry`, and Esc to `back`.
@@ -435,14 +443,17 @@ private:
 
 } // namespace
 
-std::expected<SetupResult, std::string> run_setup(const std::filesystem::path& path, KeyStore& store, const SetupIo& io,
-                                                  std::ostream& messages)
+std::expected<SetupResult, std::string> run_setup(
+    const std::filesystem::path& path,
+    KeyStore& store,
+    const SetupIo& io,
+    std::ostream& messages)
 {
     return Setup(path, store, io, messages).run();
 }
 
-std::expected<std::optional<Interrupted>, std::string>
-run_until_cancelled(const std::function<void(std::stop_token)>& work)
+std::expected<std::optional<Interrupted>, std::string> run_until_cancelled(
+    const std::function<void(std::stop_token)>& work)
 {
     RawTerminal terminal;
     if (!terminal.is_open() || !terminal.start())
@@ -551,11 +562,12 @@ Verification verify_until_cancelled(ben::ai::AnthropicProvider& provider)
         [&provider, &reply](std::stop_token stop)
         {
             // Runs at once if the stop came first, so nothing is sent then.
-            const std::stop_callback stop_provider(stop,
-                                                   [&provider]
-                                                   {
-                                                       provider.stop();
-                                                   });
+            const std::stop_callback stop_provider(
+                stop,
+                [&provider]
+                {
+                    provider.stop();
+                });
             reply = provider.reply(ben::ai::ChatRequest(std::string(kTestQuestion)));
         });
     if (!waited)
@@ -597,9 +609,13 @@ bool can_run_setup()
     return ::isatty(STDIN_FILENO) == 1 && ::isatty(STDOUT_FILENO) == 1 && RawTerminal().is_open();
 }
 
-int launch_or_set_up(const std::expected<std::filesystem::path, ConfigError>& path, KeyStore& store,
-                     const std::optional<SetupIo>& setup, const ShellStarter& start_shell, std::ostream& messages,
-                     std::ostream& errors)
+int launch_or_set_up(
+    const std::expected<std::filesystem::path, ConfigError>& path,
+    KeyStore& store,
+    const std::optional<SetupIo>& setup,
+    const ShellStarter& start_shell,
+    std::ostream& messages,
+    std::ostream& errors)
 {
     if (!setup || !path)
     {

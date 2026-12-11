@@ -121,10 +121,11 @@ std::expected<std::vector<std::string>, EmbeddingError> names(const OrtApi* api,
     for (std::size_t index = 0; index < count; ++index)
     {
         char* name = nullptr;
-        if (auto ok = check(api,
-                            inputs ? api->SessionGetInputName(session, index, allocator, &name)
-                                   : api->SessionGetOutputName(session, index, allocator, &name),
-                            "read the model's input or output names");
+        if (auto ok = check(
+                api,
+                inputs ? api->SessionGetInputName(session, index, allocator, &name)
+                       : api->SessionGetOutputName(session, index, allocator, &name),
+                "read the model's input or output names");
             !ok)
         {
             return std::unexpected(ok.error());
@@ -168,8 +169,9 @@ Embedder::Embedder(Embedder&&) noexcept = default;
 Embedder& Embedder::operator=(Embedder&&) noexcept = default;
 Embedder::~Embedder() = default;
 
-std::expected<Embedder, EmbeddingError> Embedder::load(const std::filesystem::path& runtime_library,
-                                                       const std::filesystem::path& model_dir)
+std::expected<Embedder, EmbeddingError> Embedder::load(
+    const std::filesystem::path& runtime_library,
+    const std::filesystem::path& model_dir)
 {
     // The model files first, so a missing file is reported before the runtime is loaded.
     auto model = read_file(model_dir / "model_quantized.onnx");
@@ -225,8 +227,10 @@ std::expected<Embedder, EmbeddingError> Embedder::load(const std::filesystem::pa
     const OrtApi* api = api_base->GetApi(ORT_API_VERSION);
     if (api == nullptr)
     {
-        return failure(std::format("ONNX Runtime {} does not support API version {}, which Ben needs",
-                                   api_base->GetVersionString(), ORT_API_VERSION));
+        return failure(
+            std::format(
+                "ONNX Runtime {} does not support API version {}, which Ben needs", api_base->GetVersionString(),
+                ORT_API_VERSION));
     }
 
     auto runtime = std::make_unique<Runtime>(Runtime{
@@ -251,8 +255,8 @@ std::expected<Embedder, EmbeddingError> Embedder::load(const std::filesystem::pa
         return std::unexpected(ok.error());
     }
     const OrtOwned<OrtSessionOptions> options{raw_options, release};
-    if (auto ok = check(api, api->SetSessionGraphOptimizationLevel(options.get(), ORT_ENABLE_ALL),
-                        "set the optimization level");
+    if (auto ok = check(
+            api, api->SetSessionGraphOptimizationLevel(options.get(), ORT_ENABLE_ALL), "set the optimization level");
         !ok)
     {
         return std::unexpected(ok.error());
@@ -268,9 +272,9 @@ std::expected<Embedder, EmbeddingError> Embedder::load(const std::filesystem::pa
     }
 
     OrtSession* session = nullptr;
-    if (auto ok =
-            check(api, api->CreateSessionFromArray(environment, model->data(), model->size(), options.get(), &session),
-                  "load the model");
+    if (auto ok = check(
+            api, api->CreateSessionFromArray(environment, model->data(), model->size(), options.get(), &session),
+            "load the model");
         !ok)
     {
         return std::unexpected(ok.error());
@@ -360,11 +364,12 @@ std::expected<std::vector<float>, EmbeddingError> Embedder::embed(std::string_vi
     const auto add_input = [&](const char* name, std::vector<std::int64_t>& data) -> std::expected<void, EmbeddingError>
     {
         OrtValue* tensor = nullptr;
-        if (auto ok = check(api,
-                            api->CreateTensorWithDataAsOrtValue(
-                                runtime_->memory.get(), data.data(), data.size() * sizeof(std::int64_t), shape.data(),
-                                shape.size(), ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &tensor),
-                            "create an input tensor");
+        if (auto ok = check(
+                api,
+                api->CreateTensorWithDataAsOrtValue(
+                    runtime_->memory.get(), data.data(), data.size() * sizeof(std::int64_t), shape.data(), shape.size(),
+                    ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &tensor),
+                "create an input tensor");
             !ok)
         {
             return ok;
@@ -396,10 +401,12 @@ std::expected<std::vector<float>, EmbeddingError> Embedder::embed(std::string_vi
 
     const char* output_name = runtime_->output_name.c_str();
     OrtValue* raw_output = nullptr;
-    if (auto ok = check(api,
-                        api->Run(runtime_->session.get(), nullptr, input_names.data(), inputs.data(), inputs.size(),
-                                 &output_name, 1, &raw_output),
-                        "run the model");
+    if (auto ok = check(
+            api,
+            api->Run(
+                runtime_->session.get(), nullptr, input_names.data(), inputs.data(), inputs.size(), &output_name, 1,
+                &raw_output),
+            "run the model");
         !ok)
     {
         return std::unexpected(ok.error());

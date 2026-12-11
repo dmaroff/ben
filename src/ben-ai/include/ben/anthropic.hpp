@@ -50,8 +50,12 @@ public:
     AnthropicProvider(std::optional<ApiKey> api_key, std::string model, std::uint32_t max_tokens);
 
     // With a transport and an overall time limit of the caller's choosing, for tests.
-    AnthropicProvider(std::optional<ApiKey> api_key, std::string model, std::uint32_t max_tokens,
-                      std::unique_ptr<const Transport> transport, std::chrono::milliseconds request_timeout);
+    AnthropicProvider(
+        std::optional<ApiKey> api_key,
+        std::string model,
+        std::uint32_t max_tokens,
+        std::unique_ptr<const Transport> transport,
+        std::chrono::milliseconds request_timeout);
 
     // Defined where `Transport` is complete, so `unique_ptr` can destroy it.
     ~AnthropicProvider() override;
@@ -110,7 +114,9 @@ using ModelListResult = std::expected<std::vector<ModelInfo>, ProviderError>;
 [[nodiscard]] ModelListResult list_anthropic_models(const ApiKey& api_key, std::stop_token stop = {});
 
 // The same, through `transport`, for tests.
-[[nodiscard]] ModelListResult list_anthropic_models(const ApiKey& api_key, const Transport& transport,
-                                                    std::stop_token stop = {});
+[[nodiscard]] ModelListResult list_anthropic_models(
+    const ApiKey& api_key,
+    const Transport& transport,
+    std::stop_token stop = {});
 
 } // namespace ben::ai

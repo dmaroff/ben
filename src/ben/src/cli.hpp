@@ -121,8 +121,9 @@ using Command =
 // The settings for a launch, or what to tell the user instead: a broken settings file, or
 // each missing setting, with the command that sets it up. The `local` provider needs no
 // key, so the credential store is not read for it.
-[[nodiscard]] std::expected<ben::shell::ChatSettings, std::vector<std::string>>
-launch_settings(const std::expected<std::filesystem::path, ConfigError>& path, const KeyStore& store);
+[[nodiscard]] std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_settings(
+    const std::expected<std::filesystem::path, ConfigError>& path,
+    const KeyStore& store);
 
 // Starts the shell session with the settings, as `ben::shell::run` does. The error is the
 // message for the user. A parameter of `launch`, so tests can stand in for the shell.
@@ -131,12 +132,17 @@ using ShellStarter = std::function<std::expected<void, std::string>(const ben::s
 // Plain `ben`: checks the settings as `launch_settings` does and reports each problem, so
 // bash never starts without them (CFG-1). Then starts the shell with `start_shell`, and
 // reports its error, if any. Returns the exit status.
-[[nodiscard]] int launch(const std::expected<std::filesystem::path, ConfigError>& path, const KeyStore& store,
-                         const ShellStarter& start_shell, std::ostream& errors);
+[[nodiscard]] int launch(
+    const std::expected<std::filesystem::path, ConfigError>& path,
+    const KeyStore& store,
+    const ShellStarter& start_shell,
+    std::ostream& errors);
 
 // Starts the shell with `settings` and reports its error, if any. Returns the exit status.
-[[nodiscard]] int start_session(const ben::shell::ChatSettings& settings, const ShellStarter& start_shell,
-                                std::ostream& errors);
+[[nodiscard]] int start_session(
+    const ben::shell::ChatSettings& settings,
+    const ShellStarter& start_shell,
+    std::ostream& errors);
 
 // `ben get api-key`: whether a key is saved, and at most its last four characters, so the
 // user can tell which key it is. Never the whole key.
@@ -152,7 +158,11 @@ using KeyReader = std::function<std::expected<Outcome, std::string>()>;
 
 // Runs `get` or `set` on the settings file at `path`, with `input` for a value Ben asks for.
 // Returns the exit status. The other commands are the caller's, and give 0 here.
-[[nodiscard]] int configure(const Command& command, const std::filesystem::path& path, std::istream& input,
-                            std::ostream& output, std::ostream& errors);
+[[nodiscard]] int configure(
+    const Command& command,
+    const std::filesystem::path& path,
+    std::istream& input,
+    std::ostream& output,
+    std::ostream& errors);
 
 } // namespace ben::app

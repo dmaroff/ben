@@ -92,8 +92,10 @@ std::string load_error(const fs::path& path)
 }
 
 // Writes `before`, sets each property in turn, and returns the file's text after.
-std::string after_setting(const fs::path& path, std::string_view before,
-                          const std::vector<std::pair<Property, std::string_view>>& changes)
+std::string after_setting(
+    const fs::path& path,
+    std::string_view before,
+    const std::vector<std::pair<Property, std::string_view>>& changes)
 {
     write(path, before);
     for (const auto& [property, value] : changes)
@@ -240,11 +242,14 @@ TEST(ConfigFile, ANewSettingGoesOnTheLineAfterTheLastOne)
     }
 
     // After the setting that comes last in the file, whichever property it is.
-    EXPECT_EQ(after_setting(path, "default-model = \"a\"\n# x\n", {{Property::Provider, "local"}}),
-              "default-model = \"a\"\nprovider = \"local\"\n# x\n");
-    EXPECT_EQ(after_setting(path, "# top\nprovider = \"local\" # p\n\n# mid\ndefault-model = \"a\"  # m\n# bottom\n",
-                            {{Property::DefaultModel, "b"}, {Property::Provider, "anthropic"}}),
-              "# top\nprovider = \"anthropic\" # p\n\n# mid\ndefault-model = \"b\"  # m\n# bottom\n");
+    EXPECT_EQ(
+        after_setting(path, "default-model = \"a\"\n# x\n", {{Property::Provider, "local"}}),
+        "default-model = \"a\"\nprovider = \"local\"\n# x\n");
+    EXPECT_EQ(
+        after_setting(
+            path, "# top\nprovider = \"local\" # p\n\n# mid\ndefault-model = \"a\"  # m\n# bottom\n",
+            {{Property::DefaultModel, "b"}, {Property::Provider, "anthropic"}}),
+        "# top\nprovider = \"anthropic\" # p\n\n# mid\ndefault-model = \"b\"  # m\n# bottom\n");
 }
 
 TEST(ConfigFile, ProblemsAreReportedInTheOrderTheyAreWritten)
@@ -342,9 +347,10 @@ TEST(ConfigFile, RefusesToSaveThroughALink)
     const auto saved = file->set(Property::Provider, "anthropic");
     ASSERT_FALSE(saved.has_value());
     EXPECT_EQ(saved.error(), ConfigError(config_error::SymbolicLink{.path = link}));
-    EXPECT_EQ(to_string(saved.error()),
-              link.string() + " is a symbolic link, and Ben does not save settings through links, so nothing was "
-                              "saved. Replace the link with the file it points to.");
+    EXPECT_EQ(
+        to_string(saved.error()),
+        link.string() + " is a symbolic link, and Ben does not save settings through links, so nothing was "
+                        "saved. Replace the link with the file it points to.");
     EXPECT_TRUE(fs::is_symlink(link));
     EXPECT_EQ(read(target), "provider = \"local\"\n");
     // The value in memory is unchanged too.
@@ -390,8 +396,9 @@ TEST(Property, NamesAndChecks)
     EXPECT_EQ(property_names(), "provider, default-model");
     EXPECT_TRUE(check(Property::Provider, "local").has_value());
     EXPECT_EQ(check(Property::Provider, "Local").error(), "`provider` must be `anthropic` or `local`");
-    EXPECT_EQ(check(Property::DefaultModel, "a b").error(),
-              "`default-model` may hold only letters, digits, `-`, `.` and `_`");
+    EXPECT_EQ(
+        check(Property::DefaultModel, "a b").error(),
+        "`default-model` may hold only letters, digits, `-`, `.` and `_`");
 }
 
 TEST(ConfigFile, ASaveCreatesMissingDirectoriesOnlyTheUserCanUse)

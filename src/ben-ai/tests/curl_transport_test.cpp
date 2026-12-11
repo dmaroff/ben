@@ -472,9 +472,10 @@ TEST(CurlTransport, ARefusedConnectionIsAnOperatingSystemError)
         port = free_port;
     }
     Received received;
-    const auto sent = CurlTransport(test_settings())
-                          .send(request_to(std::format("http://127.0.0.1:{}/v1/messages", port)), collect(received),
-                                std::stop_token{});
+    const auto sent =
+        CurlTransport(test_settings())
+            .send(
+                request_to(std::format("http://127.0.0.1:{}/v1/messages", port)), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, std::nullopt);
     EXPECT_EQ(sent.error().message, "io: Connection refused (os error 111)");
@@ -599,12 +600,13 @@ TEST(CurlTransport, AStopEndsATransferWhoseResponseHasStarted)
     settings.idle_timeout = 60s;
     settings.request_timeout = 120s;
     std::atomic<bool> started = false;
-    BackgroundPost post(settings, request_to(server.url()),
-                        [&started](int /*status*/, std::string_view /*piece*/)
-                        {
-                            started = true;
-                            return true;
-                        });
+    BackgroundPost post(
+        settings, request_to(server.url()),
+        [&started](int /*status*/, std::string_view /*piece*/)
+        {
+            started = true;
+            return true;
+        });
     const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (!started && std::chrono::steady_clock::now() < deadline)
     {
@@ -677,8 +679,10 @@ public:
     {
     }
 
-    [[nodiscard]] std::expected<int, ben::ai::TransportError>
-    send(const HttpRequest& request, const ben::ai::BodySink& sink, std::stop_token stop) const override
+    [[nodiscard]] std::expected<int, ben::ai::TransportError> send(
+        const HttpRequest& request,
+        const ben::ai::BodySink& sink,
+        std::stop_token stop) const override
     {
         HttpRequest redirected = request;
         redirected.url = url_;
@@ -699,9 +703,9 @@ TEST(CurlTransport, StoppingTheProviderEndsARequestToAServerThatNeverAnswers)
         {
             wait_for_close(fd);
         });
-    ben::ai::AnthropicProvider provider(ben::ai::ApiKey::create("sk-ant-test-key-not-real").value(), "claude-test",
-                                        ben::ai::kDefaultMaxTokens,
-                                        std::make_unique<const LoopbackTransport>(server.url()), 120s);
+    ben::ai::AnthropicProvider provider(
+        ben::ai::ApiKey::create("sk-ant-test-key-not-real").value(), "claude-test", ben::ai::kDefaultMaxTokens,
+        std::make_unique<const LoopbackTransport>(server.url()), 120s);
     std::optional<ben::ai::ReplyResult> result;
     std::jthread worker(
         [&]

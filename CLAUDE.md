@@ -74,6 +74,20 @@ public:
     }
 };
 ```
+**Function Parameters**
+- Applies to declarations and definitions of functions, methods and constructors.
+- A parameter list that fits within the 120-column limit stays on one line, including the zero- and one-parameter cases.
+- When a declaration does not fit, break immediately after the opening parenthesis, put each parameter on its own line (indented four spaces), and close the parenthesis directly after the last parameter, not on a line of its own.
+- Allman braces and four-space indentation are unchanged. `.clang-format` enforces this; a call that does not fit also breaks after its opening parenthesis, with its arguments packed.
+
+```cpp
+[[nodiscard]] std::expected<SetupResult, std::string> run_setup(
+    const std::filesystem::path& path,
+    KeyStore& store,
+    const SetupIo& io,
+    std::ostream& messages);
+```
+
 - Introduce unit tests incrementally, with GoogleTest.
 
 ## Learning Expectations

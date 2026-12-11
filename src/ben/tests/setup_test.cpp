@@ -265,13 +265,16 @@ TEST(Setup, AFirstRunChoosesTestsAndSavesEverything)
     EXPECT_EQ(fake.menus[1].selected, 1U);
     EXPECT_EQ(fake.prompts, std::vector<std::string>{"Anthropic API key (input is hidden; Enter alone goes back): "});
     EXPECT_EQ(fake.listed_with, std::vector<std::string>{std::string(kNewKey)});
-    EXPECT_EQ(fake.verified_with,
-              (std::vector<std::pair<std::string, std::string>>{{std::string(kNewKey), "claude-haiku-5-5"}}));
-    EXPECT_EQ(messages.str(), std::format("Reading the models this key may use...\n"
-                                          "Testing selected model...\n"
-                                          "Setup complete. The API key is saved in the OS credential store, and the "
-                                          "provider and model in {}.\n",
-                                          dir.settings().string()));
+    EXPECT_EQ(
+        fake.verified_with,
+        (std::vector<std::pair<std::string, std::string>>{{std::string(kNewKey), "claude-haiku-5-5"}}));
+    EXPECT_EQ(
+        messages.str(), std::format(
+                            "Reading the models this key may use...\n"
+                            "Testing selected model...\n"
+                            "Setup complete. The API key is saved in the OS credential store, and the "
+                            "provider and model in {}.\n",
+                            dir.settings().string()));
 }
 
 TEST(Setup, TheSavedKeyCanBeKeptAndTheSavedModelIsHighlighted)
@@ -346,8 +349,10 @@ TEST(Setup, EscGoesBackAStepAndCancelsFromTheFirst)
     {
         titles.push_back(shown.title);
     }
-    EXPECT_EQ(titles, (std::vector<std::string>{"Choose an AI provider:", "API key:", "API key:", "Choose a model:",
-                                                "API key:", "Choose an AI provider:"}));
+    EXPECT_EQ(
+        titles, (std::vector<std::string>{
+                    "Choose an AI provider:", "API key:", "API key:", "Choose a model:", "API key:",
+                    "Choose an AI provider:"}));
     EXPECT_EQ(fake.prompts.size(), 2U);
     EXPECT_TRUE(fake.verified_with.empty());
     EXPECT_EQ(saved_key(store), kSavedKey) << "unchanged";
@@ -479,14 +484,16 @@ TEST(Setup, AFailedModelListOffersToTryAgainOrUseAnotherKey)
 
     EXPECT_EQ(settings.api_key->secret(), kOtherKey);
     EXPECT_EQ(settings.model, "claude-opus-5-5");
-    EXPECT_EQ(fake.listed_with,
-              (std::vector<std::string>{std::string(kNewKey), std::string(kNewKey), std::string(kOtherKey)}));
+    EXPECT_EQ(
+        fake.listed_with,
+        (std::vector<std::string>{std::string(kNewKey), std::string(kNewKey), std::string(kOtherKey)}));
     EXPECT_EQ(fake.menus[1].title, "What next?");
-    EXPECT_EQ(fake.menus[1].labels,
-              (std::vector<std::string>{"Try again", "Enter a different API key", "Cancel setup"}));
+    EXPECT_EQ(
+        fake.menus[1].labels, (std::vector<std::string>{"Try again", "Enter a different API key", "Cancel setup"}));
     const std::string shown = messages.str();
-    EXPECT_NE(shown.find("Could not read the models: could not reach Anthropic: Could not resolve host\n"),
-              std::string::npos);
+    EXPECT_NE(
+        shown.find("Could not read the models: could not reach Anthropic: Could not resolve host\n"),
+        std::string::npos);
     EXPECT_NE(shown.find("Could not read the models: Anthropic rejected the API key (401)\n"), std::string::npos);
     EXPECT_EQ(shown.find(kNewKey), std::string::npos);
     EXPECT_EQ(shown.find(kOtherKey), std::string::npos);
@@ -499,8 +506,9 @@ TEST(Setup, EscAfterAFailedModelListGoesBackToTheKey)
     FakeIo fake;
     fake.menu_answers = {chosen(0), menu_result::Back{}, chosen(2)};
     fake.key_answers = {entered(kNewKey), entered(kOtherKey)};
-    fake.model_answers = {ProviderError{.message = "Anthropic is rate limiting or overloaded (529); try again later"},
-                          ProviderError{.message = "Anthropic rejected the API key (401)"}};
+    fake.model_answers = {
+        ProviderError{.message = "Anthropic is rate limiting or overloaded (529); try again later"},
+        ProviderError{.message = "Anthropic rejected the API key (401)"}};
     std::ostringstream messages;
 
     const auto result = run_setup(dir.settings(), store, fake.io(), messages);
@@ -526,9 +534,11 @@ TEST(Setup, NoCompatibleModelOffersAnotherKeyOrCancelling)
     ASSERT_TRUE(result.has_value()) << result.error();
     EXPECT_TRUE(std::holds_alternative<setup_result::Cancelled>(*result));
     EXPECT_EQ(fake.menus[1].labels, (std::vector<std::string>{"Enter a different API key", "Cancel setup"}));
-    EXPECT_NE(messages.str().find("None of the models this key may use supports structured outputs, which Ben "
-                                  "needs.\n"),
-              std::string::npos);
+    EXPECT_NE(
+        messages.str().find(
+            "None of the models this key may use supports structured outputs, which Ben "
+            "needs.\n"),
+        std::string::npos);
     EXPECT_FALSE(fs::exists(dir.settings()));
 }
 
@@ -565,19 +575,24 @@ TEST(Setup, AFailedTestSavesNothingAndOffersEveryWayOn)
 
     EXPECT_EQ(settings.model, "claude-haiku-5-5");
     EXPECT_EQ(settings.api_key->secret(), kOtherKey);
-    EXPECT_EQ(fake.verified_with, (std::vector<std::pair<std::string, std::string>>{
-                                      {std::string(kNewKey), "claude-opus-5-5"},
-                                      {std::string(kNewKey), "claude-opus-5-5"},
-                                      {std::string(kNewKey), "claude-next"},
-                                      {std::string(kOtherKey), "claude-haiku-5-5"},
-                                  }));
-    EXPECT_EQ(fake.menus[2].labels, (std::vector<std::string>{"Try again", "Choose a different model",
-                                                              "Enter a different API key", "Cancel setup"}));
+    EXPECT_EQ(
+        fake.verified_with, (std::vector<std::pair<std::string, std::string>>{
+                                {std::string(kNewKey), "claude-opus-5-5"},
+                                {std::string(kNewKey), "claude-opus-5-5"},
+                                {std::string(kNewKey), "claude-next"},
+                                {std::string(kOtherKey), "claude-haiku-5-5"},
+                            }));
+    EXPECT_EQ(
+        fake.menus[2].labels,
+        (std::vector<std::string>{
+            "Try again", "Choose a different model", "Enter a different API key", "Cancel setup"}));
     // Back at the model menu, the model just tried is highlighted.
     EXPECT_EQ(fake.menus[4].selected, 0U);
-    EXPECT_NE(messages.str().find("The test did not work: Anthropic refused the request (404: model: "
-                                  "claude-opus-5-5)\n"),
-              std::string::npos);
+    EXPECT_NE(
+        messages.str().find(
+            "The test did not work: Anthropic refused the request (404: model: "
+            "claude-opus-5-5)\n"),
+        std::string::npos);
     EXPECT_EQ(saved_key(store), kOtherKey);
 }
 
@@ -653,8 +668,9 @@ TEST(Setup, AKeyThatCannotBeSavedIsReportedAfterTheSettingsAreSaved)
     const auto result = run_setup(dir.settings(), store, fake.io(), messages);
 
     ASSERT_FALSE(result.has_value());
-    EXPECT_EQ(result.error(), "the test worked, but the API key could not be saved: cannot use the OS credential "
-                              "store: the collection is locked. Setup is not complete.");
+    EXPECT_EQ(
+        result.error(), "the test worked, but the API key could not be saved: cannot use the OS credential "
+                        "store: the collection is locked. Setup is not complete.");
     // Saved first, and not undone.
     EXPECT_EQ(read(dir.settings()), "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n");
     EXPECT_EQ(messages.str().find("Setup complete"), std::string::npos);
@@ -764,11 +780,12 @@ bool wait_for_stop(const std::stop_token& stop, std::chrono::milliseconds limit)
     std::mutex mutex;
     std::condition_variable_any changed;
     std::unique_lock lock(mutex);
-    static_cast<void>(changed.wait_for(lock, stop, limit,
-                                       []
-                                       {
-                                           return false;
-                                       }));
+    static_cast<void>(changed.wait_for(
+        lock, stop, limit,
+        []
+        {
+            return false;
+        }));
     return stop.stop_requested();
 }
 
@@ -794,8 +811,9 @@ bool wait_for_stop(const std::stop_token& stop, std::chrono::milliseconds limit)
     }
     else
     {
-        line = std::format("{} {} {} {}\n", *waited ? "interrupted" : "finished", *waited ? (*waited)->signal : 0,
-                           stopped ? 1 : 0, restored ? 1 : 0);
+        line = std::format(
+            "{} {} {} {}\n", *waited ? "interrupted" : "finished", *waited ? (*waited)->signal : 0, stopped ? 1 : 0,
+            restored ? 1 : 0);
     }
     static_cast<void>(::write(report, line.data(), line.size()));
     ::_exit(0);
@@ -858,22 +876,26 @@ std::string run_on_terminal(int work_ms, const std::function<void(int master, pi
 
 TEST(RunUntilCancelled, WorkThatFinishesIsNotInterrupted)
 {
-    EXPECT_EQ(run_on_terminal(50,
-                              [](int /*master*/, pid_t /*child*/)
-                              {
-                              }),
-              "finished 0 0 1\n");
+    EXPECT_EQ(
+        run_on_terminal(
+            50,
+            [](int /*master*/, pid_t /*child*/)
+            {
+            }),
+        "finished 0 0 1\n");
 }
 
 TEST(RunUntilCancelled, CtrlCStopsTheWorkAndRestoresTheTerminal)
 {
     const auto started = std::chrono::steady_clock::now();
-    EXPECT_EQ(run_on_terminal(20'000,
-                              [](int master, pid_t /*child*/)
-                              {
-                                  ASSERT_EQ(::write(master, "\x03", 1), 1);
-                              }),
-              "interrupted 0 1 1\n");
+    EXPECT_EQ(
+        run_on_terminal(
+            20'000,
+            [](int master, pid_t /*child*/)
+            {
+                ASSERT_EQ(::write(master, "\x03", 1), 1);
+            }),
+        "interrupted 0 1 1\n");
     EXPECT_LT(std::chrono::steady_clock::now() - started, 5s);
 }
 
@@ -881,23 +903,27 @@ TEST(RunUntilCancelled, ASignalStopsTheWork)
 {
     for (int signal : {SIGTERM, SIGINT, SIGHUP})
     {
-        EXPECT_EQ(run_on_terminal(20'000,
-                                  [signal](int /*master*/, pid_t child)
-                                  {
-                                      ASSERT_EQ(::kill(child, signal), 0);
-                                  }),
-                  std::format("interrupted {} 1 1\n", signal));
+        EXPECT_EQ(
+            run_on_terminal(
+                20'000,
+                [signal](int /*master*/, pid_t child)
+                {
+                    ASSERT_EQ(::kill(child, signal), 0);
+                }),
+            std::format("interrupted {} 1 1\n", signal));
     }
 }
 
 TEST(RunUntilCancelled, OtherKeysDoNotStopTheWork)
 {
-    EXPECT_EQ(run_on_terminal(300,
-                              [](int master, pid_t /*child*/)
-                              {
-                                  ASSERT_EQ(::write(master, "q\r\x1b", 3), 3);
-                              }),
-              "finished 0 0 1\n");
+    EXPECT_EQ(
+        run_on_terminal(
+            300,
+            [](int master, pid_t /*child*/)
+            {
+                ASSERT_EQ(::write(master, "q\r\x1b", 3), 3);
+            }),
+        "finished 0 0 1\n");
 }
 
 TEST(RunUntilCancelled, WithoutATerminalTheWorkSimplyRuns)
@@ -948,8 +974,10 @@ public:
     {
     }
 
-    [[nodiscard]] std::expected<int, ben::ai::TransportError>
-    send(const ben::ai::HttpRequest& request, const ben::ai::BodySink& sink, std::stop_token /*stop*/) const override
+    [[nodiscard]] std::expected<int, ben::ai::TransportError> send(
+        const ben::ai::HttpRequest& request,
+        const ben::ai::BodySink& sink,
+        std::stop_token /*stop*/) const override
     {
         requests_.push_back(request);
         static_cast<void>(sink(response_.status, response_.body));
@@ -984,11 +1012,12 @@ const std::string kReplyStream =
 
 bool has_header(const ben::ai::HttpRequest& request, std::string_view name, std::string_view value)
 {
-    return std::ranges::any_of(request.headers,
-                               [name, value](const auto& header)
-                               {
-                                   return header.first == name && header.second == value;
-                               });
+    return std::ranges::any_of(
+        request.headers,
+        [name, value](const auto& header)
+        {
+            return header.first == name && header.second == value;
+        });
 }
 
 TEST(SetupWrappers, TheModelListIsReadThroughTheTransport)
@@ -1261,8 +1290,9 @@ TEST(FirstRun, SetupThatDoesNotCompleteNeverStartsTheShell)
         std::ostringstream messages;
         std::ostringstream errors;
         EXPECT_EQ(launch_or_set_up(dir.settings(), store, fake.io(), shell.starter(), messages, errors), kExitError);
-        EXPECT_EQ(errors.str(), "ben: the test worked, but the API key could not be saved: cannot use the OS "
-                                "credential store: the collection is locked. Setup is not complete.\n");
+        EXPECT_EQ(
+            errors.str(), "ben: the test worked, but the API key could not be saved: cannot use the OS "
+                          "credential store: the collection is locked. Setup is not complete.\n");
         EXPECT_EQ(messages.str().find("Setup complete"), std::string::npos);
         EXPECT_TRUE(shell.started.empty());
     }
@@ -1311,16 +1341,18 @@ TEST(FirstRun, SetupThatDoesNotCompleteNeverStartsTheShell)
     std::string started = "none";
     const ShellStarter shell = [&started](const ben::shell::ChatSettings& chat) -> std::expected<void, std::string>
     {
-        started = std::format("{}/{}/{}", chat.provider == ben::shell::ChatProvider::Anthropic ? "anthropic" : "local",
-                              chat.model, chat.api_key && chat.api_key->secret() == kNewKey ? "new-key" : "other-key");
+        started = std::format(
+            "{}/{}/{}", chat.provider == ben::shell::ChatProvider::Anthropic ? "anthropic" : "local", chat.model,
+            chat.api_key && chat.api_key->secret() == kNewKey ? "new-key" : "other-key");
         return {};
     };
     const bool can_run = can_run_setup();
     std::ostringstream ignored;
     const int status = launch_or_set_up(settings, store, io, shell, std::cout, ignored);
     std::cout << std::flush;
-    const std::string line = std::format("{} {} {} {}/{} {}\n", can_run ? 1 : 0, status, started, list_requests.size(),
-                                         verify_requests.size(), saved_key(store) == kNewKey ? 1 : 0);
+    const std::string line = std::format(
+        "{} {} {} {}/{} {}\n", can_run ? 1 : 0, status, started, list_requests.size(), verify_requests.size(),
+        saved_key(store) == kNewKey ? 1 : 0);
     static_cast<void>(::write(report, line.data(), line.size()));
     ::_exit(0);
 }
@@ -1411,8 +1443,9 @@ TEST(FirstRun, OnATerminalSetupRunsAndTheShellStarts)
     ::waitpid(child, &status, 0);
     ::close(master);
 
-    EXPECT_EQ(std::string(buffer, count > 0 ? static_cast<std::size_t>(count) : 0),
-              "1 0 anthropic/claude-haiku-5-5/new-key 1/1 1\n");
+    EXPECT_EQ(
+        std::string(buffer, count > 0 ? static_cast<std::size_t>(count) : 0),
+        "1 0 anthropic/claude-haiku-5-5/new-key 1/1 1\n");
     EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     EXPECT_NE(screen.find("Testing selected model..."), std::string::npos);
     // The hidden prompt never shows the key.

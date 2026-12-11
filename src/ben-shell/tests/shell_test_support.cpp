@@ -17,8 +17,8 @@ namespace ben::shell::testing
 
 std::chrono::milliseconds until(Clock::time_point deadline)
 {
-    return std::max(std::chrono::milliseconds(0),
-                    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()));
+    return std::max(
+        std::chrono::milliseconds(0), std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()));
 }
 
 std::filesystem::path make_home(const SessionDir& dir, const std::optional<std::string>& bashrc)
@@ -142,8 +142,10 @@ void deliver_token(const SessionToken& token, const SessionDir& dir, ChildComman
     command.environment.insert_or_assign(std::string(kTokenFileEnvVar), path->string());
 }
 
-IntegratedBash::IntegratedBash(const std::optional<std::string>& bashrc, const Delivery& delivery,
-                               Activation activation)
+IntegratedBash::IntegratedBash(
+    const std::optional<std::string>& bashrc,
+    const Delivery& delivery,
+    Activation activation)
     : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(make_home(dir_, bashrc)),
       token_(SessionToken::generate().value()), token_hex_(token_.as_hex()), line_access_(fifo_)
 {
@@ -273,8 +275,8 @@ std::optional<readline::BashLineMessage> IntegratedBash::wait_for_reply()
     return std::nullopt;
 }
 
-std::expected<std::optional<readline::BashLineMessage>, readline::LineError>
-IntegratedBash::read_line(std::chrono::milliseconds timeout)
+std::expected<std::optional<readline::BashLineMessage>, readline::LineError> IntegratedBash::read_line(
+    std::chrono::milliseconds timeout)
 {
     const readline::KeySender keys = [this](std::string_view bytes)
     {
@@ -290,8 +292,9 @@ IntegratedBash::read_line(std::chrono::milliseconds timeout)
     return wait_for_reply();
 }
 
-std::expected<std::optional<readline::BashLineMessage>, readline::LineError>
-IntegratedBash::replace_line(const CommandLine& line, std::chrono::milliseconds timeout)
+std::expected<std::optional<readline::BashLineMessage>, readline::LineError> IntegratedBash::replace_line(
+    const CommandLine& line,
+    std::chrono::milliseconds timeout)
 {
     const readline::KeySender keys = [this](std::string_view bytes)
     {

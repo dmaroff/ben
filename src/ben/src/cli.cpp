@@ -43,22 +43,24 @@ std::string describe_key(const ben::ai::ApiKey& key)
 {
     const std::string& secret = key.secret();
     // The key is valid UTF-8, so each byte that is not a continuation byte starts a character.
-    auto characters = std::ranges::count_if(secret,
-                                            [](char byte)
-                                            {
-                                                return (static_cast<unsigned char>(byte) & 0xC0) != 0x80;
-                                            });
+    auto characters = std::ranges::count_if(
+        secret,
+        [](char byte)
+        {
+            return (static_cast<unsigned char>(byte) & 0xC0) != 0x80;
+        });
     if (characters <= 4)
     {
         return "<Set>";
     }
     // Four printable ASCII bytes are four characters; anything else at the end is not shown.
     std::string_view ending = std::string_view(secret).substr(secret.size() - 4);
-    bool printable = std::ranges::all_of(ending,
-                                         [](char byte)
-                                         {
-                                             return byte >= '!' && byte <= '~';
-                                         });
+    bool printable = std::ranges::all_of(
+        ending,
+        [](char byte)
+        {
+            return byte >= '!' && byte <= '~';
+        });
     if (!printable)
     {
         return "<Set>";
@@ -68,8 +70,12 @@ std::string describe_key(const ben::ai::ApiKey& key)
 
 // Saves `value`, or the value the user types. The file is checked before asking, so a
 // broken file is reported before anything is typed.
-std::expected<void, ConfigError> set(Property property, const std::optional<std::string>& value,
-                                     const std::filesystem::path& path, std::istream& input, std::ostream& output)
+std::expected<void, ConfigError> set(
+    Property property,
+    const std::optional<std::string>& value,
+    const std::filesystem::path& path,
+    std::istream& input,
+    std::ostream& output)
 {
     std::expected<ConfigFile, ConfigError> file = ConfigFile::load(path);
     if (!file)
@@ -102,11 +108,12 @@ std::expected<void, ConfigError> set(Property property, const std::optional<std:
 
 std::expected<Command, std::string> parse(const std::vector<std::string>& arguments)
 {
-    if (!std::ranges::all_of(arguments,
-                             [](const std::string& argument)
-                             {
-                                 return ben::ai::is_valid_utf8(argument);
-                             }))
+    if (!std::ranges::all_of(
+            arguments,
+            [](const std::string& argument)
+            {
+                return ben::ai::is_valid_utf8(argument);
+            }))
     {
         return std::unexpected("arguments must be valid UTF-8");
     }
@@ -143,8 +150,9 @@ std::expected<Command, std::string> parse(const std::vector<std::string>& argume
             return command::SetApiKey{};
         }
         // The value is never repeated in the message.
-        return std::unexpected("`api-key` is not accepted on the command line, where your shell history would keep "
-                               "it. Run `ben set api-key` and type it at the prompt");
+        return std::unexpected(
+            "`api-key` is not accepted on the command line, where your shell history would keep "
+            "it. Run `ben set api-key` and type it at the prompt");
     }
     std::expected<Property, std::string> found = property(name);
     if (!found)
@@ -162,8 +170,9 @@ std::expected<Command, std::string> parse(const std::vector<std::string>& argume
     return command::Set{.property = *found, .value = arguments[2]};
 }
 
-std::expected<ben::shell::ChatSettings, std::vector<std::string>>
-launch_settings(const std::expected<std::filesystem::path, ConfigError>& path, const KeyStore& store)
+std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_settings(
+    const std::expected<std::filesystem::path, ConfigError>& path,
+    const KeyStore& store)
 {
     if (!path)
     {
@@ -213,8 +222,11 @@ launch_settings(const std::expected<std::filesystem::path, ConfigError>& path, c
     };
 }
 
-int launch(const std::expected<std::filesystem::path, ConfigError>& path, const KeyStore& store,
-           const ShellStarter& start_shell, std::ostream& errors)
+int launch(
+    const std::expected<std::filesystem::path, ConfigError>& path,
+    const KeyStore& store,
+    const ShellStarter& start_shell,
+    std::ostream& errors)
 {
     std::expected<ben::shell::ChatSettings, std::vector<std::string>> settings = launch_settings(path, store);
     if (!settings)
@@ -295,8 +307,12 @@ int set_api_key(KeyStore& store, const KeyReader& read_key, std::ostream& output
     return 0;
 }
 
-int configure(const Command& command, const std::filesystem::path& path, std::istream& input, std::ostream& output,
-              std::ostream& errors)
+int configure(
+    const Command& command,
+    const std::filesystem::path& path,
+    std::istream& input,
+    std::ostream& output,
+    std::ostream& errors)
 {
     using Result = std::expected<void, ConfigError>;
     // Every command is listed, so a new one must be handled here before this compiles.
