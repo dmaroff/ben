@@ -8,12 +8,12 @@ Each phase is delivered as a series of small tasks. Each task is proposed, appro
 
 ## Current State
 
-Ben is a C++23 application, built with CMake and tested with GoogleTest. Each library is a static library (`lib<name>.a`) linked into the `ben` executable. 430 GoogleTest tests pass with strict warnings, clean under AddressSanitizer and UBSan; the threaded tests are also clean under ThreadSanitizer (December 11, 2026).
+Ben is a C++23 application, built with CMake and tested with GoogleTest. Each library is a static library (`lib<name>.a`) linked into the `ben` executable. 435 GoogleTest tests pass with strict warnings, clean under AddressSanitizer and UBSan; the threaded tests are also clean under ThreadSanitizer (December 11, 2026).
 
 | Area | State |
 |---|---|
 | `ben` command line: `--help`, `get`, `set`, the API key in the OS credential store, launch checks | Implemented. Plain `ben` checks its settings, then starts Bash in a PTY. |
-| Ben Setup: first-run detection, provider, hidden key entry, model discovery, cost-ordered model menu, test request, saving, then the shell | Complete (approved 2026-12-11). Runs when a setting is missing and a terminal is available. Anthropic is the only provider offered. |
+| Ben Setup: first-run detection, provider, hidden key entry, model discovery, family-ordered model menu, test request, saving, then the shell | Complete (approved 2026-12-11). Runs when a setting is missing and a terminal is available. Anthropic is the only provider offered. |
 | `CommandLine`: validated command text, the only text that may be placed on the command line | Implemented and tested (SH-7). |
 | Bash version check, OSC 7777 message filter | Implemented, tested and used by the shell session. |
 | SQLite schema (8 tables), and repositories that create and complete sessions, interactions and executions | Implemented. Not used by the binary. |
@@ -68,7 +68,7 @@ Statuses: **Not Started**, **In Progress**, **Complete** (implemented, its tests
 | 22 | Data | Schema, repositories, UUIDs, timestamps | Complete | Not used by the program yet. |
 | 23 | Data | Local embeddings | Complete | Not used by the program yet. |
 | 24 | All | End-to-end check in a real terminal on Kubuntu | Not Started | After rows 5 to 21. |
-| 25 | `ben` program | Ben Setup: first-run detection, provider menu, hidden key entry, model discovery, cost-ordered model menu, test request, saving, shell start | Complete | Approved 2026-12-11. Added on purpose: there is no reference behaviour to compare. Anthropic only; prices order the menu and are never shown. |
+| 25 | `ben` program | Ben Setup: first-run detection, provider menu, hidden key entry, model discovery, family-ordered model menu, test request, saving, shell start | Complete | Approved 2026-12-11. Added on purpose: there is no reference behaviour to compare. Anthropic only; models are grouped by family, prices choose the highlight and are never shown. |
 
 ## Requirement Coverage
 
@@ -230,7 +230,7 @@ Ben Setup is Complete (approved 2026-12-11, checklist row 25): the settings file
 | D-2 | Threads and channels (`std::thread` and a mutex-guarded queue), no async runtime (no Asio). AI requests run on worker threads, with cooperative cancellation and bounded shutdown. | 2026-12-04 |
 | D-3 | Blocking HTTPS with streaming responses. libcurl (decided 2026-12-09). | 2026-12-04 |
 | — | Settings file in TOML at `$XDG_CONFIG_HOME/ben/settings.toml` (location decided 2026-12-10), with `ben get`, `ben set` and `ben --help`. A normal launch requires a saved `default-model` and API key (CFG-1 revised); an invalid file stops a launch (CFG-8 revised). Anthropic is the provider after setup; `local` is for testing. | 2026-12-07 |
-| — | Ben Setup runs on the first launch in a terminal when the provider, model or (except for `local`) key is missing; an unset provider counts as missing there, and still means Anthropic without a terminal. Nothing is saved before one test request works; then the settings file (changed values only), then the key (only a new one), with no rollback. Models are ordered by an internal price table and prices are never shown. Anthropic is the only provider offered. | 2026-12-11 |
+| — | Ben Setup runs on the first launch in a terminal when the provider, model or (except for `local`) key is missing; an unset provider counts as missing there, and still means Anthropic without a terminal. Nothing is saved before one test request works; then the settings file (changed values only), then the key (only a new one), with no rollback. Models are grouped by family (Fable, Mythos, Opus, Sonnet, Haiku, then others alphabetically), highest version first; an internal price table chooses the highlighted model, and prices are never shown (revised 2026-12-11). Anthropic is the only provider offered. | 2026-12-11 |
 | D-6 | Keep `ShellInteraction` as the session timeline. Entries are a `BashExecution` or a `Message`. | 2026-12-04 |
 | D-7 | Earlier AI responses may be resent as conversation history, and this is documented. Original captured context is never reattached without new authorization. | 2026-12-04 |
 | D-8 | `Ctrl+R` redacts the selection or token immediately. Lines and blocks are selected with separate keys (`Ctrl+L`, `Ctrl+K`, `Shift` + movement). | 2026-12-04 |

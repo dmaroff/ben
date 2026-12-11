@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cstdint>
+#include <ranges>
 #include <utility>
 
 namespace ben::app
@@ -43,11 +46,145 @@ constexpr std::array kPrices = {
     PricedModel{.id = "claude-haiku-4-5-20251001", .price = {.input_cents = 100, .output_cents = 500}},
 };
 
-// Whether `left` costs more than `right` for Ben. A Chat reply has many more output tokens
-// than input tokens, so the output price counts first.
-bool costs_more(const ModelPrice& left, const ModelPrice& right)
+// The families Ben ranks, in the order shown. This is Ben's preferred display order, not a
+// claim about how capable the models are.
+constexpr std::array<std::string_view, 5> kFamilyOrder = {"fable", "mythos", "opus", "sonnet", "haiku"};
+
+// A model ID taken apart: `claude-opus-4-5-20251101` is family "opus", version 4.5 and date
+// 20251101. The older form, `claude-3-5-sonnet-20241022`, gives the same parts.
+struct ModelName
 {
-    return std::pair(left.output_cents, left.input_cents) > std::pair(right.output_cents, right.input_cents);
+    std::string_view family;
+    std::vector<std::uint32_t> version;
+    // 0 when the ID has no date.
+    std::uint32_t date = 0;
+};
+
+constexpr std::size_t kDateLength = 8;
+
+std::optional<std::uint32_t> parse_number(std::string_view text)
+{
+    std::uint32_t value = 0;
+    const char* const end = text.data() + text.size();
+    const auto [stop, error] = std::from_chars(text.data(), end, value);
+    if (text.empty() || error != std::errc{} || stop != end)
+    {
+        return std::nullopt;
+    }
+    return value;
+}
+
+bool is_word(std::string_view text)
+{
+    return !text.empty() && std::ranges::all_of(
+                                text,
+                                [](char letter)
+                                {
+                                    return letter >= 'a' && letter <= 'z';
+                                });
+}
+
+// `std::nullopt` unless the ID is "claude", one lowercase family word and numbers, with an
+// eight-digit date allowed as the last number.
+std::optional<ModelName> parse_model_id(std::string_view model_id)
+{
+    std::vector<std::string_view> parts;
+    for (const auto part : std::views::split(model_id, '-'))
+    {
+        parts.emplace_back(part.begin(), part.end());
+    }
+    if (parts.size() < 2 || parts.front() != "claude")
+    {
+        return std::nullopt;
+    }
+    ModelName name;
+    for (std::size_t index = 1; index < parts.size(); ++index)
+    {
+        const std::string_view part = parts[index];
+        if (is_word(part))
+        {
+            if (!name.family.empty())
+            {
+                return std::nullopt;
+            }
+            name.family = part;
+            continue;
+        }
+        const std::optional<std::uint32_t> number = parse_number(part);
+        if (!number)
+        {
+            return std::nullopt;
+        }
+        if (index + 1 == parts.size() && part.size() == kDateLength)
+        {
+            name.date = *number;
+        }
+        else
+        {
+            name.version.push_back(*number);
+        }
+    }
+    if (name.family.empty())
+    {
+        return std::nullopt;
+    }
+    return name;
+}
+
+// Where a family goes: the ranked families in their order, then any other family.
+std::size_t family_rank(std::string_view family)
+{
+    return static_cast<std::size_t>(std::ranges::find(kFamilyOrder, family) - kFamilyOrder.begin());
+}
+
+// -1, 0 or 1 as `left` is an older, the same or a newer version than `right`, by number:
+// 5.5 is newer than 5.2, and 5 is the same as 5.0.
+int compare_versions(const std::vector<std::uint32_t>& left, const std::vector<std::uint32_t>& right)
+{
+    const std::size_t length = std::max(left.size(), right.size());
+    for (std::size_t index = 0; index < length; ++index)
+    {
+        const std::uint32_t left_part = index < left.size() ? left[index] : 0;
+        const std::uint32_t right_part = index < right.size() ? right[index] : 0;
+        if (left_part != right_part)
+        {
+            return left_part < right_part ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+// Whether `left` is shown before `right`. Ranked families come first in their order, then
+// other families in alphabetical order; within a family, the highest version first, then
+// the latest date. IDs that do not parse come last.
+bool shown_before(const std::optional<ModelName>& left, const std::optional<ModelName>& right)
+{
+    if (!left || !right)
+    {
+        return left.has_value() && !right.has_value();
+    }
+    const std::size_t left_rank = family_rank(left->family);
+    const std::size_t right_rank = family_rank(right->family);
+    if (left_rank != right_rank)
+    {
+        return left_rank < right_rank;
+    }
+    if (left->family != right->family)
+    {
+        return left->family < right->family;
+    }
+    if (const int order = compare_versions(left->version, right->version); order != 0)
+    {
+        return order > 0;
+    }
+    return left->date > right->date;
+}
+
+// Whether `left` costs less than `right` for Ben. A Chat reply has many more output tokens
+// than input tokens, so the output price counts first.
+bool costs_less(const ModelPrice& left, const ModelPrice& right)
+{
+    return std::pair(left.output_cents, left.input_cents) < std::pair(right.output_cents, right.input_cents);
 }
 
 } // namespace
@@ -64,63 +201,44 @@ std::optional<ModelPrice> known_price(std::string_view model_id)
 
 std::optional<ModelMenu> model_menu(const std::vector<ben::ai::ModelInfo>& models)
 {
-    struct Priced
+    struct Offered
     {
         const ben::ai::ModelInfo* model;
-        ModelPrice price;
+        std::optional<ModelName> name;
+        std::optional<ModelPrice> price;
     };
-    std::vector<Priced> priced;
-    std::vector<const ben::ai::ModelInfo*> unpriced;
+    std::vector<Offered> offered;
     for (const ben::ai::ModelInfo& model : models)
     {
-        if (!model.structured_outputs)
+        if (model.structured_outputs)
         {
-            continue;
-        }
-        if (const std::optional<ModelPrice> price = known_price(model.id))
-        {
-            priced.push_back({.model = &model, .price = *price});
-        }
-        else
-        {
-            unpriced.push_back(&model);
+            offered.push_back({.model = &model, .name = parse_model_id(model.id), .price = known_price(model.id)});
         }
     }
-    if (priced.empty() && unpriced.empty())
+    if (offered.empty())
     {
         return std::nullopt;
     }
 
-    // The most expensive first. Stable, so models of the same price keep the API's order,
-    // newest first.
+    // Stable, so models that cannot be told apart keep the API's order.
     std::ranges::stable_sort(
-        priced,
-        [](const Priced& left, const Priced& right)
+        offered,
+        [](const Offered& left, const Offered& right)
         {
-            return costs_more(left.price, right.price);
+            return shown_before(left.name, right.name);
         });
 
     ModelMenu menu;
-    for (const Priced& entry : priced)
+    std::optional<ModelPrice> cheapest;
+    for (const Offered& entry : offered)
     {
-        menu.choices.push_back({.model = *entry.model, .price_known = true});
-    }
-    for (const ben::ai::ModelInfo* model : unpriced)
-    {
-        menu.choices.push_back({.model = *model, .price_known = false});
-    }
-    // The first of the cheapest, the newest if several cost the same; with no known price,
-    // the first model offered.
-    if (!priced.empty())
-    {
-        const ModelPrice cheapest = priced.back().price;
-        const auto first_cheapest = std::ranges::find_if(
-            priced,
-            [&cheapest](const Priced& entry)
-            {
-                return entry.price == cheapest;
-            });
-        menu.default_index = static_cast<std::size_t>(first_cheapest - priced.begin());
+        // The first of the cheapest in the order shown; with no known price, the first model.
+        if (entry.price && (!cheapest || costs_less(*entry.price, *cheapest)))
+        {
+            cheapest = entry.price;
+            menu.default_index = menu.choices.size();
+        }
+        menu.choices.push_back({.model = *entry.model, .price_known = entry.price.has_value()});
     }
     return menu;
 }

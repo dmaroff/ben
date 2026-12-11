@@ -109,7 +109,7 @@ std::vector<ModelInfo> listed_models()
         model("claude-next", "Claude Next"),
     };
 }
-// Their menu: the priced ones from the most expensive, then the unknown one.
+// Their menu, by family: Opus, Haiku, then the family Ben does not rank.
 const std::vector<std::string> kModelLabels = {"Claude Opus 5.5", "Claude Haiku 5.5", "Claude Next (price unknown)"};
 
 // A menu shown, as setup asked for it.

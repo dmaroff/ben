@@ -84,7 +84,7 @@ You need an Anthropic API key. Run `ben` in a terminal (`build/src/ben/ben` duri
 
 1. **Choose an AI provider.** Anthropic is the only provider offered for now.
 2. **API key.** Type your key at a prompt that does not show what you type. If a key is already saved, you can keep it or enter a new one.
-3. **Choose a model.** Ben asks Anthropic which models your key may use and lists those Ben can work with, from the most expensive at the top to the cheapest at the bottom. The cheapest is highlighted, or your saved model if you have one. Models Ben has no price for come last, marked `(price unknown)`. Prices are not shown.
+3. **Choose a model.** Ben asks Anthropic which models your key may use and lists those Ben can work with, grouped by family (Fable, Mythos, Opus, Sonnet, Haiku, then any others), newest version first within each family. The cheapest is highlighted, or your saved model if you have one. Models Ben has no price for are marked `(price unknown)`. Prices are not shown.
 4. **Testing selected model...** Ben sends one short test question to the model. If the test fails, Ben tells you why and lets you try again, choose another model, enter another key, or cancel.
 
 Use Up and Down to move, Enter to choose, and Esc to go back a step. At the key prompt, Enter with nothing typed goes back. `Ctrl+C` cancels setup at any point, even while Ben waits for Anthropic.
