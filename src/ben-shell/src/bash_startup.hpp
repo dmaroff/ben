@@ -31,8 +31,10 @@ void bash_environment(ChildCommand& command, const ChatSettings& settings);
 // The command that starts bash with the integration script `script`, the command pipe
 // `pipe` and the token file `token_file`, in this process's current directory. If that
 // directory cannot be read, for example because it was deleted, bash starts in the home
-// directory.
+// directory. Bash is asked to bind the activation key only if `chat_preview` is set; an
+// inherited `BEN_ACTIVATION` is never passed on.
 [[nodiscard]] ChildCommand bash_command(const std::filesystem::path& script, const std::filesystem::path& pipe,
-                                        const std::filesystem::path& token_file, const ChatSettings& settings);
+                                        const std::filesystem::path& token_file, const ChatSettings& settings,
+                                        bool chat_preview);
 
 } // namespace ben::shell

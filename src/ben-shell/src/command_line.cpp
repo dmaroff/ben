@@ -4,16 +4,12 @@
 #include <format>
 #include <optional>
 
+#include "prohibited_characters.hpp"
 #include "utf8.hpp"
 
 namespace ben::shell
 {
 
-namespace
-{
-
-// Characters that could submit, hide or visually disguise part of a command line.
-// Everything else, including text in any script, is allowed.
 bool is_prohibited(char32_t c)
 {
     // C0 controls: newline, carriage return, tab, escape and the rest.
@@ -27,8 +23,6 @@ bool is_prohibited(char32_t c)
            // Byte order mark (zero-width no-break space).
            c == 0xFEFF;
 }
-
-} // namespace
 
 std::expected<CommandLine, CommandLineError> CommandLine::create(std::string_view text)
 {

@@ -544,19 +544,31 @@ ReplySource AnthropicProvider::source() const
     return reply_source::Anthropic{.model = model_};
 }
 
+void AnthropicProvider::stop()
+{
+    // Only the first call changes anything; later ones return false.
+    static_cast<void>(stop_source_.request_stop());
+}
+
 ReplyResult AnthropicProvider::reply(ChatRequest request) const
 {
     if (!api_key_)
     {
         return std::unexpected(ProviderError{.message = "ANTHROPIC_API_KEY is not set; nothing was sent"});
     }
+    // After `stop`, nothing is sent, whatever the transport would do.
+    if (stop_source_.stop_requested())
+    {
+        return std::unexpected(ProviderError{.message = "could not reach Anthropic: " + std::string(kStoppedMessage)});
+    }
     ResponseReader reader(steady_clock::now() + request_timeout_);
-    const std::expected<int, TransportError> sent =
-        transport_->post(http_request(*api_key_, model_, max_tokens_, request),
-                         [&reader](int status, std::string_view piece)
-                         {
-                             return reader.feed(status, piece);
-                         });
+    const std::expected<int, TransportError> sent = transport_->post(
+        http_request(*api_key_, model_, max_tokens_, request),
+        [&reader](int status, std::string_view piece)
+        {
+            return reader.feed(status, piece);
+        },
+        stop_source_.get_token());
     std::expected<ParsedReply, std::string> parsed = reader.result(sent).and_then(
         [](const std::string& text)
         {

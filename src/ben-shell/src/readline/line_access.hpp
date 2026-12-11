@@ -24,6 +24,7 @@
 
 #include "ben/shell/command_line.hpp"
 #include "io_error.hpp"
+#include "readline/activation.hpp"
 #include "readline/message.hpp"
 #include "session_token.hpp"
 
@@ -44,8 +45,6 @@ namespace ben::shell::readline
 inline constexpr std::string_view kReadTrigger = "\x18\x01";
 // The key that makes bash replace the current line: `Ctrl+X Ctrl+B`.
 inline constexpr std::string_view kReplaceTrigger = "\x18\x02";
-
-using Clock = std::chrono::steady_clock;
 
 // The alternatives of `LineError`.
 namespace line_error
@@ -120,6 +119,10 @@ public:
 
     // When the pending request times out, if one is pending.
     [[nodiscard]] std::optional<Clock::time_point> deadline() const;
+
+    // Writes Ben's answer to an activation to the command pipe, tagged with `token`. It
+    // fails at once if bash is not reading the pipe.
+    [[nodiscard]] std::expected<void, IoError> send_answer(const SessionToken& token, const Answer& answer) const;
 
 private:
     // The request whose reply is awaited.
