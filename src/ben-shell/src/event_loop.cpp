@@ -27,6 +27,11 @@ constexpr std::string_view kBell = "\x07";
 // The size Chat is drawn at when the terminal's cannot be read.
 constexpr WindowSize kFallbackSize{.rows = 24, .columns = 80};
 
+// How often the terminal's size is checked while the model dialog is shown, to centre it
+// again after a resize. Only the signal watcher's thread learns of a resize, and it does not
+// write to the screen, so the core checks.
+constexpr std::chrono::milliseconds kResizeCheck{100};
+
 // The provider's name, as the model dialog shows it.
 std::string provider_name(ChatProvider provider)
 {
@@ -203,9 +208,11 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         const std::optional<readline::Clock::time_point> escape = chat_open_ ? chat_.escape_deadline() : std::nullopt;
         const std::optional<readline::Clock::time_point> model_escape =
             model_dialog_ ? model_dialog_->escape_deadline() : std::nullopt;
+        const std::optional<readline::Clock::time_point> resize_check =
+            model_dialog_ ? std::optional(readline::Clock::now() + kResizeCheck) : std::nullopt;
         Event event;
-        const PopStatus status =
-            events.pop(event, earliest({line_access_.deadline(), handoff_.deadline(), escape, model_escape}));
+        const PopStatus status = events.pop(
+            event, earliest({line_access_.deadline(), handoff_.deadline(), escape, model_escape, resize_check}));
         if (status == PopStatus::Closed)
         {
             break;
@@ -287,6 +294,13 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             if (std::expected<void, IoError> closed = close_model_dialog(); !closed)
             {
                 return closed;
+            }
+        }
+        if (model_dialog_ && terminal_size().value_or(kFallbackSize) != model_dialog_size_)
+        {
+            if (std::expected<void, IoError> drawn = draw_model_dialog(); !drawn)
+            {
+                return drawn;
             }
         }
     }
@@ -452,7 +466,8 @@ std::expected<void, IoError> Core::open_model_dialog(std::string_view held)
     {
         return write_screen(kBell);
     }
-    model_dialog_.emplace(provider_name(model_session_->settings.provider), model_session_->settings.model);
+    model_dialog_.emplace(
+        provider_name(model_session_->settings.provider), model_session_->settings.model, model_session_->charset);
     if (std::expected<void, IoError> entered = write_screen(kEnterScreen); !entered)
     {
         return entered;
@@ -542,8 +557,7 @@ std::expected<void, IoError> Core::choose_model(const std::string& model)
             }
         }
     }
-    model_dialog_.reset();
-    return leave_screen();
+    return close_model_dialog();
 }
 
 std::expected<void, IoError> Core::handle_models(event::ModelsListed listed)
@@ -566,8 +580,8 @@ std::expected<void, IoError> Core::handle_models(event::ModelsListed listed)
 
 std::expected<void, IoError> Core::draw_model_dialog()
 {
-    const WindowSize size = terminal_size().value_or(kFallbackSize);
-    return write_screen(model_dialog_->render(size.columns, size.rows));
+    model_dialog_size_ = terminal_size().value_or(kFallbackSize);
+    return write_screen(model_dialog_->render(model_dialog_size_.columns, model_dialog_size_.rows));
 }
 
 std::expected<void, IoError> Core::close_model_dialog()
@@ -578,6 +592,10 @@ std::expected<void, IoError> Core::close_model_dialog()
         // Not waited for: its result is ignored when it comes.
         lister_.request_stop();
         pending_listing_.reset();
+    }
+    if (std::expected<void, IoError> shown = write_screen(kShowCursor); !shown)
+    {
+        return shown;
     }
     return leave_screen();
 }

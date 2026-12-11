@@ -478,7 +478,14 @@ TEST(Run, AltMShowsTheModelAndEscReturnsToTheLineAndCursorAsTheyWere)
     EXPECT_TRUE(ben.wait_for("Provider: Anthropic")) << ben.output();
     EXPECT_TRUE(ben.wait_for("E: Edit     Esc: Close")) << ben.output();
     EXPECT_EQ(ben.output().find("Claude Opus 5.5"), std::string::npos) << "no list before E";
+    // A box of 42 by 8 centred on 80 by 24, its border faint.
+    EXPECT_TRUE(ben.wait_for("\x1b[9;20H\x1b[2m\u250c")) << ben.output();
+    // Centred again when the terminal is resized.
+    ben.resize(30, 100);
+    EXPECT_TRUE(ben.wait_for("\x1b[12;30H\x1b[2m\u250c")) << ben.output();
     press_esc(ben);
+    // The cursor, hidden while the box is shown, comes back with the shell's screen.
+    EXPECT_TRUE(ben.wait_for("\x1b[?25h\x1b[?1049l")) << ben.output();
     expect_line_kept(ben);
     EXPECT_FALSE(fs::exists(ben.home() / kSavedFile));
     ben.type("exit\r");

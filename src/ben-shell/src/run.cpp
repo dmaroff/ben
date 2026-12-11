@@ -156,6 +156,17 @@ bool chat_preview_requested()
     return value != nullptr && std::string_view(value) == "1";
 }
 
+// What the model dialog's border is drawn with, from Ben's locale, which bash inherits.
+Charset dialog_charset()
+{
+    const auto variable = [](const char* name)
+    {
+        const char* value = std::getenv(name);
+        return std::string_view(value != nullptr ? value : "");
+    };
+    return locale_charset(variable("LC_ALL"), variable("LC_CTYPE"), variable("LANG"));
+}
+
 // Writes `text` to standard output. The terminal may already be gone (SIGHUP), so failure
 // is ignored.
 void print(std::string_view text)
@@ -215,6 +226,7 @@ std::expected<bool, std::string> relay(
                 return provider.use_model(model);
             },
             .events = events,
+            .charset = dialog_charset(),
         });
     const ProviderShutdown provider_shutdown(provider);
 

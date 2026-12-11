@@ -55,6 +55,7 @@
 #include "readline/message.hpp"
 #include "readline/prompt.hpp"
 #include "session_token.hpp"
+#include "terminal.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -170,6 +171,8 @@ struct ModelSession
     // none. The one it replaces must stay alive until the session ends.
     std::function<const ai::Provider*(const std::string& model)> use_model;
     EventQueue& events;
+    // What the dialog's border and title are drawn with.
+    Charset charset = Charset::Utf8;
 };
 
 // The core: owns everything written to bash and to the screen, the session token, the line
@@ -288,6 +291,8 @@ private:
     // The model dialog's settings and what it may change, and the dialog while it is shown.
     std::optional<ModelSession> model_session_;
     std::optional<ModelDialog> model_dialog_;
+    // The terminal's size when the dialog was last drawn. It is drawn again when that changes.
+    WindowSize model_dialog_size_;
     // The listing the dialog waits for, and the number of the last one started.
     std::optional<std::uint64_t> pending_listing_;
     std::uint64_t last_listing_ = 0;

@@ -8,7 +8,7 @@ Each phase is delivered as a series of small tasks. Each task is proposed, appro
 
 ## Current State
 
-Ben is a C++23 application, built with CMake and tested with GoogleTest. Each library is a static library (`lib<name>.a`) linked into the `ben` executable. 474 GoogleTest tests pass with strict warnings, clean under AddressSanitizer and UBSan; the threaded tests are also clean under ThreadSanitizer (December 11, 2026).
+Ben is a C++23 application, built with CMake and tested with GoogleTest. Each library is a static library (`lib<name>.a`) linked into the `ben` executable. 479 GoogleTest tests pass with strict warnings, clean under AddressSanitizer and UBSan; the threaded tests are also clean under ThreadSanitizer (December 11, 2026).
 
 | Area | State |
 |---|---|
@@ -70,7 +70,7 @@ Statuses: **Not Started**, **In Progress**, **Complete** (implemented, its tests
 | 24 | All | End-to-end check in a real terminal on Kubuntu | Not Started | After rows 5 to 21. |
 | 25 | `ben` program | Ben Setup: first-run detection, provider menu, hidden key entry, model discovery, family-ordered model menu, test request, saving, shell start | Complete | Approved 2026-12-11. Added on purpose: there is no reference behaviour to compare. Anthropic only; models are grouped by family, prices choose the highlight and are never shown. |
 | 26 | Shell | Prompt mark: `β` (or `-B` outside UTF-8 locales) before the Bash prompt, in `[appearance] hint_color` | Complete | Added on purpose (SH-11, CFG-9). Drawn by Ben's prompt hook; the colour follows the terminal's colour support. |
-| 27 | Shell | Model dialog: `Alt+M` shows the provider and model; `E` lists the models in SET-5 order; Enter saves and switches, Esc cancels | Complete | Added on purpose (SET-10, TEST-35); awaiting review. Always available, not behind the Chat preview, unless the user binds `\em`. No test request on selection. A question already sent finishes with its original provider. |
+| 27 | Shell | Model dialog: `Alt+M` shows the provider and model; `E` lists the models in SET-5 order; Enter saves and switches, Esc cancels | Complete | Added on purpose (SET-10, TEST-35); awaiting review. Drawn as a centred, bordered box on the alternate screen, re-centred on resize. Always available, not behind the Chat preview, unless the user binds `\em`. No test request on selection. A question already sent finishes with its original provider. |
 
 ## Requirement Coverage
 
