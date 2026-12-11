@@ -199,7 +199,7 @@ These rules are enforced below the user interface. No setting, configuration fil
 
 | ID | Requirement |
 |---|---|
-| CFG-1 | Settings are held in strongly typed structures with built-in defaults where a default makes sense. `ben --help`, `ben get` and `ben set` work without a configuration file, before setup is complete. A normal launch needs a saved `default-model` and API key, and otherwise stops before starting bash with the commands that set them up. |
+| CFG-1 | Settings are held in strongly typed structures with built-in defaults where a default makes sense. `ben --help`, `ben get` and `ben set` work without a configuration file, before setup is complete. A normal launch needs a saved `default-model`, and an API key unless the provider is `local`. When one is missing, Ben runs Ben Setup if a terminal is available (SET-1); otherwise it stops before starting bash and names the commands that set them up. |
 | CFG-2 | The user configuration file is `$XDG_CONFIG_HOME/ben/settings.toml`, by default `~/.config/ben/settings.toml`, in TOML. `ben get <property>` prints a saved value, or exactly `<Not Set>`, and `ben set <property> [value]` saves one, asking for it when no value is given. |
 | CFG-3 | Configurable categories may include history limits, the redaction pattern, editor display, key bindings, the AI provider, presentation sizes and whether scripts are enabled. |
 | CFG-4 | The configuration file is parsed as data. It is never executed. |
@@ -207,6 +207,22 @@ These rules are enforced below the user interface. No setting, configuration fil
 | CFG-6 | Key bindings are configurable, including the key that opens the Chat Component. |
 | CFG-7 | Mandatory approval, explicit authorization, the unmodified-context warning, and the ban on automatic execution are not configurable (SEC-12). Settings that would weaken them do not exist. |
 | CFG-8 | An invalid configuration file (not valid TOML, or holding an unknown setting or an invalid value) is reported clearly, naming the file. A normal launch then stops with a nonzero status, and `ben set` leaves the file unchanged. Ben never starts with weaker security. |
+
+## SET — Ben Setup
+
+Ben Setup is the interactive first run. It is drawn on the terminal, below the cursor, not on a screen of its own.
+
+| ID | Requirement |
+|---|---|
+| SET-1 | First-run detection. Plain `ben` checks the provider, the model and, unless the provider is `local`, the API key. When standard input, standard output and `/dev/tty` are terminals and a setting is missing, Ben runs Ben Setup. There, an unset provider counts as missing. Without a terminal, Ben lists what is missing and exits with status 1, and an unset provider means Anthropic (CFG-1). When everything is set, Ben starts without setup and without contacting the provider. |
+| SET-2 | Provider selection. Setup starts with a menu of providers. Anthropic is the only one offered. The local stand-in is never offered, but a saved `local` provider keeps working without a key. Ben never substitutes a provider or a model the user did not choose. |
+| SET-3 | API key entry. With a saved key, the user chooses between it and a new one. A new key is typed at a hidden prompt on `/dev/tty`. The key is never echoed, and never appears in messages, errors or logs. |
+| SET-4 | Model discovery. Ben reads the models the key may use from Anthropic's Models API. Only models that report support for structured outputs are offered, since Ben's replies need them. Model names are untrusted: control and direction-changing characters are removed, and long names are cut. When no model qualifies, Ben says so and offers another key or cancelling. |
+| SET-5 | Cost-ordered selection. Models are listed from the most expensive to the cheapest, by a built-in price list (output price first, then input price). Models without a known price come last, in the API's order, marked `(price unknown)`. Prices are never shown. The saved model is highlighted when it is offered; otherwise the cheapest priced model, or the first model when none is priced. |
+| SET-6 | Verification. Ben sends one small request (`Reply with a one-line greeting.`) to the chosen model, through the provider and reply parser Chat uses, and shows `Testing selected model...`. A failure shows the reason, and offers to try again, choose another model, enter another key or cancel. |
+| SET-7 | Persistence. Nothing is saved before the verification succeeds. Then the provider and model are saved in the settings file, only if either changed, and after them the API key in the OS credential store, only if a new key was typed. A failed save is reported, setup is not reported as complete, and the shell does not start. Earlier saves are not undone. |
+| SET-8 | Automatic startup. After setup completes, Ben starts the shell with the verified settings. |
+| SET-9 | Navigation and cancellation. Up and Down move, Enter chooses, Esc goes back one step and, at the first step, cancels. At the key prompt, Enter alone goes back. `Ctrl+C` cancels at any step, including while Ben waits for Anthropic. SIGTERM, SIGHUP and SIGINT end setup with status 128 plus the signal's number. A cancelled setup saves nothing, and the terminal is always restored. |
 
 ## UI — Presentation
 
@@ -269,3 +285,8 @@ Security-sensitive behaviour is tested below the user interface wherever practic
 | TEST-26 | The context in the request body equals the approved text, byte for byte. | CTX-2, SEC-8 |
 | TEST-27 | Later requests do not contain context authorized for earlier requests. Earlier AI responses do appear. | CONV-7, CONV-8 |
 | TEST-28 | AI requests do not block input or display, can be cancelled, and do not delay exit. | UI-5, UI-11, UI-12 |
+| TEST-29 | First-run detection: setup runs only with a terminal and a missing setting, including an unset provider; complete settings and a saved `local` provider start without setup or any request; without a terminal, missing settings are listed. | SET-1, SET-2, CFG-1 |
+| TEST-30 | Nothing is saved before verification. Only changed settings and a newly typed key are saved, settings first. A failed save, a cancelled setup or a signal never starts the shell. | SET-7, SET-8, SET-9 |
+| TEST-31 | Models are filtered by structured-output support, ordered by price with unknown prices last, and their names sanitized. | SET-4, SET-5 |
+| TEST-32 | The menu and the hidden prompt on a pseudo-terminal: keys, split escape sequences, scrolling, `Ctrl+C` and signals, the terminal restored, and the key never shown. The whole first run, from `ben` without settings to the shell starting. | SET-3, SET-8, SET-9 |
+| TEST-33 | The model list and the verification request through a fake transport: tests never contact Anthropic, and errors never contain the key. | SET-4, SET-6 |
