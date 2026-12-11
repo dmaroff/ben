@@ -562,6 +562,7 @@ private:
                 return switched_to;
             },
             .events = events_,
+            .charset = Charset::Utf8,
         };
     }
 

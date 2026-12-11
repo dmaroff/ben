@@ -14,6 +14,12 @@
 // come from elsewhere, so only characters safe to display are shown (`is_prohibited`), and
 // every line is cut to the screen's width.
 //
+// It is drawn as a box with a subtle border and the title "Ben — AI Model", centred on the
+// alternate screen and sized to its text and the terminal. Leaving the alternate screen
+// restores the shell's screen, line and cursor exactly, so nothing behind the box is drawn.
+// When the terminal is too small for the box, the padding goes first, then the border.
+// Outside UTF-8 locales the border and title use ASCII.
+//
 // `ModelDialog` does no I/O: the core passes it input, and writes what `render` returns.
 
 #pragma once
@@ -60,11 +66,27 @@ struct Choose
 
 using ModelAction = std::variant<model_action::Stay, model_action::List, model_action::Choose>;
 
+// The characters the terminal can show: Unicode in UTF-8 locales, otherwise ASCII.
+enum class Charset
+{
+    Utf8,
+    Ascii,
+};
+
+// The charset of the locale that the first non-empty one of `LC_ALL`, `LC_CTYPE` and `LANG`
+// names, as the C library chooses it: UTF-8 when its name says so, otherwise ASCII.
+[[nodiscard]] Charset locale_charset(std::string_view lc_all, std::string_view lc_ctype, std::string_view lang);
+
+// Shows the cursor again. `render` hides it while the dialog is shown, and the alternate
+// screen does not keep it.
+inline constexpr std::string_view kShowCursor = "\x1b[?25h";
+
 class ModelDialog
 {
 public:
-    // The dialog for `provider`, its name as shown, and the current `model`'s ID.
-    ModelDialog(std::string provider, std::string model);
+    // The dialog for `provider`, its name as shown, and the current `model`'s ID, drawn with
+    // `charset`.
+    ModelDialog(std::string provider, std::string model, Charset charset);
 
     // Handles keys typed while the dialog is open, read at `now`. Keys after `E` or Enter in
     // the same read are dropped. Esc is known only once nothing follows it in time, so it
@@ -89,10 +111,16 @@ public:
     // the models, which stay; otherwise it replaces the dialog's text.
     void show_error(std::string_view message);
 
-    // The screen, for a terminal of `cols` columns and `rows` rows.
+    // The screen, for a terminal of `cols` columns and `rows` rows: the box, centred.
     [[nodiscard]] std::string render(std::uint16_t cols, std::uint16_t rows);
 
 private:
+    // A line of the box's text, and whether it is highlighted.
+    struct Line
+    {
+        std::string text;
+        bool highlighted = false;
+    };
     // Reads the private state in the unit tests.
     friend struct ModelDialogTestAccess;
 
@@ -131,8 +159,16 @@ private:
     // The key that `byte` completes, if any.
     [[nodiscard]] Key decode(unsigned char byte);
 
+    // The columns the current view's text takes, unwrapped.
+    [[nodiscard]] std::size_t natural_width() const;
+
+    // The current view's text, wrapped to `width` columns. A list shows as many models as
+    // fit in `height` rows, and at least one; it scrolls to keep the highlight in view.
+    [[nodiscard]] std::vector<Line> lines(std::size_t width, std::size_t height);
+
     std::string provider_;
     std::string model_;
+    Charset charset_;
     View view_ = View::Summary;
     ModelOptions models_;
     // The highlighted model, an index into `models_.options`, and the first one in view.

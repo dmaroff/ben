@@ -276,6 +276,9 @@ Assumptions kept out of the design so these remain possible:
    - It shows the model ID, since Ben knows the saved ID without asking Anthropic.
    - With the `local` provider there are no models to list, so `E` says so.
    - Keys that arrive in the same read as `E` or Enter are dropped: they were typed for a view that is no longer there.
+   - **Presentation (decided 2026-12-11).** Both views are a box centred on the alternate screen: a faint border with the title `Ben — AI Model`, two columns and one row of padding, and text at least 36 columns wide when the terminal allows. The box is sized to its text, and a list shows as many models as fit. In a smaller terminal the padding goes first, then the border; the last resort is plain text with the title first. Nothing is written in the last column. Outside UTF-8 locales (`LC_ALL`, then `LC_CTYPE`, then `LANG`), the border and the dash are ASCII. The cursor is hidden while the box is shown and shown again on closing.
+   - **Why the shell's screen is not shown behind the box.** Ben passes bash's output through without recording what is on the screen, so it cannot draw the shell's screen behind the box or redraw what the box would cover on the main screen. The alternate screen is what restores the screen, line and cursor exactly on closing, so the box is drawn there, with nothing behind it. Showing the shell behind it would need a terminal emulator inside Ben (for example libvterm), which was considered and not chosen.
+   - **Resizing.** Only the signal watcher's thread learns of a resize, and it does not write to the screen. While the dialog is shown, the core checks the terminal's size every 100 ms and draws the box again, centred, when the size changes.
 3. **Listing.** On `E` the core starts a worker thread, which reads the models with the session's API key and posts the result to the event queue, so the core never waits. Esc stops it through its stop token.
 4. **The `ben` program provides two functions to `run()`**, because ben-shell cannot depend on ben-app (`ModelEditing`, `include/ben/shell/run.hpp`):
    - `list(key, stop)`, on the worker: `list_anthropic_models`, then `model_menu` and `menu_label`, the setup code as it is. It returns the labels, the IDs and the default highlight.
@@ -285,9 +288,9 @@ Assumptions kept out of the design so these remain possible:
 
 **Tests.**
 - `Handoff`: Alt+M as one read starts a hold; split reads and pastes do not; it needs `model-activation-available`; the hold's target.
-- `ModelDialog`: keys, the default highlight, scrolling, errors, and display-safe text.
+- `ModelDialog`: keys, the default highlight, scrolling, errors, and display-safe text. The box: centred, its border and title, its size, the smaller frames, ASCII outside UTF-8, and, for every view at every size from 2×1 to 90×26, nothing written in the last column or off the screen.
 - In a PTY, with the real script:
-  - Alt+M with a partly typed line, then Esc, keeps the line and cursor;
+  - Alt+M with a partly typed line, then Esc, keeps the line and cursor; the box is centred, centred again after a resize, and the cursor is shown again on closing;
   - E then Esc changes nothing;
   - E, Down, Enter saves through `save`, closes, and keeps the line;
   - a failed save shows the error and changes nothing;

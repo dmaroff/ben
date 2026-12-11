@@ -109,7 +109,7 @@ The colour is `#` and six hexadecimal digits; `#788A9B`, a muted blue-gray, is t
 
 ## Changing the model
 
-At the Bash prompt, press `Alt+M` to see which provider and model Ben uses. Press `Esc` to close it, or `E` to choose another model:
+At the Bash prompt, press `Alt+M` to see which provider and model Ben uses, in a small box in the middle of the terminal. Press `Esc` to close it, or `E` to choose another model:
 
 - Ben lists the models your key may use, in the same order as Ben Setup, with the current one highlighted.
 - Up and Down move the highlight. Enter saves the highlighted model as `default-model` and returns you to Bash. Esc returns you to Bash with nothing changed.
@@ -117,7 +117,7 @@ At the Bash prompt, press `Alt+M` to see which provider and model Ben uses. Pres
 - A question Chat is already answering finishes with the model it was sent to. Later questions use the new one.
 - If the list cannot be read or the model cannot be saved, Ben shows why and keeps the model you had.
 
-Your partly typed command and the cursor stay where they were. While a program is running, `Alt+M` goes to the program. If you have bound `Alt+M` (`\em`) yourself in bash, your binding is kept and Ben's dialog is not available. With `provider` set to `local` there are no models to choose from.
+The box is drawn on a screen of its own, so your shell's screen is hidden while it is open, and comes back exactly as it was, with your partly typed command and the cursor where they were. The box is re-centred when you resize the terminal, and in a small one it drops its padding, then its border. While a program is running, `Alt+M` goes to the program. If you have bound `Alt+M` (`\em`) yourself in bash, your binding is kept and Ben's dialog is not available. With `provider` set to `local` there are no models to choose from.
 
 ## Trying the Chat preview
 
