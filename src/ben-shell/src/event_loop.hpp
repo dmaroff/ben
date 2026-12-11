@@ -13,19 +13,34 @@
 // `pty_writer.hpp`).
 //
 // The core also owns the session token, `LineAccess` and the prompt state. It authenticates
-// each of Ben's messages once, then gives a prompt message to the prompt state and anything
-// else to `LineAccess`. Typed bytes go to bash unchanged; the core only follows bracketed
-// pastes in them.
+// each of Ben's messages once, then gives a prompt message to the prompt state, an activation
+// message to the activation key's `Handoff`, and anything else to `LineAccess`.
 //
-// A line request never blocks the loop: while it is pending, the loop waits for events no
-// longer than the request's deadline, and checks the deadline after every event, so
+// Focus decides where typed bytes go. With shell focus they go through `Handoff`, which
+// forwards them to bash unchanged, except that after an activation key at the prompt it holds
+// them until bash confirms. On confirmation the held bytes go to the Chat preview, which then
+// has focus: it is shown on the alternate screen, and bash receives nothing until `Ctrl+]` or
+// Escape returns focus to the shell. Held bytes never reach bash; when a hold fails, the bell
+// rings. The preview exists only when bash has bound the key, which `run` asks for with
+// `BEN_CHAT_PREVIEW=1`.
+//
+// A question submitted in Chat goes to the provider on a worker thread, which sends the reply
+// back as an event, so the core never waits for it. One question is answered at a time; a
+// reply that is not for the pending question is ignored. The core owns the worker and joins
+// it when it is destroyed, after restoring the shell's screen: no thread outlives the core.
+//
+// A line request, a hold or a pending Escape never blocks the loop: the loop waits for events
+// no longer than the earliest deadline, and checks the deadlines after every event, so
 // continuous output cannot postpone a timeout.
 
 #pragma once
 
+#include "ben/ai.hpp"
+#include "chat_preview.hpp"
 #include "event_queue.hpp"
 #include "io_error.hpp"
 #include "pty_writer.hpp"
+#include "readline/activation.hpp"
 #include "readline/filter.hpp"
 #include "readline/line_access.hpp"
 #include "readline/message.hpp"
@@ -33,6 +48,7 @@
 #include "session_token.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <optional>
 #include <string>
@@ -66,9 +82,16 @@ struct OutputClosed
 {
 };
 
+// A provider's answer to question `id`, from the core's worker thread.
+struct Reply
+{
+    std::uint64_t id = 0;
+    ai::ReplyResult result;
+};
+
 } // namespace event
 
-using Event = std::variant<event::Input, event::Output, event::OutputClosed>;
+using Event = std::variant<event::Input, event::Output, event::OutputClosed, event::Reply>;
 using EventQueue = Queue<Event>;
 
 // Starts the thread that reads the keyboard `keyboard` and sends what it reads to `events`.
@@ -112,8 +135,16 @@ struct ShellExited
 // How the last line request ended.
 using LineOutcome = std::variant<line_outcome::Line, line_outcome::TimedOut, line_outcome::ShellExited>;
 
+// What answers Chat's questions: the provider, and the queue its replies come back on. Both
+// are borrowed, and must outlive the core, which joins its worker when it is destroyed.
+struct Assistant
+{
+    const ai::Provider& provider;
+    EventQueue& replies;
+};
+
 // The core: owns everything written to bash and to the screen, the session token, the line
-// requests and the prompt state.
+// requests, the prompt state, the Chat preview and its worker thread.
 class Core
 {
 public:
@@ -121,13 +152,30 @@ public:
     // the core.
     Core(PtyWriter pty, int screen, SessionToken token, readline::LineAccess line_access);
 
+    // Not copyable or movable: the core is the single owner of what it writes and of its
+    // worker, and stays where it was created.
+    Core(const Core&) = delete;
+    Core& operator=(const Core&) = delete;
+    Core(Core&&) = delete;
+    Core& operator=(Core&&) = delete;
+
+    // Restores the shell's screen if Chat is still shown, then waits for the worker, if a
+    // question is still being answered. That wait lasts as long as the provider takes to
+    // return, so the provider must be told to stop first. The worker's reply is dropped: the
+    // queue must be closed by then, or still have room.
+    ~Core();
+
+    // Lets Chat's questions be answered by `assistant`. Chat names it before anything is
+    // submitted. Call before `run`.
+    void set_assistant(Assistant assistant);
+
     // Asks bash for the current line. The reply, or the timeout, is handled by `run`. Not
     // used by the running application until the Chat Component needs it.
     [[nodiscard]] std::expected<void, readline::LineError> start_read(readline::Clock::duration timeout);
 
-    // Handles events until bash's output ends or `events` is closed. Typed bytes go to bash
-    // unchanged, output is displayed as it arrives, and each message payload is handled.
-    // Fails only if the screen cannot be written.
+    // Handles events until bash's output ends or `events` is closed. Typed bytes go to bash or
+    // to Chat, output is displayed as it arrives, or kept while Chat is shown, and each message
+    // payload is handled. Fails only if the screen cannot be written.
     [[nodiscard]] std::expected<void, IoError> run(EventQueue& events);
 
     // Whether bash's output left the cursor at the start of an empty line, as far as the
@@ -148,13 +196,27 @@ public:
     }
 
 private:
-    // Forwards typed bytes to bash, following bracketed pastes.
-    void handle_input(const std::string& bytes);
+    // Sends typed bytes to Chat while it has focus, and otherwise through `Handoff`.
+    [[nodiscard]] std::expected<void, IoError> handle_input(std::string_view bytes);
+    // Forwards typed bytes to bash, except those `Handoff` holds.
+    [[nodiscard]] std::expected<void, IoError> shell_input(std::string_view bytes);
+    // Ends a hold: shows Chat with the held bytes, or rings the bell for discarded ones.
+    [[nodiscard]] std::expected<void, IoError> resolve(readline::Resolution resolution);
+    // Sends the question just submitted in Chat, if any, to the provider on the worker.
+    void send_question();
+    // Shows the reply to the pending question. Chat keeps it while hidden.
+    [[nodiscard]] std::expected<void, IoError> handle_reply(event::Reply reply);
+    [[nodiscard]] std::expected<void, IoError> draw_chat();
+    // Returns to the shell's screen, as it was, and displays the output kept meanwhile.
+    [[nodiscard]] std::expected<void, IoError> close_chat();
     // Displays bash's output on the screen.
-    [[nodiscard]] std::expected<void, IoError> display(const std::string& output);
-    // Authenticates a payload once, then updates the prompt state or offers it to the
-    // pending line request. A payload without the token is discarded and changes nothing.
-    void handle_payload(const std::string& payload);
+    [[nodiscard]] std::expected<void, IoError> display(std::string_view output);
+    // Writes all of `bytes` to the screen.
+    [[nodiscard]] std::expected<void, IoError> write_screen(std::string_view bytes) const;
+    // Authenticates a payload once, then updates the prompt state, gives it to `Handoff`, or
+    // offers it to the pending line request. A payload without the token is discarded and
+    // changes nothing.
+    [[nodiscard]] std::expected<void, IoError> handle_payload(const std::string& payload);
 
     PtyWriter pty_;
     int screen_;
@@ -164,10 +226,27 @@ private:
     readline::PromptState prompt_state_ = readline::PromptState::Unknown;
     // Whether the user's input is inside a bracketed paste.
     readline::PasteTracker paste_;
+    // The activation key: whether input is held for Chat, and what happens to it.
+    readline::Handoff handoff_;
+    // The Chat preview, kept while hidden so its messages stay.
+    ChatPreview chat_;
+    // Whether Chat is shown and has focus.
+    bool chat_open_ = false;
+    // Answers Chat's questions. Without it, a question gets no reply.
+    std::optional<Assistant> assistant_;
+    // The question awaiting a reply, and the number of the last one sent.
+    std::optional<std::uint64_t> pending_question_;
+    std::uint64_t last_question_ = 0;
+    // Bash's output while Chat is shown, displayed when it closes.
+    std::string output_while_chat_;
     // The last byte of bash's output displayed, to tell whether the cursor is at the start
     // of a line.
     std::optional<char> last_displayed_;
     std::optional<LineOutcome> outcome_;
+    // Answers the pending question. At most one runs: a question is sent only once the
+    // previous reply has arrived, after which its worker has nothing left to do. Declared
+    // last, so it is joined before anything else is destroyed.
+    std::jthread worker_;
 };
 
 } // namespace ben::shell

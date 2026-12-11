@@ -113,6 +113,27 @@ bool write_all(int descriptor, std::string_view text)
     return true;
 }
 
+// Creates each missing directory in `directory`, readable only by the user (0700). Existing
+// ones are left as they are.
+std::expected<void, config_error::Io> create_private_directories(const std::filesystem::path& directory)
+{
+    std::filesystem::path partial;
+    for (const std::filesystem::path& part : directory)
+    {
+        partial /= part;
+        struct stat existing{};
+        if (::stat(partial.c_str(), &existing) == 0)
+        {
+            continue;
+        }
+        if (::mkdir(partial.c_str(), 0700) != 0 && errno != EEXIST)
+        {
+            return std::unexpected(config_error::Io{.path = partial, .error = last_error()});
+        }
+    }
+    return {};
+}
+
 // The byte where each line starts. toml++ counts lines from 1, and does not count a byte
 // order mark as part of the first line.
 std::vector<std::size_t> line_starts(std::string_view text)
@@ -208,7 +229,7 @@ std::string to_string(const ConfigError& error)
 {
     if (std::holds_alternative<config_error::NoHome>(error))
     {
-        return std::format("cannot find the home directory for {}", kConfigFileName);
+        return std::format("cannot find the home directory for {}/{}", kConfigDirectoryName, kConfigFileName);
     }
     if (const auto* io = std::get_if<config_error::Io>(&error))
     {
@@ -238,6 +259,15 @@ std::string to_string(const ConfigError& error)
 
 std::expected<std::filesystem::path, ConfigError> default_config_path()
 {
+    if (const char* variable = std::getenv("XDG_CONFIG_HOME"))
+    {
+        const std::filesystem::path config_home(variable);
+        if (config_home.is_absolute())
+        {
+            return config_home / kConfigDirectoryName / kConfigFileName;
+        }
+    }
+
     // `HOME` when it is set. An empty `HOME` is no home, never the password database: see
     // `default_config_path` in config.hpp.
     std::string home;
@@ -260,7 +290,7 @@ std::expected<std::filesystem::path, ConfigError> default_config_path()
     {
         return std::unexpected(config_error::NoHome{});
     }
-    return std::filesystem::path(home) / kConfigFileName;
+    return std::filesystem::path(home) / ".config" / kConfigDirectoryName / kConfigFileName;
 }
 
 std::expected<ConfigFile, ConfigError> ConfigFile::load(const std::filesystem::path& path)
@@ -420,6 +450,14 @@ std::expected<void, ConfigError> ConfigFile::save(const std::string& text) const
     {
         return std::unexpected(config_error::Io{.path = path_, .error = last_error()});
     };
+
+    if (path_.has_parent_path())
+    {
+        if (auto created = create_private_directories(path_.parent_path()); !created)
+        {
+            return std::unexpected(created.error());
+        }
+    }
 
     // `lstat`, so a link is seen as a link. If one appears after this check, `rename`
     // replaces the link itself, and still writes nowhere else.

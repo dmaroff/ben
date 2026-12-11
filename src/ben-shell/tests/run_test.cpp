@@ -42,13 +42,21 @@ ChatSettings settings()
     };
 }
 
+// Whether Ben is started with `BEN_CHAT_PREVIEW=1`.
+enum class Preview
+{
+    Off,
+    On,
+};
+
 // Ben, started with `run` in a child process on a PTY. The test holds the PTY's master, as
 // the terminal emulator, and a copy of its other side, to check the terminal's settings.
+// Chat's provider is the local stand-in, so nothing is ever sent.
 class RunningBen
 {
 public:
     // `path` replaces `PATH` in the child, if given.
-    explicit RunningBen(const std::optional<std::string>& path = std::nullopt)
+    explicit RunningBen(const std::optional<std::string>& path = std::nullopt, Preview preview = Preview::Off)
         : dir_(SessionDir::create().value()), home_(dir_.path() / "home"), temporary_(dir_.path() / "tmp")
     {
         fs::create_directory(home_);
@@ -75,7 +83,14 @@ public:
             ::close(slave);
             ::setenv("HOME", home_.c_str(), 1);
             ::setenv("TMPDIR", temporary_.c_str(), 1);
-            ::unsetenv("BEN_CHAT_PREVIEW");
+            if (preview == Preview::On)
+            {
+                ::setenv("BEN_CHAT_PREVIEW", "1", 1);
+            }
+            else
+            {
+                ::unsetenv("BEN_CHAT_PREVIEW");
+            }
             if (path)
             {
                 ::setenv("PATH", path->c_str(), 1);
@@ -294,6 +309,83 @@ TEST(Run, WithoutBashNothingStartsAndTheTerminalIsUntouched)
     EXPECT_NE(ben.output().find("ben: "), std::string::npos) << ben.output();
     EXPECT_TRUE(ben.terminal_restored());
     EXPECT_FALSE(ben.left_temporary_files()) << "no session directory was created";
+}
+
+constexpr std::string_view kEnterScreen = "\x1b[?1049h";
+constexpr std::string_view kLeaveScreen = "\x1b[?1049l";
+
+TEST(Run, WithTheChatPreviewTheKeyOpensChatAndTheLocalStandInAnswers)
+{
+    RunningBen ben(std::nullopt, Preview::On);
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    // A line with the cursor moved back one character, between `a""` and `b`.
+    ben.type("echo a\"\"b\x1b[D");
+    ASSERT_TRUE(ben.wait_for("echo a\"\"b")) << ben.output();
+
+    ben.type("\x1d");
+    ASSERT_TRUE(ben.wait_for("Ben Chat (preview): local only, nothing is sent.")) << ben.output();
+    ben.type("hello?\r");
+    ASSERT_TRUE(ben.wait_for("Waiting for a reply...")) << ben.output();
+    ASSERT_TRUE(ben.wait_for("ben (local stand-in, nothing was sent): You asked: hello?")) << ben.output();
+    ASSERT_TRUE(ben.wait_for("  1. Show the current directory")) << ben.output();
+    ASSERT_TRUE(ben.wait_for("  2. List files, including hidden ones")) << ben.output();
+
+    // The second choice, shown whole. Nothing is placed in bash.
+    ben.type("\t2\r");
+    ASSERT_TRUE(ben.wait_for("Choice 2 of 2: List files, including hidden ones")) << ben.output();
+    ASSERT_TRUE(ben.wait_for("Bash placement is off in this preview.")) << ben.output();
+
+    // Back in the shell, the line and cursor are as they were.
+    ben.type("\x1d");
+    ASSERT_TRUE(ben.wait_for(kLeaveScreen)) << ben.output();
+    ben.type("X\r");
+    ASSERT_TRUE(ben.wait_for("aXb")) << ben.output();
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
+    EXPECT_NE(ben.output().find("Exiting Ben..."), std::string::npos) << ben.output();
+    EXPECT_TRUE(ben.terminal_restored());
+    EXPECT_FALSE(ben.left_temporary_files());
+}
+
+TEST(Run, WithoutTheChatPreviewTheKeyIsBashs)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    // Readline's own binding for the key searches for the next character typed.
+    ben.type("\x1dq");
+    ben.type("echo done-$((40+2))\r");
+    ASSERT_TRUE(ben.wait_for("done-42")) << ben.output();
+    EXPECT_EQ(ben.output().find(kEnterScreen), std::string::npos) << "Chat never opened";
+    EXPECT_EQ(ben.output().find("Ben Chat"), std::string::npos);
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
+}
+
+TEST(Run, AShutdownSignalWhileAReplyIsAwaitedRestoresTheScreenAndTheTerminal)
+{
+    for (const int signal : {SIGTERM, SIGHUP})
+    {
+        RunningBen ben(std::nullopt, Preview::On);
+        ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+        ben.type("\x1d");
+        ASSERT_TRUE(ben.wait_for("Ben Chat (preview)")) << ben.output();
+        ben.type("still waiting?\r");
+        ASSERT_TRUE(ben.wait_for("Waiting for a reply...")) << ben.output();
+        const std::size_t asked = ben.output().rfind("Waiting for a reply...");
+
+        // The local stand-in is still in its one-second pause.
+        const auto signalled = std::chrono::steady_clock::now();
+        ::kill(ben.pid(), signal);
+        EXPECT_EQ(ben.wait_for_exit(), 0) << "signal " << signal << ": " << ben.output();
+        EXPECT_LT(std::chrono::steady_clock::now() - signalled, 3s) << "signal " << signal;
+        const std::size_t left = ben.output().find(kLeaveScreen, asked);
+        const std::size_t exiting = ben.output().find("Exiting Ben...", asked);
+        ASSERT_NE(left, std::string::npos) << "signal " << signal << ": the shell's screen is restored";
+        ASSERT_NE(exiting, std::string::npos) << "signal " << signal;
+        EXPECT_LT(left, exiting) << "signal " << signal;
+        EXPECT_TRUE(ben.terminal_restored()) << "signal " << signal;
+        EXPECT_FALSE(ben.left_temporary_files()) << "signal " << signal;
+    }
 }
 
 } // namespace

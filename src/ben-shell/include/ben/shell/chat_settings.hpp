@@ -1,8 +1,7 @@
 // What Ben was set up with, read before bash starts (CFG-1): who answers Chat, the model,
 // and the API key from the OS credential store.
 //
-// Plain data for now. Choosing the provider object from these settings comes with the
-// shell itself (`run`), in a later step.
+// Plain data. `run` chooses the provider from them when the Chat preview is on.
 
 #pragma once
 

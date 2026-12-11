@@ -31,8 +31,11 @@ class CurlTransport final : public Transport
 public:
     explicit CurlTransport(CurlSettings settings = {});
 
-    [[nodiscard]] std::expected<int, TransportError> post(const HttpRequest& request,
-                                                          const BodySink& sink) const override;
+    // A stop is noticed in libcurl's progress callback, which libcurl calls whenever data
+    // moves and about once a second otherwise, connecting included. A transfer usually ends
+    // within a second of the request, but that depends on libcurl returning to its loop.
+    [[nodiscard]] std::expected<int, TransportError> post(const HttpRequest& request, const BodySink& sink,
+                                                          std::stop_token stop) const override;
 
 private:
     CurlSettings settings_;

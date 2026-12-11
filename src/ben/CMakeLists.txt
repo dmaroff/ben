@@ -50,9 +50,13 @@ target_compile_options(ben-tests PRIVATE
 )
 # libsecret too, for the opt-in test's own checks and clean-up.
 target_link_libraries(ben-tests PRIVATE ben-app PkgConfig::LIBSECRET GTest::gtest_main)
-# Under ctest the tests get a home directory of their own in the build tree, so nothing
-# can reach the real `~/.ben.rc`. The tests that run `ben` also set `HOME` themselves and
-# refuse to run any command whose home could be outside their own directory.
+# Under ctest the tests get a home directory of their own in the build tree, and no
+# `XDG_CONFIG_HOME`, so nothing can reach the real settings file. The tests that run `ben`
+# also set both themselves and refuse to run any command whose home or configuration
+# directory could be outside their own directory.
 set(BEN_TEST_HOME ${CMAKE_CURRENT_BINARY_DIR}/test-home)
 file(MAKE_DIRECTORY ${BEN_TEST_HOME})
-gtest_discover_tests(ben-tests PROPERTIES ENVIRONMENT "HOME=${BEN_TEST_HOME}")
+gtest_discover_tests(ben-tests PROPERTIES
+    ENVIRONMENT "HOME=${BEN_TEST_HOME}"
+    ENVIRONMENT_MODIFICATION "XDG_CONFIG_HOME=unset:"
+)

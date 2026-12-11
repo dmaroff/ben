@@ -13,11 +13,16 @@
 #include "stop_signal.hpp"
 #include "terminal.hpp"
 
+#include "ben/ai.hpp"
+#include "ben/anthropic.hpp"
+
 #include <unistd.h>
 
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <optional>
+#include <string_view>
 #include <system_error>
 #include <thread>
 
@@ -49,6 +54,87 @@ private:
     const StopSignal& stop_;
 };
 
+// Who answers Chat's questions in this session: nobody unless the preview is on, then the
+// provider the settings name. It is created before the event queue and the core, so it
+// outlives both, and the core's worker with them.
+class SessionProvider
+{
+public:
+    SessionProvider(const ChatSettings& settings, bool chat_preview)
+    {
+        if (!chat_preview)
+        {
+            return;
+        }
+        if (settings.provider == ChatProvider::Local)
+        {
+            local_.emplace();
+        }
+        else
+        {
+            anthropic_.emplace(settings.api_key, settings.model, ai::kDefaultMaxTokens);
+        }
+    }
+    SessionProvider(const SessionProvider&) = delete;
+    SessionProvider& operator=(const SessionProvider&) = delete;
+
+    // The provider, if Chat has one.
+    [[nodiscard]] const ai::Provider* get() const
+    {
+        if (anthropic_)
+        {
+            return &*anthropic_;
+        }
+        if (local_)
+        {
+            return &*local_;
+        }
+        return nullptr;
+    }
+
+    // Ends a request in progress, so the core's worker returns promptly. The local stand-in
+    // has nothing to stop: it answers after its one-second pause.
+    void stop()
+    {
+        if (anthropic_)
+        {
+            anthropic_->stop();
+        }
+    }
+
+private:
+    std::optional<ai::LocalStandIn> local_;
+    std::optional<ai::AnthropicProvider> anthropic_;
+};
+
+// Stops the provider's requests. Declared after the core, so it is destroyed just before
+// the core, on every path: the core then restores the screen and joins a worker that is
+// already returning, instead of waiting up to two minutes for Anthropic.
+class ProviderShutdown
+{
+public:
+    explicit ProviderShutdown(SessionProvider& provider) : provider_(provider)
+    {
+    }
+    ProviderShutdown(const ProviderShutdown&) = delete;
+    ProviderShutdown& operator=(const ProviderShutdown&) = delete;
+    ~ProviderShutdown()
+    {
+        provider_.stop();
+    }
+
+private:
+    SessionProvider& provider_;
+};
+
+// Whether the Chat preview was asked for, with `BEN_CHAT_PREVIEW=1`. Read before any thread
+// starts.
+bool chat_preview_requested()
+{
+    const char* value = std::getenv("BEN_CHAT_PREVIEW");
+    return value != nullptr && std::string_view(value) == "1";
+}
+
 // Writes `text` to standard output. The terminal may already be gone (SIGHUP), so failure
 // is ignored.
 void print(std::string_view text)
@@ -66,9 +152,15 @@ void print(std::string_view text)
 
 // The core's part of the session: from the started bash to the end of its output. Returns
 // whether the core left the cursor at the start of a line.
+//
+// The order of the declarations is the order of shutdown, in reverse: the reader threads stop
+// and the queue closes, then the provider is stopped, then the core restores the screen and
+// joins its worker, and only then are the queue and the provider destroyed.
 std::expected<bool, std::string> relay(const ShellSession& session, SessionToken token,
-                                       const std::filesystem::path& pipe)
+                                       const std::filesystem::path& pipe, const ChatSettings& settings,
+                                       bool chat_preview)
 {
+    SessionProvider provider(settings, chat_preview);
     std::expected<PtyWriter, IoError> pty_input = PtyWriter::start(session.master());
     if (!pty_input)
     {
@@ -82,6 +174,13 @@ std::expected<bool, std::string> relay(const ShellSession& session, SessionToken
     EventQueue events(kEventCapacity);
     // The token now lives only in the core, inside `LineAccess`'s requests.
     Core core(std::move(*pty_input), STDOUT_FILENO, std::move(token), readline::LineAccess(pipe));
+    // Chat's questions are answered by the chosen provider, on the core's worker. Its replies
+    // come back through the same queue as everything else.
+    if (const ai::Provider* chosen = provider.get())
+    {
+        core.set_assistant(Assistant{.provider = *chosen, .replies = events});
+    }
+    const ProviderShutdown provider_shutdown(provider);
 
     std::jthread keyboard;
     std::jthread output;
@@ -114,6 +213,10 @@ std::expected<void, std::string> run_session(const ChatSettings& settings)
     {
         return std::unexpected(to_string(version.error()));
     }
+
+    // The Chat preview is opt-in: only `BEN_CHAT_PREVIEW=1` asks bash to bind its key and
+    // gives Chat a provider.
+    const bool chat_preview = chat_preview_requested();
 
     std::expected<WindowSize, IoError> size = terminal_size();
     if (!size)
@@ -154,7 +257,7 @@ std::expected<void, std::string> run_session(const ChatSettings& settings)
         return std::unexpected(token_file.error().message);
     }
 
-    const ChildCommand command = bash_command(*script, *pipe, *token_file, settings);
+    const ChildCommand command = bash_command(*script, *pipe, *token_file, settings, chat_preview);
     // Declared after the session directory, so bash is stopped before the directory is
     // removed.
     std::expected<ShellSession, std::string> session = ShellSession::spawn(*size, command);
@@ -182,7 +285,7 @@ std::expected<void, std::string> run_session(const ChatSettings& settings)
         std::cerr << "ben: window resizing is unavailable: " << watcher.error().message << std::endl;
     }
 
-    std::expected<bool, std::string> at_line_start = relay(*session, std::move(*token), *pipe);
+    std::expected<bool, std::string> at_line_start = relay(*session, std::move(*token), *pipe, settings, chat_preview);
     if (!at_line_start)
     {
         return std::unexpected(at_line_start.error());

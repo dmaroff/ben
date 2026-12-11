@@ -3,6 +3,8 @@
 
 #include "curl_transport.hpp"
 
+#include "ben/anthropic.hpp"
+
 #include <gtest/gtest.h>
 
 #include <arpa/inet.h>
@@ -13,12 +15,15 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <functional>
 #include <future>
+#include <memory>
 #include <optional>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -270,7 +275,8 @@ TEST(CurlTransport, SendsTheRequestAndPassesOnTheBodyAsItArrives)
             send_text(fd, "0\r\n\r\n");
         });
     Received received;
-    const auto sent = CurlTransport(test_settings()).post(request_to(server.url()), collect(received));
+    const auto sent =
+        CurlTransport(test_settings()).post(request_to(server.url()), collect(received), std::stop_token{});
     ASSERT_TRUE(sent.has_value()) << sent.error().message;
     EXPECT_EQ(*sent, 200);
     EXPECT_EQ(received.body, "event: ping\ndata: {}\n\nlast");
@@ -294,7 +300,8 @@ TEST(CurlTransport, AnErrorStatusIsAResponseToo)
             send_text(fd, "HTTP/1.1 404 Not Found\r\nContent-Length: 7\r\n\r\nmissing");
         });
     Received received;
-    const auto sent = CurlTransport(test_settings()).post(request_to(server.url()), collect(received));
+    const auto sent =
+        CurlTransport(test_settings()).post(request_to(server.url()), collect(received), std::stop_token{});
     ASSERT_TRUE(sent.has_value()) << sent.error().message;
     EXPECT_EQ(*sent, 404);
     EXPECT_EQ(received.body, "missing");
@@ -311,7 +318,8 @@ TEST(CurlTransport, TheSinkCanStopTheTransfer)
         });
     Received received;
     const auto start = std::chrono::steady_clock::now();
-    const auto sent = CurlTransport(test_settings()).post(request_to(server.url()), collect(received, false));
+    const auto sent =
+        CurlTransport(test_settings()).post(request_to(server.url()), collect(received, false), std::stop_token{});
     ASSERT_TRUE(sent.has_value()) << sent.error().message;
     EXPECT_EQ(*sent, 200);
     EXPECT_EQ(received.body, "first");
@@ -327,11 +335,13 @@ TEST(CurlTransport, ASinkThatThrowsEndsTheTransfer)
             wait_for_close(fd);
         });
     const auto sent = CurlTransport(test_settings())
-                          .post(request_to(server.url()),
-                                [](int /*status*/, std::string_view /*piece*/) -> bool
-                                {
-                                    throw std::runtime_error("no");
-                                });
+                          .post(
+                              request_to(server.url()),
+                              [](int /*status*/, std::string_view /*piece*/) -> bool
+                              {
+                                  throw std::runtime_error("no");
+                              },
+                              std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, 200);
     EXPECT_EQ(sent.error().message, "the response could not be handled");
@@ -346,7 +356,7 @@ TEST(CurlTransport, APeerThatDisconnectsIsReported)
             send_text(fd, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly some");
         });
     Received received;
-    auto sent = CurlTransport(test_settings()).post(request_to(mid_body.url()), collect(received));
+    auto sent = CurlTransport(test_settings()).post(request_to(mid_body.url()), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, 200);
     EXPECT_EQ(sent.error().message, "Peer disconnected");
@@ -357,7 +367,7 @@ TEST(CurlTransport, APeerThatDisconnectsIsReported)
         [](int /*fd*/)
         {
         });
-    sent = CurlTransport(test_settings()).post(request_to(no_response.url()), collect(received));
+    sent = CurlTransport(test_settings()).post(request_to(no_response.url()), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, std::nullopt);
     EXPECT_EQ(sent.error().message, "io: Peer disconnected");
@@ -375,7 +385,7 @@ TEST(CurlTransport, SilenceLongerThanTheIdleLimitEndsTheTransfer)
     settings.idle_timeout = 300ms;
     Received received;
     const auto start = std::chrono::steady_clock::now();
-    const auto sent = CurlTransport(settings).post(request_to(server.url()), collect(received));
+    const auto sent = CurlTransport(settings).post(request_to(server.url()), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, 200);
     EXPECT_EQ(sent.error().message, "timeout: per read");
@@ -400,7 +410,7 @@ TEST(CurlTransport, DataTricklingInStaysWithinTheIdleLimitButNotTheOverallLimit)
     settings.request_timeout = 1500ms;
     Received received;
     const auto start = std::chrono::steady_clock::now();
-    const auto sent = CurlTransport(settings).post(request_to(server.url()), collect(received));
+    const auto sent = CurlTransport(settings).post(request_to(server.url()), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, 200);
     EXPECT_EQ(sent.error().message, "timeout: global");
@@ -418,7 +428,8 @@ TEST(CurlTransport, ARefusedConnectionIsAnOperatingSystemError)
     }
     Received received;
     const auto sent = CurlTransport(test_settings())
-                          .post(request_to(std::format("http://127.0.0.1:{}/v1/messages", port)), collect(received));
+                          .post(request_to(std::format("http://127.0.0.1:{}/v1/messages", port)), collect(received),
+                                std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, std::nullopt);
     EXPECT_EQ(sent.error().message, "io: Connection refused (os error 111)");
@@ -432,13 +443,244 @@ TEST(CurlTransport, PlainHttpIsRefusedUnlessAllowed)
         },
         500);
     Received received;
-    const auto sent = CurlTransport().post(request_to(server.url()), collect(received));
+    const auto sent = CurlTransport().post(request_to(server.url()), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, std::nullopt);
     EXPECT_FALSE(sent.error().message.empty());
     EXPECT_TRUE(received.body.empty());
     // The server gives up waiting after half a second.
     EXPECT_FALSE(server.was_connected());
+}
+
+// Runs `post` on its own thread, as Ben's worker does, so the test can stop it.
+class BackgroundPost
+{
+public:
+    BackgroundPost(CurlSettings settings, HttpRequest request, ben::ai::BodySink sink)
+        : thread_(
+              [this, settings, request = std::move(request), sink = std::move(sink)]
+              {
+                  result_ = CurlTransport(settings).post(request, sink, stop_.get_token());
+                  done_ = true;
+              })
+    {
+    }
+
+    // Asks the transfer to stop, then waits for it, and returns how long that took.
+    std::chrono::steady_clock::duration stop_and_wait()
+    {
+        const auto stopped = std::chrono::steady_clock::now();
+        stop_.request_stop();
+        stop_.request_stop();
+        thread_.join();
+        return std::chrono::steady_clock::now() - stopped;
+    }
+
+    [[nodiscard]] bool done() const
+    {
+        return done_;
+    }
+
+    [[nodiscard]] const std::optional<std::expected<int, ben::ai::TransportError>>& result() const
+    {
+        return result_;
+    }
+
+private:
+    std::stop_source stop_;
+    std::optional<std::expected<int, ben::ai::TransportError>> result_;
+    std::atomic<bool> done_ = false;
+    // Declared last, so it is joined before the members it uses are destroyed.
+    std::jthread thread_;
+};
+
+// libcurl notices a stop in its progress callback, about once a second while nothing moves.
+// The limit allows for a slow machine; the report gives the times measured.
+constexpr auto kStopLimit = 3s;
+
+TEST(CurlTransport, AStopRequestedBeforehandSendsNothing)
+{
+    LoopbackServer server(
+        [](int /*fd*/)
+        {
+        },
+        500);
+    std::stop_source stop;
+    stop.request_stop();
+    Received received;
+    const auto sent =
+        CurlTransport(test_settings()).post(request_to(server.url()), collect(received), stop.get_token());
+    ASSERT_FALSE(sent.has_value());
+    EXPECT_EQ(sent.error().status, std::nullopt);
+    EXPECT_EQ(sent.error().message, ben::ai::kStoppedMessage);
+    EXPECT_FALSE(server.was_connected()) << "nothing was sent";
+}
+
+TEST(CurlTransport, AStopEndsATransferWaitingForTheResponse)
+{
+    // The server reads the request and never answers.
+    LoopbackServer server(
+        [](int fd)
+        {
+            wait_for_close(fd);
+        });
+    CurlSettings settings = test_settings();
+    settings.idle_timeout = 60s;
+    settings.request_timeout = 120s;
+    Received received;
+    BackgroundPost post(settings, request_to(server.url()), collect(received));
+    ASSERT_FALSE(server.request().empty()) << "the request should arrive";
+    std::this_thread::sleep_for(200ms);
+    ASSERT_FALSE(post.done());
+
+    const auto took = post.stop_and_wait();
+    EXPECT_LT(took, kStopLimit);
+    RecordProperty("stop_ms", std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(took).count()));
+    ASSERT_TRUE(post.result().has_value());
+    ASSERT_FALSE(post.result()->has_value());
+    EXPECT_EQ(post.result()->error().status, std::nullopt);
+    EXPECT_EQ(post.result()->error().message, ben::ai::kStoppedMessage);
+}
+
+TEST(CurlTransport, AStopEndsATransferWhoseResponseHasStarted)
+{
+    LoopbackServer server(
+        [](int fd)
+        {
+            send_text(fd, kStreamHeaders + chunk("first"));
+            wait_for_close(fd);
+        });
+    CurlSettings settings = test_settings();
+    settings.idle_timeout = 60s;
+    settings.request_timeout = 120s;
+    std::atomic<bool> started = false;
+    BackgroundPost post(settings, request_to(server.url()),
+                        [&started](int /*status*/, std::string_view /*piece*/)
+                        {
+                            started = true;
+                            return true;
+                        });
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!started && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(10ms);
+    }
+    ASSERT_TRUE(started);
+
+    const auto took = post.stop_and_wait();
+    EXPECT_LT(took, kStopLimit);
+    RecordProperty("stop_ms", std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(took).count()));
+    ASSERT_TRUE(post.result().has_value());
+    ASSERT_FALSE(post.result()->has_value());
+    EXPECT_EQ(post.result()->error().status, 200);
+    EXPECT_EQ(post.result()->error().message, ben::ai::kStoppedMessage);
+}
+
+TEST(CurlTransport, AStopEndsATransferThatIsStillConnecting)
+{
+    // A listener whose queue of connections waiting to be accepted is full, and that never
+    // accepts: Linux then drops new connection requests, so a connect stays in progress
+    // while the client retries. All of it on the loopback interface.
+    auto [listener, port] = bound_loopback_socket();
+    ASSERT_GE(listener.get(), 0);
+    ASSERT_EQ(listen(listener.get(), 0), 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<std::uint16_t>(port));
+    const auto connect_without_waiting = [&address]
+    {
+        Socket client(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+        connect(client.get(), reinterpret_cast<const sockaddr*>(&address), sizeof address);
+        return client;
+    };
+    std::vector<Socket> fillers;
+    for (int count = 0; count < 3; ++count)
+    {
+        fillers.push_back(connect_without_waiting());
+    }
+    std::this_thread::sleep_for(100ms);
+    // A probe shows that the queue is full: its connect does not complete.
+    const Socket probe = connect_without_waiting();
+    pollfd entry{.fd = probe.get(), .events = POLLOUT, .revents = 0};
+    ASSERT_EQ(poll(&entry, 1, 300), 0) << "the listener should not complete new connections";
+
+    CurlSettings settings = test_settings();
+    settings.connect_timeout = 10s;
+    settings.idle_timeout = 60s;
+    settings.request_timeout = 120s;
+    Received received;
+    BackgroundPost post(settings, request_to(std::format("http://127.0.0.1:{}/v1/messages", port)), collect(received));
+    std::this_thread::sleep_for(500ms);
+    ASSERT_FALSE(post.done());
+
+    const auto took = post.stop_and_wait();
+    EXPECT_LT(took, kStopLimit);
+    RecordProperty("stop_ms", std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(took).count()));
+    ASSERT_TRUE(post.result().has_value());
+    ASSERT_FALSE(post.result()->has_value());
+    EXPECT_EQ(post.result()->error().status, std::nullopt);
+    EXPECT_EQ(post.result()->error().message, ben::ai::kStoppedMessage) << "not a connect timeout";
+    EXPECT_TRUE(received.body.empty());
+}
+
+// Sends every request to `url`, the loopback server, through `CurlTransport`.
+class LoopbackTransport final : public ben::ai::Transport
+{
+public:
+    explicit LoopbackTransport(std::string url) : url_(std::move(url))
+    {
+    }
+
+    [[nodiscard]] std::expected<int, ben::ai::TransportError>
+    post(const HttpRequest& request, const ben::ai::BodySink& sink, std::stop_token stop) const override
+    {
+        HttpRequest redirected = request;
+        redirected.url = url_;
+        CurlSettings settings = test_settings();
+        settings.idle_timeout = 60s;
+        settings.request_timeout = 120s;
+        return CurlTransport(settings).post(redirected, sink, std::move(stop));
+    }
+
+private:
+    std::string url_;
+};
+
+TEST(CurlTransport, StoppingTheProviderEndsARequestToAServerThatNeverAnswers)
+{
+    LoopbackServer server(
+        [](int fd)
+        {
+            wait_for_close(fd);
+        });
+    ben::ai::AnthropicProvider provider(ben::ai::ApiKey::create("sk-ant-test-key-not-real").value(), "claude-test",
+                                        ben::ai::kDefaultMaxTokens,
+                                        std::make_unique<const LoopbackTransport>(server.url()), 120s);
+    std::optional<ben::ai::ReplyResult> result;
+    std::jthread worker(
+        [&]
+        {
+            result = provider.reply(ben::ai::ChatRequest("never answered"));
+        });
+    ASSERT_FALSE(server.request().empty()) << "the request should arrive";
+    std::this_thread::sleep_for(200ms);
+
+    const auto stopped = std::chrono::steady_clock::now();
+    provider.stop();
+    provider.stop();
+    worker.join();
+    const auto took = std::chrono::steady_clock::now() - stopped;
+    EXPECT_LT(took, kStopLimit);
+    RecordProperty("stop_ms", std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(took).count()));
+    ASSERT_TRUE(result.has_value());
+    ASSERT_FALSE(result->has_value());
+    EXPECT_EQ(result->error().message, "could not reach Anthropic: the request was stopped");
+    // A later question sends nothing.
+    provider.stop();
+    const ben::ai::ReplyResult later = provider.reply(ben::ai::ChatRequest("after the stop"));
+    ASSERT_FALSE(later.has_value());
+    EXPECT_EQ(later.error().message, "could not reach Anthropic: the request was stopped");
 }
 
 } // namespace

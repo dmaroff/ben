@@ -43,7 +43,7 @@ TEST(BashStartup, WithAnthropicSelectedBashNeverInheritsAnApiKey)
 TEST(BashStartup, CommandRunsTheIntegrationScriptWithThePipeAndTokenFile)
 {
     const ChildCommand command = ben::shell::bash_command("/run/s/readline-integration.bash", "/run/s/commands.fifo",
-                                                          "/run/s/session-token", settings(ChatProvider::Local));
+                                                          "/run/s/session-token", settings(ChatProvider::Local), false);
     EXPECT_EQ(command.program, "bash");
     EXPECT_EQ(command.arguments, (std::vector<std::string>{"--init-file", "/run/s/readline-integration.bash"}));
     EXPECT_EQ(command.environment_value("BEN_COMMAND_FIFO"), "/run/s/commands.fifo");
@@ -52,16 +52,21 @@ TEST(BashStartup, CommandRunsTheIntegrationScriptWithThePipeAndTokenFile)
     EXPECT_TRUE(command.environment_value("SHELL").has_value());
 }
 
-TEST(BashStartup, TheActivationKeyIsNeverRequested)
+TEST(BashStartup, TheActivationKeyIsRequestedOnlyForTheChatPreview)
 {
+    // Inherited values never turn the key on, and are never passed on.
     ::setenv("BEN_ACTIVATION", "1", 1);
     ::setenv("BEN_CHAT_PREVIEW", "1", 1);
-    const ChildCommand command =
-        ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", settings(ChatProvider::Local));
+    const ChildCommand without =
+        ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", settings(ChatProvider::Local), false);
+    const ChildCommand with =
+        ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", settings(ChatProvider::Anthropic), true);
     ::unsetenv("BEN_ACTIVATION");
     ::unsetenv("BEN_CHAT_PREVIEW");
-    EXPECT_EQ(command.environment_value("BEN_ACTIVATION"), std::nullopt);
-    EXPECT_EQ(command.environment_value("BEN_CHAT_PREVIEW"), std::nullopt);
+    EXPECT_EQ(without.environment_value("BEN_ACTIVATION"), std::nullopt);
+    EXPECT_EQ(without.environment_value("BEN_CHAT_PREVIEW"), std::nullopt);
+    EXPECT_EQ(with.environment_value("BEN_ACTIVATION"), "1");
+    EXPECT_EQ(with.environment_value("BEN_CHAT_PREVIEW"), std::nullopt);
 }
 
 TEST(BashStartup, TheCompiledScriptIsTheScriptFile)

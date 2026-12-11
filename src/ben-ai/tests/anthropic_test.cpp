@@ -6,10 +6,12 @@
 #include <nlohmann/json.hpp>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -51,6 +53,8 @@ struct FakeResponse
     std::chrono::milliseconds pause{0};
     // Set: the connection fails after the pieces, for this reason.
     std::optional<std::string> interrupted{};
+    // Set: no response comes until the request is stopped.
+    bool until_stopped = false;
 };
 
 // The requests the fake transport was given. The test owns it; the transport only adds to it.
@@ -58,6 +62,8 @@ struct Sent
 {
     std::mutex lock;
     std::vector<HttpRequest> requests;
+    // Whether the last request could be stopped.
+    bool stop_possible = false;
 };
 
 class FakeTransport final : public Transport
@@ -67,12 +73,27 @@ public:
     {
     }
 
-    [[nodiscard]] std::expected<int, TransportError> post(const HttpRequest& request,
-                                                          const BodySink& sink) const override
+    [[nodiscard]] std::expected<int, TransportError> post(const HttpRequest& request, const BodySink& sink,
+                                                          std::stop_token stop) const override
     {
         {
             const std::scoped_lock guard(sent_.lock);
             sent_.requests.push_back(request);
+            sent_.stop_possible = stop.stop_possible();
+        }
+        if (response_.until_stopped)
+        {
+            // Like a server that never answers: only a stop ends the wait.
+            std::mutex mutex;
+            std::condition_variable_any never;
+            std::unique_lock lock(mutex);
+            never.wait(lock, stop,
+                       []
+                       {
+                           return false;
+                       });
+            return std::unexpected(
+                TransportError{.status = std::nullopt, .message = std::string(ben::ai::kStoppedMessage)});
         }
         if (response_.unreachable)
         {
@@ -531,6 +552,54 @@ TEST(AnthropicProvider, ARequestPrintsWithoutItsHeaderValuesOrBody)
     EXPECT_TRUE(hides_key(printed));
     EXPECT_EQ(printed.find("question"), std::string::npos);
     EXPECT_EQ(printed, "HttpRequest{https://example.invalid/, headers: x-api-key, body: 8 bytes}");
+}
+
+TEST(AnthropicProvider, StopIsSafeToCallRepeatedlyAndBeforeAnyRequestAndThenNothingIsSent)
+{
+    Sent sent;
+    AnthropicProvider provider = provider_with(sent, ok(reply_stream(R"({"explanation": "hi", "choices": []})")));
+    provider.stop();
+    provider.stop();
+    provider.stop();
+    const ReplyResult result = provider.reply(ChatRequest("anything?"));
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().message, "could not reach Anthropic: the request was stopped");
+    const std::scoped_lock guard(sent.lock);
+    EXPECT_TRUE(sent.requests.empty()) << "nothing reaches the transport after a stop";
+}
+
+TEST(AnthropicProvider, StopEndsARequestInProgressFromAnotherThread)
+{
+    Sent sent;
+    AnthropicProvider provider = provider_with(sent, FakeResponse{.until_stopped = true});
+    std::optional<ReplyResult> result;
+    std::jthread worker(
+        [&]
+        {
+            result = provider.reply(ChatRequest("never answered"));
+        });
+    // Wait until the request is in the transport, then stop it twice, as a shutdown might.
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        const std::scoped_lock guard(sent.lock);
+        if (!sent.requests.empty())
+        {
+            break;
+        }
+    }
+    const auto stopped = std::chrono::steady_clock::now();
+    provider.stop();
+    provider.stop();
+    worker.join();
+    EXPECT_LT(std::chrono::steady_clock::now() - stopped, 1s);
+    {
+        const std::scoped_lock guard(sent.lock);
+        EXPECT_TRUE(sent.stop_possible) << "the transport is given the provider's stop token";
+    }
+    ASSERT_TRUE(result.has_value());
+    ASSERT_FALSE(result->has_value());
+    EXPECT_EQ(result->error().message, "could not reach Anthropic: the request was stopped");
 }
 
 } // namespace

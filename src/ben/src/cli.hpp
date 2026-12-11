@@ -5,9 +5,9 @@
 // whatever the state of the settings, and `--help` never reads them. Until ben-shell is
 // implemented, a launch that is set up reports that the interactive shell is not available yet.
 //
-// `provider` and `default-model` are kept in `~/.ben.rc`. `api-key` is kept in the OS
-// credential store (CFG-5): it is typed only at a prompt that does not show it, never given
-// on the command line, and `get` only says whether it is set.
+// `provider` and `default-model` are kept in the settings file (config.hpp). `api-key` is
+// kept in the OS credential store (CFG-5): it is typed only at a prompt that does not show
+// it, never given on the command line, and `get` only says whether it is set.
 
 #pragma once
 
@@ -50,15 +50,16 @@ inline constexpr std::string_view kHelp =
     "                  for testing).\n"
     "  default-model   The Anthropic model ID, for example claude-haiku-5-5.\n"
     "  api-key         Your Anthropic API key, kept in the OS credential store, never in\n"
-    "                  ~/.ben.rc. `ben set api-key` asks for it without showing what you\n"
-    "                  type. `ben get api-key` prints <Not Set>, or <Set> with the\n"
-    "                  key's last four characters, for example <Set> (ends in a7K2).\n"
+    "                  the settings file. `ben set api-key` asks for it without showing\n"
+    "                  what you type. `ben get api-key` prints <Not Set>, or <Set> with\n"
+    "                  the key's last four characters, for example <Set> (ends in a7K2).\n"
     "\n"
     "Before the first launch, run:\n"
     "  ben set api-key\n"
     "  ben set default-model <model-id>\n"
     "\n"
-    "Settings are saved in ~/.ben.rc (TOML).\n";
+    "Settings are saved in $XDG_CONFIG_HOME/ben/settings.toml (TOML), by default\n"
+    "~/.config/ben/settings.toml.\n";
 
 // What a launch reports when the key or the model is missing.
 inline constexpr std::string_view kKeyNotSet = "API key is not set. Run `ben set api-key` to configure it.";

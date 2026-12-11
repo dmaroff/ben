@@ -46,6 +46,8 @@ enum class Stop
     Idle,
     // The sink threw. The exception cannot pass through libcurl's C frames.
     Failed,
+    // The caller asked the transfer to stop.
+    Stopped,
 };
 
 // The state the callbacks share during one `curl_easy_perform`. They all run on the
@@ -57,6 +59,8 @@ struct Transfer
     std::chrono::milliseconds idle_timeout{};
     std::chrono::steady_clock::time_point last_activity;
     curl_off_t sent = 0;
+    // Requested from another thread; read here only.
+    std::stop_token stop_requested;
     Stop stop = Stop::None;
 };
 
@@ -85,6 +89,11 @@ std::size_t receive_body(char* data, std::size_t size, std::size_t count, void* 
     Transfer& transfer = *static_cast<Transfer*>(user);
     const std::size_t length = size * count;
     transfer.last_activity = std::chrono::steady_clock::now();
+    if (transfer.stop_requested.stop_requested())
+    {
+        transfer.stop = Stop::Stopped;
+        return CURL_WRITEFUNC_ERROR;
+    }
     try
     {
         if ((*transfer.sink)(response_status(transfer.handle), std::string_view(data, length)))
@@ -107,12 +116,17 @@ std::size_t receive_header(char* /*data*/, std::size_t size, std::size_t count, 
     return size * count;
 }
 
-// Called about once a second, and whenever data moves. Ends the transfer once nothing has
-// been sent or received for `idle_timeout`.
+// Called about once a second, and whenever data moves. Ends the transfer once it is asked to
+// stop, or once nothing has been sent or received for `idle_timeout`.
 int check_progress(void* user, curl_off_t /*download_total*/, curl_off_t /*downloaded*/, curl_off_t /*upload_total*/,
                    curl_off_t uploaded)
 {
     Transfer& transfer = *static_cast<Transfer*>(user);
+    if (transfer.stop_requested.stop_requested())
+    {
+        transfer.stop = Stop::Stopped;
+        return 1;
+    }
     const auto now = std::chrono::steady_clock::now();
     if (uploaded != transfer.sent)
     {
@@ -146,6 +160,10 @@ std::string describe_failure(CURLcode code, CURL* handle, const char* detail, St
     if (stop == Stop::Failed)
     {
         return "the response could not be handled";
+    }
+    if (stop == Stop::Stopped)
+    {
+        return std::string(kStoppedMessage);
     }
     if (code == CURLE_OPERATION_TIMEDOUT)
     {
@@ -188,8 +206,13 @@ CurlTransport::CurlTransport(CurlSettings settings) : settings_(settings)
     initialize_curl();
 }
 
-std::expected<int, TransportError> CurlTransport::post(const HttpRequest& request, const BodySink& sink) const
+std::expected<int, TransportError> CurlTransport::post(const HttpRequest& request, const BodySink& sink,
+                                                       std::stop_token stop) const
 {
+    if (stop.stop_requested())
+    {
+        return std::unexpected(TransportError{.status = std::nullopt, .message = std::string(kStoppedMessage)});
+    }
     const EasyHandle handle(curl_easy_init());
     if (!handle)
     {
@@ -227,6 +250,7 @@ std::expected<int, TransportError> CurlTransport::post(const HttpRequest& reques
         .sink = &sink,
         .idle_timeout = settings_.idle_timeout,
         .last_activity = std::chrono::steady_clock::now(),
+        .stop_requested = std::move(stop),
     };
     std::array<char, CURL_ERROR_SIZE> detail{};
     const char* protocols = settings_.allow_plain_http ? "http" : "https";

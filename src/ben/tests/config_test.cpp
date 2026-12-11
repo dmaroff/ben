@@ -357,7 +357,7 @@ TEST(ConfigFile, RefusesToSaveThroughALink)
     ASSERT_TRUE(file.has_value());
     EXPECT_TRUE(std::holds_alternative<config_error::SymbolicLink>(file->set(Property::Provider, "local").error()));
     EXPECT_FALSE(fs::exists(dir.path() / "missing.rc"));
-    EXPECT_EQ(names_in(dir.path()), (std::vector<std::string>{".ben.rc", "dangling.rc", "real.rc"}));
+    EXPECT_EQ(names_in(dir.path()), (std::vector<std::string>{"dangling.rc", "real.rc", std::string(kConfigFileName)}));
 }
 
 TEST(ConfigFile, AFailedSaveLeavesTheFileAndNoTemporaryFile)
@@ -394,27 +394,124 @@ TEST(Property, NamesAndChecks)
               "`default-model` may hold only letters, digits, `-`, `.` and `_`");
 }
 
-TEST(DefaultConfigPath, IsInTheHomeDirectory)
+TEST(ConfigFile, ASaveCreatesMissingDirectoriesOnlyTheUserCanUse)
 {
-    const char* saved = std::getenv("HOME");
-    const std::optional<std::string> home = saved ? std::optional<std::string>(saved) : std::nullopt;
+    const TestDir dir("directories");
+    const fs::path path = dir.path() / ".config" / kConfigDirectoryName / kConfigFileName;
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    // Loading a missing file creates nothing.
+    EXPECT_TRUE(names_in(dir.path()).empty());
 
-    ::setenv("HOME", "/home/someone", 1);
-    EXPECT_EQ(default_config_path(), fs::path("/home/someone/.ben.rc"));
+    // 0700 whatever the umask allows others.
+    const mode_t previous = ::umask(0);
+    const auto saved = file->set(Property::Provider, "local");
+    ::umask(previous);
+    ASSERT_TRUE(saved.has_value()) << to_string(saved.error());
+    EXPECT_EQ(read(path), "provider = \"local\"\n");
+    EXPECT_EQ(mode_of(dir.path() / ".config"), 0700);
+    EXPECT_EQ(mode_of(path.parent_path()), 0700);
+    EXPECT_EQ(mode_of(path), 0600);
+
+    // An existing directory is left as it is.
+    fs::permissions(path.parent_path(), fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec);
+    ASSERT_TRUE(file->set(Property::Provider, "anthropic").has_value());
+    EXPECT_EQ(mode_of(path.parent_path()), 0750);
+}
+
+TEST(ConfigFile, ASaveReportsADirectoryItCannotCreate)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "root can write to a read-only directory";
+    }
+    const TestDir dir("cannot-create");
+    const fs::path path = dir.path() / kConfigDirectoryName / kConfigFileName;
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    fs::permissions(dir.path(), fs::perms::owner_read | fs::perms::owner_exec);
+
+    const auto saved = file->set(Property::Provider, "local");
+    ASSERT_FALSE(saved.has_value());
+    EXPECT_EQ(to_string(saved.error()), path.parent_path().string() + ": Permission denied (os error 13)");
+    EXPECT_EQ(file->get(Property::Provider), std::nullopt);
+    EXPECT_TRUE(names_in(dir.path()).empty());
+}
+
+TEST(ConfigFile, APathThroughAFileIsAReadError)
+{
+    const TestDir dir("not-a-directory");
+    write(dir.path() / ".config", "a file, not a directory\n");
+    const fs::path path = dir.path() / ".config" / kConfigDirectoryName / kConfigFileName;
+    EXPECT_EQ(load_error(path), path.string() + ": Not a directory (os error 20)");
+    EXPECT_EQ(read(dir.path() / ".config"), "a file, not a directory\n");
+}
+
+// Sets or clears an environment variable, and restores it when destroyed.
+class ScopedVariable
+{
+public:
+    ScopedVariable(const char* name, const char* value) : name_(name)
+    {
+        if (const char* saved = std::getenv(name))
+        {
+            saved_ = saved;
+        }
+        set(value);
+    }
+    ScopedVariable(const ScopedVariable&) = delete;
+    ScopedVariable& operator=(const ScopedVariable&) = delete;
+    ~ScopedVariable()
+    {
+        set(saved_ ? saved_->c_str() : nullptr);
+    }
+
+    void set(const char* value)
+    {
+        if (value != nullptr)
+        {
+            ::setenv(name_, value, 1);
+        }
+        else
+        {
+            ::unsetenv(name_);
+        }
+    }
+
+private:
+    const char* name_;
+    std::optional<std::string> saved_;
+};
+
+TEST(DefaultConfigPath, IsInTheXdgConfigDirectoryOrUnderTheHomeDirectory)
+{
+    ScopedVariable home("HOME", "/home/someone");
+    ScopedVariable config_home("XDG_CONFIG_HOME", nullptr);
+
+    EXPECT_EQ(default_config_path(), fs::path("/home/someone/.config/ben/settings.toml"));
+    config_home.set("/elsewhere/config");
+    EXPECT_EQ(default_config_path(), fs::path("/elsewhere/config/ben/settings.toml"));
+    // Empty or relative: ignored, as the XDG Base Directory specification says.
+    for (const char* ignored : {"", "relative/config", "."})
+    {
+        config_home.set(ignored);
+        EXPECT_EQ(default_config_path(), fs::path("/home/someone/.config/ben/settings.toml")) << ignored;
+    }
+
     // Empty is no home, never the password database.
-    ::setenv("HOME", "", 1);
+    config_home.set(nullptr);
+    home.set("");
     EXPECT_EQ(default_config_path(), std::unexpected(ConfigError(config_error::NoHome{})));
-    EXPECT_EQ(to_string(config_error::NoHome{}), "cannot find the home directory for .ben.rc");
+    EXPECT_EQ(to_string(config_error::NoHome{}), "cannot find the home directory for ben/settings.toml");
     // Not set: the password database.
-    ::unsetenv("HOME");
+    home.set(nullptr);
     const passwd* entry = ::getpwuid(::getuid());
     ASSERT_NE(entry, nullptr);
-    EXPECT_EQ(default_config_path(), fs::path(entry->pw_dir) / ".ben.rc");
-
-    if (home)
-    {
-        ::setenv("HOME", home->c_str(), 1);
-    }
+    EXPECT_EQ(default_config_path(), fs::path(entry->pw_dir) / ".config" / "ben" / "settings.toml");
+    // An absolute `XDG_CONFIG_HOME` needs no home directory.
+    home.set("");
+    config_home.set("/elsewhere/config");
+    EXPECT_EQ(default_config_path(), fs::path("/elsewhere/config/ben/settings.toml"));
 }
 
 } // namespace

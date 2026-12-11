@@ -9,6 +9,7 @@
 #include <functional>
 #include <optional>
 #include <ostream>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -52,6 +53,9 @@ inline std::ostream& operator<<(std::ostream& stream, const HttpRequest& request
 // Returning false stops the transfer: the rest of the response is not read.
 using BodySink = std::function<bool(int status, std::string_view piece)>;
 
+// The error when a transfer ended because it was asked to stop.
+inline constexpr std::string_view kStoppedMessage = "the request was stopped";
+
 // Why the response did not arrive whole.
 struct TransportError
 {
@@ -69,8 +73,11 @@ public:
 
     // Sends `request` and passes the response body to `sink` as it arrives. Returns the
     // status once the body has ended or `sink` has stopped it, or why that did not happen.
-    [[nodiscard]] virtual std::expected<int, TransportError> post(const HttpRequest& request,
-                                                                  const BodySink& sink) const = 0;
+    // Once `stop` is requested, nothing more is sent: a transfer that has not started does
+    // not start, and one in progress ends soon after, while connecting or waiting for data,
+    // with `kStoppedMessage`.
+    [[nodiscard]] virtual std::expected<int, TransportError> post(const HttpRequest& request, const BodySink& sink,
+                                                                  std::stop_token stop) const = 0;
 
 protected:
     Transport() = default;
