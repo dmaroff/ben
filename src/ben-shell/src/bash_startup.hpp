@@ -12,6 +12,7 @@
 #include "child_command.hpp"
 
 #include <filesystem>
+#include <string>
 #include <string_view>
 
 namespace ben::shell
@@ -23,6 +24,17 @@ inline constexpr std::string_view kBash = "bash";
 // The environment variable that tells bash where the command pipe is.
 inline constexpr std::string_view kCommandPipeEnvVar = "BEN_COMMAND_FIFO";
 
+// The environment variable that gives bash the colour of Ben's prompt mark, as SGR
+// parameters: digits and `;`, or empty for no colour.
+inline constexpr std::string_view kHintStyleEnvVar = "BEN_HINT_SGR";
+
+// The SGR parameters for `color` on the terminal of `command`, judged from its environment:
+//   - none if `NO_COLOR` is set and not empty, or `TERM` is unset, empty or `dumb`;
+//   - 24-bit colour, `38;2;R;G;B`, if `COLORTERM` is `truecolor` or `24bit`;
+//   - the nearest of the 256 colours, `38;5;N`, if `TERM` names a 256-colour terminal;
+//   - otherwise `90`, the grey of 16-colour terminals.
+[[nodiscard]] std::string hint_style(Rgb color, const ChildCommand& command);
+
 // Keeps Ben's own settings out of bash's environment. With Anthropic selected, bash does
 // not inherit `ANTHROPIC_API_KEY` either, so programs run in the shell never get an API key
 // from Ben, wherever Ben's own key is kept.
@@ -32,7 +44,8 @@ void bash_environment(ChildCommand& command, const ChatSettings& settings);
 // `pipe` and the token file `token_file`, in this process's current directory. If that
 // directory cannot be read, for example because it was deleted, bash starts in the home
 // directory. Bash is asked to bind the activation key only if `chat_preview` is set; an
-// inherited `BEN_ACTIVATION` is never passed on.
+// inherited `BEN_ACTIVATION` is never passed on. The prompt mark's colour is passed in
+// `BEN_HINT_SGR`, from `settings.hint_color` and `hint_style`.
 [[nodiscard]] ChildCommand bash_command(
     const std::filesystem::path& script,
     const std::filesystem::path& pipe,

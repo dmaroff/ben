@@ -219,6 +219,7 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
         .provider = local ? ben::shell::ChatProvider::Local : ben::shell::ChatProvider::Anthropic,
         .model = std::string(*model),
         .api_key = std::move(key),
+        .hint_color = file->hint_color().value_or(ben::shell::kDefaultHintColor),
     };
 }
 

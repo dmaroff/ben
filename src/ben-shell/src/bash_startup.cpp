@@ -2,10 +2,79 @@
 
 #include "session_token.hpp"
 
+#include <cstdint>
+#include <format>
+#include <limits>
 #include <system_error>
 
 namespace ben::shell
 {
+
+namespace
+{
+
+// Colour `index` of the 256-colour palette, from 16: the 6x6x6 cube, then 24 greys.
+Rgb palette_color(int index)
+{
+    constexpr int kCubeStart = 16;
+    constexpr int kGreyStart = 232;
+    if (index >= kGreyStart)
+    {
+        const auto grey = static_cast<std::uint8_t>(8 + (10 * (index - kGreyStart)));
+        return {.red = grey, .green = grey, .blue = grey};
+    }
+    const int cube = index - kCubeStart;
+    const auto level = [](int step)
+    {
+        return static_cast<std::uint8_t>(step == 0 ? 0 : 55 + (40 * step));
+    };
+    return {.red = level(cube / 36), .green = level((cube / 6) % 6), .blue = level(cube % 6)};
+}
+
+// The palette colour closest to `color`, by squared distance; the lowest index on a tie.
+// The first 16 are left out: terminals often redefine them.
+int nearest_palette_index(Rgb color)
+{
+    int nearest = 16;
+    int best = std::numeric_limits<int>::max();
+    for (int index = 16; index < 256; ++index)
+    {
+        const Rgb candidate = palette_color(index);
+        const int red = candidate.red - color.red;
+        const int green = candidate.green - color.green;
+        const int blue = candidate.blue - color.blue;
+        const int distance = (red * red) + (green * green) + (blue * blue);
+        if (distance < best)
+        {
+            best = distance;
+            nearest = index;
+        }
+    }
+    return nearest;
+}
+
+} // namespace
+
+std::string hint_style(Rgb color, const ChildCommand& command)
+{
+    const std::string_view no_color = command.environment_value("NO_COLOR").value_or("");
+    const std::string_view term = command.environment_value("TERM").value_or("");
+    const std::string_view colorterm = command.environment_value("COLORTERM").value_or("");
+    if (!no_color.empty() || term.empty() || term == "dumb")
+    {
+        return {};
+    }
+    if (colorterm == "truecolor" || colorterm == "24bit")
+    {
+        return std::format(
+            "38;2;{};{};{}", static_cast<int>(color.red), static_cast<int>(color.green), static_cast<int>(color.blue));
+    }
+    if (term.contains("256color"))
+    {
+        return std::format("38;5;{}", nearest_palette_index(color));
+    }
+    return "90";
+}
 
 void bash_environment(ChildCommand& command, const ChatSettings& settings)
 {
@@ -43,6 +112,7 @@ ChildCommand bash_command(
     {
         command.environment.erase("BEN_ACTIVATION");
     }
+    command.environment.insert_or_assign(std::string(kHintStyleEnvVar), hint_style(settings.hint_color, command));
     command.environment.insert_or_assign(std::string(kTokenFileEnvVar), token_file.string());
     return command;
 }

@@ -12,6 +12,8 @@
 #   BEN_COMMAND_FIFO        the named pipe that carries Ben's commands.
 #   BEN_ACTIVATION          "1" to bind the activation key (opt-in, see the end of this
 #                           file). Ben removes it unless it asks for the key itself.
+#   BEN_HINT_SGR            the colour of Ben's prompt mark, as SGR parameters (digits and
+#                           ";"), or empty for none. Without it, there is no mark.
 # Everything else Ben defines in bash is named __ben_*.
 #
 # Ben writes one command per line to the pipe, then presses a key:
@@ -31,7 +33,7 @@
 # is not read; Ben removes it with the session directory.
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
     printf 'ben: shell integration disabled: bash %s is older than 4.4\n' "$BASH_VERSION" >&2
-    unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION
+    unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION BEN_HINT_SGR
     if [ -r "$HOME/.bashrc" ]; then
         . "$HOME/.bashrc"
     fi
@@ -72,14 +74,19 @@ __ben_take_token() {
 __ben_session_token=
 __ben_command_fifo=${BEN_COMMAND_FIFO-}
 __ben_activation_requested=${BEN_ACTIVATION-}
+__ben_mark_wanted=${BEN_HINT_SGR+1}
+__ben_mark_style=${BEN_HINT_SGR-}
+# Only digits and ";" may reach PS1, where anything else could be expanded.
+[[ $__ben_mark_style =~ ^[0-9\;]*$ ]] || __ben_mark_style=
 # Not exported, even if automatic export (set -a) is on.
-export -n __ben_session_token __ben_command_fifo __ben_activation_requested
+export -n __ben_session_token __ben_command_fifo __ben_activation_requested \
+    __ben_mark_wanted __ben_mark_style
 if ! __ben_take_token; then
     printf 'ben: shell integration disabled: %s\n' "$__ben_setup_error" >&2
 fi
 # Read-only, so ~/.bashrc cannot change or unset it. Empty if setup failed.
 readonly __ben_session_token
-unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION __ben_setup_error
+unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION BEN_HINT_SGR __ben_setup_error
 unset -f __ben_take_token
 
 if [ -r "$HOME/.bashrc" ]; then
@@ -162,6 +169,48 @@ __ben_prompt() {
     local -
     set +x
     printf '\033]7777;token=%s;prompt\007' "$__ben_session_token"
+    __ben_mark_prompt
+}
+
+# Ben's prompt mark: β and a space in front of the user's prompt, in Ben's colour. It is
+# added to PS1 before each prompt, after the user's own hooks have run, so a prompt that a
+# hook rebuilds gets it too; PS1 is not exported by Ben, and the mark ends with bash.
+#   - Where the locale does not take β as one character, readline would count it as two
+#     columns and misplace the cursor, so the mark is -B instead. The locale is checked
+#     at each prompt, since ~/.bashrc or the user may change it.
+#   - The colour codes are inside \[ \], so readline does not count them, and only the
+#     foreground colour is reset (39) after the mark: the user's prompt keeps its own.
+#   - Leading newlines of PS1, as \n or as newline characters, stay first, so the mark is
+#     on the line of the prompt.
+#   - A mark from an earlier prompt, β or -B, is replaced, never repeated.
+__ben_mark_prompt() {
+    [[ -n $__ben_mark_wanted ]] || return 0
+    local beta=$'\xce\xb2' symbol=-B on= off= old lead= rest=${PS1-}
+    if (( ${#beta} == 1 )); then
+        symbol=$beta
+    fi
+    if [[ -n $__ben_mark_style ]]; then
+        on='\[\e['$__ben_mark_style'm\]'
+        off='\[\e[39m\]'
+    fi
+    while :; do
+        if [[ $rest == '\n'* ]]; then
+            lead+='\n'
+            rest=${rest:2}
+        elif [[ $rest == $'\n'* ]]; then
+            lead+=$'\n'
+            rest=${rest:1}
+        else
+            break
+        fi
+    done
+    for old in "$on$beta$off " "$on-B$off "; do
+        if [[ $rest == "$old"* ]]; then
+            rest=${rest#"$old"}
+            break
+        fi
+    done
+    PS1=$lead$on$symbol$off' '$rest
 }
 
 __ben_start() {
@@ -248,8 +297,8 @@ __ben_install_hooks() {
 export -n __ben_max_line_bytes __ben_command_fd __ben_command_fifo __ben_activations \
     __ben_answer_timeout
 export -nf __ben_read_latest_command __ben_is_authentic __ben_print_line \
-    __ben_send_line __ben_replace_line __ben_prompt __ben_start __ben_install_hooks \
-    __ben_activate __ben_install_activation
+    __ben_send_line __ben_replace_line __ben_prompt __ben_mark_prompt __ben_start \
+    __ben_install_hooks __ben_activate __ben_install_activation
 
 # Bound in every keymap: `bind -x` without `-m` binds only the current one, so users of vi
 # mode would lose the keys in command mode, or after switching modes.

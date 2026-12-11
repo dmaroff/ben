@@ -217,6 +217,15 @@ TEST(Cli, ALaunchNeedsTheKeyAndTheModelAndSaysHowToSetEachUp)
         EXPECT_EQ(local_settings->api_key, std::nullopt);
     }
     EXPECT_EQ(check(local, no_key()).error(), Problems{std::string(kModelNotSet)});
+
+    // The prompt mark's colour: Ben's default, or the file's.
+    EXPECT_EQ(check(model, key)->hint_color, ben::shell::kDefaultHintColor);
+    EXPECT_EQ(
+        check(model + "[appearance]\nhint_color = \"#102030\"\n", key)->hint_color,
+        (ben::shell::Rgb{.red = 0x10, .green = 0x20, .blue = 0x30}));
+    EXPECT_NE(
+        check(model + "[appearance]\nhint_color = \"red\"\n", key).error().at(0).find("must be a quoted colour"),
+        std::string::npos);
 }
 
 TEST(Cli, TheApiKeyIsReportedOnlyAsSetOrNotAndSavedOnlyWhenTyped)

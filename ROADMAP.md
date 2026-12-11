@@ -8,7 +8,7 @@ Each phase is delivered as a series of small tasks. Each task is proposed, appro
 
 ## Current State
 
-Ben is a C++23 application, built with CMake and tested with GoogleTest. Each library is a static library (`lib<name>.a`) linked into the `ben` executable. 435 GoogleTest tests pass with strict warnings, clean under AddressSanitizer and UBSan; the threaded tests are also clean under ThreadSanitizer (December 11, 2026).
+Ben is a C++23 application, built with CMake and tested with GoogleTest. Each library is a static library (`lib<name>.a`) linked into the `ben` executable. 450 GoogleTest tests pass with strict warnings, clean under AddressSanitizer and UBSan; the threaded tests are also clean under ThreadSanitizer (December 11, 2026).
 
 | Area | State |
 |---|---|
@@ -69,20 +69,21 @@ Statuses: **Not Started**, **In Progress**, **Complete** (implemented, its tests
 | 23 | Data | Local embeddings | Complete | Not used by the program yet. |
 | 24 | All | End-to-end check in a real terminal on Kubuntu | Not Started | After rows 5 to 21. |
 | 25 | `ben` program | Ben Setup: first-run detection, provider menu, hidden key entry, model discovery, family-ordered model menu, test request, saving, shell start | Complete | Approved 2026-12-11. Added on purpose: there is no reference behaviour to compare. Anthropic only; models are grouped by family, prices choose the highlight and are never shown. |
+| 26 | Shell | Prompt mark: `β` (or `-B` outside UTF-8 locales) before the Bash prompt, in `[appearance] hint_color` | Complete | Added on purpose (SH-11, CFG-9). Drawn by Ben's prompt hook; the colour follows the terminal's colour support. |
 
 ## Requirement Coverage
 
 | Group | Status | Notes |
 |---|---|---|
 | SEC | Partial | The Chat preview shows AI replies, but nothing executes or places AI output: placement is off, and nothing is ever sent to Bash from Chat (SEC-1, SEC-3). The request has no `tools` field (SEC-4). Only the submitted question is sent. `CommandLine` is implemented (SH-7). `ben-ai` links neither `ben-shell` nor `ben-data`. The authorization types and placement from Chat are planned. |
-| SH | Partial | SH-7 is met by `CommandLine`. The shell session, the session token, authenticated messages, prompt state and line access exist and are tested. Chat opens only at the prompt outside bracketed paste, and keys typed after `Ctrl+]` are held and never reach Bash (SH-4). Placement from Chat waits for Phase 4. |
+| SH | Partial | SH-7 is met by `CommandLine`. The shell session, the session token, authenticated messages, prompt state and line access exist and are tested. Chat opens only at the prompt outside bracketed paste, and keys typed after `Ctrl+]` are held and never reach Bash (SH-4). Placement from Chat waits for Phase 4. The prompt mark is shown before the prompt (SH-11). |
 | HIST | Schema only | The schema holds executions and their output. No capture, boundaries, sanitizing or retention. |
 | CHAT, CONV | Partial | In the opt-in preview: Chat opens at the prompt (CHAT-1, with `Ctrl+]`, not configurable yet); only the submitted question is sent, never shell context (CHAT-3); a reply may have no choices (CHAT-4); the conversation and draft are kept for the session while Chat opens and closes (CONV-1, CONV-2). Earlier questions and replies are not sent, so there is no ongoing conversation for the AI yet (CHAT-2, CHAT-5), nothing is stored, and there is no new-conversation or clear key (CONV-3, CONV-4). The `Chat` model must belong to the session (Decided). |
 | CTX, RED, AUTH | Not started | — |
 | AIR | Partial | Reply types keep the explanation and the command choices apart (AIR-1, AIR-3), with at most `kMaxChoices` choices; `AnthropicProvider` takes commands only from the schema's `choices` field. Chat treats replies as untrusted (AIR-4): characters `CommandLine` rejects are dropped from the text, each choice is checked as a `CommandLine` and an invalid one shows why it cannot be placed (CMD-6). Scripts (AIR-2) and the stored `AiResponse` model are planned. |
 | CMD | Not started | `CommandLine` is the foundation. |
 | SCR, TMP | Not started | — |
-| CFG | Partial | `$XDG_CONFIG_HOME/ben/settings.toml` (by default `~/.config/ben/settings.toml`) in TOML, with `ben get`, `ben set` and `ben --help` for `provider`, `default-model` and `api-key`, the key in the OS credential store (CFG-1, CFG-2, CFG-4, CFG-5, CFG-8). Other settings (CFG-3, CFG-6) wait for Phase 9. |
+| CFG | Partial | `$XDG_CONFIG_HOME/ben/settings.toml` (by default `~/.config/ben/settings.toml`) in TOML, with `ben get`, `ben set` and `ben --help` for `provider`, `default-model` and `api-key`, the key in the OS credential store (CFG-1, CFG-2, CFG-4, CFG-5, CFG-8), and the `[appearance]` table with `hint_color` for the prompt mark (CFG-9). Other settings (CFG-3, CFG-6) wait for Phase 9. |
 | SET | Complete | Ben Setup (SET-1 to SET-9), with TEST-29 to TEST-33. |
 | UI | Partial | The Chat preview is drawn on the alternate screen, so the shell's screen comes back unchanged. A static waiting line is shown while a reply is awaited, and waiting never blocks the shell or Chat (UI-5, without animation). At exit Ben stops the provider, restores the screen and the terminal's mode, and removes its private directory without waiting more than about a second (UI-12). There is no cancel key (UI-11). The compact pane needs a prototype. |
 | PLAT | Partial | The bash version check runs at startup (PLAT-3). Platforms other than Linux are planned. |
