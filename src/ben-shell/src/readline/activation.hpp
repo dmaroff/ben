@@ -94,6 +94,8 @@ struct Activate
 struct Focused
 {
     std::uint32_t id = 0;
+    // The cursor was at the end of the command line, so nothing of it is below the cursor.
+    bool at_line_end = false;
     bool operator==(const Focused&) const = default;
 };
 
@@ -115,7 +117,7 @@ using ActivationMessage = std::variant<
 
 // The fields that follow the token, if they are an activation message in its exact form:
 // `activation-available`, `model-activation-available`, or `activate`, `focused` or
-// `declined` with `;id=` and a decimal number.
+// `declined` with `;id=` and a decimal number. `focused` may end with `;at-end`.
 [[nodiscard]] std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPayload& payload);
 
 // Ben's answer to an activation, written to the command pipe after the token.
@@ -163,6 +165,8 @@ struct Granted
 {
     Target target = Target::Chat;
     std::string held;
+    // Bash's cursor was at the end of the command line.
+    bool at_line_end = false;
     bool operator==(const Granted&) const = default;
 };
 

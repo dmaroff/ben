@@ -427,8 +427,13 @@ class LiveCore
 {
 public:
     // With `switched_to`, the core can change the model: the dialog lists two, and choosing
-    // `claude-haiku-5-5` gives Chat `switched_to` for its next questions.
-    explicit LiveCore(const ai::Provider* provider = nullptr, const ai::Provider* switched_to = nullptr)
+    // `claude-haiku-5-5` gives Chat `switched_to` for its next questions. A non-empty
+    // `save_error` makes saving the choice fail with it.
+    explicit LiveCore(
+        const ai::Provider* provider = nullptr,
+        const ai::Provider* switched_to = nullptr,
+        std::string save_error = {})
+        : save_error_(std::move(save_error))
     {
         enlarge(harness_.screen);
         thread_ = std::jthread(
@@ -477,15 +482,34 @@ public:
         return "token=" + hex_ + ";" + std::string(fields);
     }
 
-    // Plays bash through a confirmed handoff of Alt+M, activation `id`.
-    void open_model_dialog(int id)
+    // Plays bash through a confirmed handoff of Alt+M, activation `id`, with the cursor at the
+    // end of the line unless `at_line_end` is false.
+    void open_model_dialog(int id, bool at_line_end = true)
     {
         const std::size_t before = shown_.size();
         push(output("$ ", {message("model-activation-available"), message("prompt")}));
         type("\x1bm");
         push(output("", {message(std::format("activate;id={}", id))}));
-        push(output("", {message(std::format("focused;id={}", id))}));
+        push(output("", {message(std::format("focused;id={}{}", id, at_line_end ? ";at-end" : ""))}));
         ASSERT_TRUE(wait_for("E: Edit", before)) << shown_;
+    }
+
+    // Opens the model dialog, lists the models and chooses Claude Haiku 5.5 with Enter.
+    void choose_haiku(int id, bool at_line_end = true)
+    {
+        open_model_dialog(id, at_line_end);
+        const std::size_t before = shown_.size();
+        type("e");
+        ASSERT_TRUE(wait_for("Claude Haiku 5.5", before)) << shown_;
+        type("\x1b[B");
+        ASSERT_TRUE(wait_for("> Claude Haiku 5.5", before)) << shown_;
+        type("\r");
+    }
+
+    // What the core has sent to bash so far, read within `limit`.
+    [[nodiscard]] std::string sent_to_bash(std::chrono::milliseconds limit = 200ms) const
+    {
+        return drain(harness_.bash, 0, limit);
     }
 
     // Plays bash through a confirmed handoff of activation `id`.
@@ -543,8 +567,12 @@ private:
                          {.id = "claude-haiku-5-5", .label = "Claude Haiku 5.5"}},
                     .default_index = 0};
             },
-            .save = [](const std::string&) -> std::expected<void, std::string>
+            .save = [this](const std::string&) -> std::expected<void, std::string>
             {
+                if (!save_error_.empty())
+                {
+                    return std::unexpected(save_error_);
+                }
                 return {};
             },
         };
@@ -566,6 +594,7 @@ private:
         };
     }
 
+    std::string save_error_;
     Harness harness_;
     std::string hex_ = harness_.hex;
     EventQueue events_{kEventCapacity};
@@ -681,6 +710,155 @@ TEST(ChatCore, AQuestionAskedBeforeTheModelChangesFinishesWithTheProviderItWasSe
     EXPECT_EQ(after_switch.requests(), std::vector<std::string>{"second?"});
     core.push(event::OutputClosed{});
     core.finish();
+}
+
+// How the core draws the toast's first shade below the prompt, and removes it (see
+// `toast.hpp`).
+constexpr std::string_view kToastDrawn = "\033D\033M\0337\033D\r\033[2K\033[38;5;250m  Now using Anthropic \u00b7 ";
+constexpr std::string_view kToastRemoved = "\033D\033M\0337\033D\r\033[J\0338";
+constexpr std::string_view kHaikuToast = "Now using Anthropic \u00b7 claude-haiku-5-5";
+
+TEST(ToastCore, ChoosingAModelShowsAToastBelowThePromptThatFadesThenGoesByItself)
+{
+    const HeldProvider provider;
+    LiveCore core(nullptr, &provider);
+    core.choose_haiku(1);
+    ASSERT_TRUE(core.wait_for(kHaikuToast)) << core.shown();
+    const auto shown_at = std::chrono::steady_clock::now();
+    const std::size_t left = core.shown().rfind(kLeaveScreen);
+    const std::size_t drawn = core.shown().find(kToastDrawn, left);
+    ASSERT_NE(left, std::string::npos);
+    EXPECT_NE(drawn, std::string::npos) << "drawn after the shell's screen is back";
+
+    // Each shade in turn, then nothing.
+    std::size_t from = drawn;
+    for (const int shade : {247, 244, 241, 238})
+    {
+        ASSERT_TRUE(core.wait_for(std::format("\033[38;5;{}m  Now using", shade), from)) << shade;
+        from = core.shown().find(std::format("\033[38;5;{}m", shade), from);
+    }
+    ASSERT_TRUE(core.wait_for(kToastRemoved, from)) << core.shown();
+    EXPECT_GE(std::chrono::steady_clock::now() - shown_at, 1700ms) << "shown for about two seconds";
+    EXPECT_EQ(core.shown().find(kToastRemoved, drawn), core.shown().rfind(kToastRemoved)) << "removed once";
+    core.push(event::OutputClosed{});
+    core.finish();
+}
+
+TEST(ToastCore, KeysTypedRightAfterTheChoiceReachBashAndTheirEchoRemovesTheToastFirst)
+{
+    const HeldProvider provider;
+    LiveCore core(nullptr, &provider);
+    core.choose_haiku(1);
+    // Typed at once, before the toast is even drawn.
+    core.type("ls");
+    ASSERT_TRUE(core.wait_for(kHaikuToast)) << core.shown();
+    EXPECT_EQ(core.sent_to_bash(), "\x1bmls") << "neither held, dropped nor changed";
+
+    // The toast stays until bash displays something, then goes before it.
+    core.push(output("ls"));
+    ASSERT_TRUE(core.wait_for("ls", core.shown().find(kHaikuToast))) << core.shown();
+    const std::size_t removed = core.shown().find(kToastRemoved);
+    ASSERT_NE(removed, std::string::npos);
+    EXPECT_EQ(core.shown().substr(removed), std::string(kToastRemoved) + "ls");
+
+    // Bash's messages alone display nothing, and change nothing.
+    core.push(output("", {core.message("start")}));
+    core.push(output("\r\nfile\r\n"));
+    ASSERT_TRUE(core.wait_for("file"));
+    EXPECT_EQ(core.shown().find(kToastRemoved, removed + 1), std::string::npos);
+    core.push(event::OutputClosed{});
+    core.finish();
+}
+
+TEST(ToastCore, NoToastWhenTheChoiceIsCancelledOrCannotBeSaved)
+{
+    {
+        const HeldProvider provider;
+        LiveCore core(nullptr, &provider);
+        core.open_model_dialog(1);
+        core.type("\x1b");
+        ASSERT_TRUE(core.wait_for(kLeaveScreen));
+        core.push(output("after Esc"));
+        ASSERT_TRUE(core.wait_for("after Esc"));
+        EXPECT_EQ(core.shown().find("Now using"), std::string::npos) << "cancelled";
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+    {
+        const HeldProvider provider;
+        LiveCore core(nullptr, &provider, "the disk is full");
+        core.choose_haiku(1);
+        ASSERT_TRUE(core.wait_for("could not be saved: the disk is full")) << core.shown();
+        const std::size_t before = core.shown().size();
+        core.type("\x1b");
+        ASSERT_TRUE(core.wait_for(kLeaveScreen, before));
+        core.push(output("after the failure"));
+        ASSERT_TRUE(core.wait_for("after the failure"));
+        EXPECT_EQ(core.shown().find("Now using"), std::string::npos) << "the model did not change";
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+}
+
+TEST(ToastCore, NoToastUnlessTheRowBelowTheCursorIsFree)
+{
+    {
+        // Part of the command line may be on the row below the cursor.
+        const HeldProvider provider;
+        LiveCore core(nullptr, &provider);
+        core.choose_haiku(1, false);
+        ASSERT_TRUE(core.wait_for(kLeaveScreen)) << core.shown();
+        core.push(output("after the choice"));
+        ASSERT_TRUE(core.wait_for("after the choice"));
+        EXPECT_EQ(core.shown().find("Now using"), std::string::npos) << "the cursor was not at the end";
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+    {
+        // Output displayed as the dialog closes left the cursor at the start of a line, so not
+        // on the prompt.
+        const HeldProvider provider;
+        LiveCore core(nullptr, &provider);
+        core.open_model_dialog(1);
+        core.push(output("[1]+  Done\r\n"));
+        core.type("e");
+        ASSERT_TRUE(core.wait_for("Claude Haiku 5.5")) << core.shown();
+        core.type("\r");
+        ASSERT_TRUE(core.wait_for("[1]+  Done")) << core.shown();
+        core.push(output("after the choice"));
+        ASSERT_TRUE(core.wait_for("after the choice"));
+        EXPECT_EQ(core.shown().find("Now using"), std::string::npos) << "the output came first";
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+}
+
+TEST(ToastCore, TheToastGoesBeforeTheAlternateScreenAndWhenTheSessionEnds)
+{
+    const HeldProvider provider;
+    LiveCore core(nullptr, &provider);
+    core.choose_haiku(1);
+    ASSERT_TRUE(core.wait_for(kHaikuToast)) << core.shown();
+    // Chat opens with nothing else displayed first.
+    std::size_t before = core.shown().size();
+    core.push(output("", {core.message("activation-available")}));
+    core.type(kKey);
+    core.push(output("", {core.message("activate;id=2")}));
+    core.push(output("", {core.message("focused;id=2;at-end")}));
+    ASSERT_TRUE(core.wait_for(kEnterScreen, before)) << core.shown();
+    EXPECT_EQ(
+        core.shown().substr(before, kToastRemoved.size() + kEnterScreen.size()),
+        std::string(kToastRemoved) + std::string(kEnterScreen));
+
+    before = core.shown().size();
+    core.type(kKey);
+    ASSERT_TRUE(core.wait_for(kLeaveScreen, before));
+    core.choose_haiku(3);
+    ASSERT_TRUE(core.wait_for(kHaikuToast, before)) << core.shown();
+    before = core.shown().size();
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(core.shown().substr(before), kToastRemoved) << "removed as the core ends";
 }
 
 TEST(ChatCore, EndingWhileAQuestionIsPendingRestoresTheScreenThenWaitsOnlyForTheProvider)

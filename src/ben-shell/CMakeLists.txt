@@ -23,6 +23,7 @@ add_library(ben-shell STATIC
     src/readline/activation.cpp
     src/chat_preview.cpp
     src/model_dialog.cpp
+    src/toast.cpp
     src/readline/line_access.cpp
     src/readline/message.cpp
     src/readline/prompt.cpp
@@ -74,6 +75,7 @@ add_executable(ben-shell-tests
     tests/activation_test.cpp
     tests/chat_preview_test.cpp
     tests/model_dialog_test.cpp
+    tests/toast_test.cpp
     tests/line_access_test.cpp
     tests/prompt_test.cpp
     tests/init_script_test.cpp

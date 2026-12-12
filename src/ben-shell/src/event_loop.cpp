@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cerrno>
+#include <format>
 #include <initializer_list>
 #include <system_error>
 #include <utility>
@@ -28,8 +29,8 @@ constexpr std::string_view kBell = "\x07";
 constexpr WindowSize kFallbackSize{.rows = 24, .columns = 80};
 
 // How often the terminal's size is checked while the model dialog is shown, to centre it
-// again after a resize. Only the signal watcher's thread learns of a resize, and it does not
-// write to the screen, so the core checks.
+// again after a resize, or while a toast is shown, to remove it. Only the signal watcher's
+// thread learns of a resize, and it does not write to the screen, so the core checks.
 constexpr std::chrono::milliseconds kResizeCheck{100};
 
 // The provider's name, as the model dialog shows it.
@@ -174,6 +175,7 @@ Core::~Core()
     {
         static_cast<void>(write_screen(kLeaveScreen));
     }
+    static_cast<void>(write_screen(toast_.dismiss()));
     // `lister_` and `worker_`, declared last, are joined now, before the other members are
     // destroyed.
 }
@@ -209,10 +211,12 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         const std::optional<readline::Clock::time_point> model_escape =
             model_dialog_ ? model_dialog_->escape_deadline() : std::nullopt;
         const std::optional<readline::Clock::time_point> resize_check =
-            model_dialog_ ? std::optional(readline::Clock::now() + kResizeCheck) : std::nullopt;
+            model_dialog_ || toast_.visible() ? std::optional(readline::Clock::now() + kResizeCheck) : std::nullopt;
         Event event;
         const PopStatus status = events.pop(
-            event, earliest({line_access_.deadline(), handoff_.deadline(), escape, model_escape, resize_check}));
+            event,
+            earliest(
+                {line_access_.deadline(), handoff_.deadline(), escape, model_escape, resize_check, toast_.deadline()}));
         if (status == PopStatus::Closed)
         {
             break;
@@ -303,6 +307,14 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 return drawn;
             }
         }
+        if (toast_.visible())
+        {
+            const std::string faded = toast_.update(readline::Clock::now(), terminal_size().value_or(kFallbackSize));
+            if (std::expected<void, IoError> written = write_screen(faded); !written)
+            {
+                return written;
+            }
+        }
     }
     return {};
 }
@@ -357,8 +369,15 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
     {
         return write_screen(kBell);
     }
+    // The alternate screen keeps the shell's screen as it is, toast included, until it is
+    // left, when the toast would be out of date.
+    if (std::expected<void, IoError> removed = write_screen(toast_.dismiss()); !removed)
+    {
+        return removed;
+    }
     if (chat->target == readline::Target::ModelDialog)
     {
+        model_dialog_at_line_end_ = chat->at_line_end;
         return open_model_dialog(chat->held);
     }
     chat_open_ = true;
@@ -557,7 +576,12 @@ std::expected<void, IoError> Core::choose_model(const std::string& model)
             }
         }
     }
-    return close_model_dialog();
+    if (std::expected<void, IoError> closed = close_model_dialog(); !closed)
+    {
+        return closed;
+    }
+    const std::string_view separator = session.charset == Charset::Utf8 ? " \u00b7 " : " - ";
+    return show_toast(std::format("Now using {}{}{}", provider_name(session.settings.provider), separator, model));
 }
 
 std::expected<void, IoError> Core::handle_models(event::ModelsListed listed)
@@ -600,12 +624,31 @@ std::expected<void, IoError> Core::close_model_dialog()
     return leave_screen();
 }
 
+std::expected<void, IoError> Core::show_toast(std::string_view message)
+{
+    // Readline redraws the prompt and the line after the activation key's handler, while the
+    // dialog is open, leaving the cursor where it was in the line; that output is displayed
+    // as the dialog closes. Output that ends a line cannot be that redraw: the cursor is no
+    // longer on the prompt.
+    if (!model_dialog_at_line_end_ || prompt_state_ != readline::PromptState::AtPrompt || at_line_start())
+    {
+        return {};
+    }
+    return write_screen(toast_.show(message, terminal_size().value_or(kFallbackSize), readline::Clock::now()));
+}
+
 std::expected<void, IoError> Core::display(std::string_view output)
 {
-    if (!output.empty())
+    if (output.empty())
     {
-        last_displayed_ = output.back();
+        return {};
     }
+    // The toast is drawn relative to the cursor, which the output is about to move.
+    if (std::expected<void, IoError> removed = write_screen(toast_.dismiss()); !removed)
+    {
+        return removed;
+    }
+    last_displayed_ = output.back();
     return write_screen(output);
 }
 

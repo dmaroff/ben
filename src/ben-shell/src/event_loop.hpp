@@ -28,7 +28,8 @@
 // reads the models on a second worker thread, which sends them back as an event; Enter saves
 // the choice through `ModelEditing::save`, then the dialog closes and Chat uses the new model
 // from its next question. A question already sent keeps its provider, which is never
-// destroyed while it answers.
+// destroyed while it answers. Back at the shell, a toast below the prompt confirms the model
+// (see `toast.hpp`); it is removed before anything else is displayed.
 //
 // A question submitted in Chat goes to the provider on a worker thread, which sends the reply
 // back as an event, so the core never waits for it. One question is answered at a time; a
@@ -56,6 +57,7 @@
 #include "readline/prompt.hpp"
 #include "session_token.hpp"
 #include "terminal.hpp"
+#include "toast.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -258,9 +260,11 @@ private:
     [[nodiscard]] std::expected<void, IoError> draw_model_dialog();
     // Closes the dialog with nothing changed, and stops a listing in progress.
     [[nodiscard]] std::expected<void, IoError> close_model_dialog();
+    // Shows `message` in a toast below the prompt, when the row below the cursor is free.
+    [[nodiscard]] std::expected<void, IoError> show_toast(std::string_view message);
     // Leaves the alternate screen and displays the output kept while it was shown.
     [[nodiscard]] std::expected<void, IoError> leave_screen();
-    // Displays bash's output on the screen.
+    // Displays bash's output on the screen, after removing the toast.
     [[nodiscard]] std::expected<void, IoError> display(std::string_view output);
     // Writes all of `bytes` to the screen.
     [[nodiscard]] std::expected<void, IoError> write_screen(std::string_view bytes) const;
@@ -293,6 +297,11 @@ private:
     std::optional<ModelDialog> model_dialog_;
     // The terminal's size when the dialog was last drawn. It is drawn again when that changes.
     WindowSize model_dialog_size_;
+    // Whether bash's cursor was at the end of the command line when the dialog opened. The
+    // line cannot change while the dialog is open.
+    bool model_dialog_at_line_end_ = false;
+    // The toast below the prompt, while it is shown.
+    Toast toast_;
     // The listing the dialog waits for, and the number of the last one started.
     std::optional<std::uint64_t> pending_listing_;
     std::uint64_t last_listing_ = 0;

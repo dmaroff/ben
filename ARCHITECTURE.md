@@ -305,6 +305,35 @@ Assumptions kept out of the design so these remain possible:
 - `run.{hpp,cpp}` and `run_test.cpp`;
 - `src/ben/src/setup.*` and `main.cpp`, and their tests.
 
+### Toast (implemented)
+
+A toast is a brief message on the row below the Bash prompt. It fades and then goes by itself, without taking focus or touching the command line. The first use confirms a model chosen in the model dialog: `Now using Anthropic · claude-sonnet-5-5`, two columns in, under the prompt's text.
+
+**Component** (`Toast`, `src/ben-shell/src/toast.{hpp,cpp}`). Plain state with no I/O, like `ModelDialog`; the core writes what it returns. `show(message, size, now, lifetime)` draws a toast, replacing the one shown, and `update(now, size)` draws the next shade or removes it. `deadline()` says when `update` next has something to do, and `dismiss()` removes it at once. Only one toast is shown at a time. It uses no thread or timer of its own: the core waits for its deadline as it does for the dialog's Esc.
+
+**Timing (decided 2026-12-12).** Two seconds by default. The toast is fully visible for the first half of its lifetime, then each eighth is one step dimmer, through four steps: 75 %, 50 %, 25 % and very dim. At the end it is removed. The steps are foreground colours, greys 250, 247, 244, 241 and 238 of the 256-colour palette. On a light background they fade towards dark grey rather than towards the background, as Ben cannot know the background's colour without asking the terminal.
+
+**Drawing without a screen model.** Ben passes bash's output through without recording the screen, so the toast is drawn relative to the cursor, and only where nothing else is:
+- **Where.** The row below the cursor is free only when the cursor is at the end of the command line. Readline's `READLINE_POINT` is known only to bash, so `__ben_activate` adds `;at-end` to its `focused` message when the point is at the end of the line (`focused;id=n;at-end`). `Handoff` passes it on in `Granted::at_line_end`. The line cannot change while the dialog is open.
+- **When.** Only after a successful Enter in the list, at the prompt, and when the last output displayed did not end a line. Readline clears and redraws the prompt and line after the handler returns, while the dialog is open. That redraw is displayed as the dialog closes and leaves the cursor where it was in the line. Esc, a failed save, the cursor inside the line, or Ben not knowing that bash is at its prompt each mean no toast.
+- **How.**
+  - Index (`ESC D`) then reverse index (`ESC M`) make sure a row exists below the cursor: on the last row, the screen scrolls up one row, as a new line would, and the cursor moves up with the prompt.
+  - `ESC 7` saves the cursor and its colours. The toast is drawn on the row below, after clearing it, and `ESC 8` restores the cursor.
+  - Removal does the same with "erase below", so a toast that a narrower terminal wrapped onto a second row also goes.
+  - No key reaches bash, and readline's line, cursor and history are untouched.
+- **Removal before anything else.** The cursor must not move between drawing and removal, so the core removes the toast before it displays any of bash's output, including the echo of a typed key. It is also removed before Chat or the dialog takes the alternate screen, when the terminal's size changes (checked every 100 ms while a toast is shown, as for the dialog), and when the core ends.
+  - Messages from bash that display nothing leave it alone.
+  - Typed keys are forwarded to bash as usual, neither held nor delayed. Keys in the same read as Enter are still dropped by the dialog.
+- **Safety.** The message is made safe like the dialog's text: no characters that could move the cursor, invalid UTF-8 replaced. It is cut one column short of the width, so it never wraps or writes in the last column. With fewer than 2 rows, or no room for any of the message, nothing is shown.
+
+**Limits.** Output that a background job writes while the dialog is open, without ending its line, could leave the cursor elsewhere; bash's own display has the same problem then. A terminal that reflows lines on resize may move the toast before the core sees the new size. The removal then still starts at the row below the cursor, which, with the cursor at the end of the line, holds only the toast.
+
+**Tests.**
+- `Toast`: the shades and their deadlines, proportions for another lifetime, a late update, replacement, dismissal, resize, safe text, cutting by characters, and small terminals. A small screen model checks that the toast appears below the prompt in mid-screen and on the last row, and that the screen and cursor are as they were after removal.
+- Core: a chosen model shows the toast after the shell's screen is back; it fades through each shade and goes after about two seconds. Keys typed right after Enter reach bash unchanged, and their echo removes the toast first. Esc, a failed save, the cursor inside the line, and output ending a line give no toast. The toast is removed before the alternate screen and when the core ends.
+- `Handoff` and the message parser: `;at-end` only on `focused`, and passed on in the grant. With bash 5.2: `Ctrl+B` before Alt+M gives `focused` without it, and `Ctrl+E` gives `;at-end`.
+- In a PTY, with the real script: the toast after Enter, removed before the echo of the next key, with the line run as typed. With the cursor inside the line, there is no toast.
+
 ### Proposed: Ask from Bash and Enter executes (under review)
 
 **Status: Proposed, not Decided.** Nothing here is implemented, and REQUIREMENTS.md and CLAUDE.md are unchanged until the rule changes below are approved. This supersedes the earlier proposal that Space in the chooser places a command. Sending from Bash stays off until its design is approved, and so does execution. The Readline primitives both designs need were probed (below).
@@ -376,7 +405,7 @@ Assumptions kept out of the design so these remain possible:
   - **Handshake, for activation `n`:**
     1. Ben forwards input up to and including the key and holds everything after it.
     2. The handler sends `activate;id=n` and waits up to 0.5 seconds on the command pipe for `<token> focus n` or `<token> decline n`, skipping lines whose id does not match, such as an answer that came too late for an earlier activation.
-    3. On `focus`, the handler checks with `read -t 0` that no input is queued behind the key and sends `focused;id=n`. Otherwise, or with no answer in time, it sends `declined;id=n`. It always sends exactly one of the two, then returns.
+    3. On `focus`, the handler checks with `read -t 0` that no input is queued behind the key and sends `focused;id=n`, with `;at-end` added when readline's cursor is at the end of the line (see [Toast](#toast-implemented)). Otherwise, or with no answer in time, it sends `declined;id=n`. It always sends exactly one of the two, then returns.
   - **Where held input goes (`Handoff`).** A pure state machine; the core does the I/O. Held input goes to Chat only on `focused` with the id Ben answered, within one second of the answer. It is discarded, and never forwarded to bash, on:
     - `declined`;
     - no `activate` within one second, or no `focused` within one second of the answer, including a confirmation that arrives after the deadline but before the timeout is checked;

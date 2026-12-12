@@ -47,24 +47,31 @@ std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPay
         return activation_message::ModelAvailable{};
     }
     constexpr std::string_view kSeparator = ";id=";
+    constexpr std::string_view kAtEnd = ";at-end";
     const std::size_t separator = fields.find(kSeparator);
     if (separator == std::string_view::npos)
     {
         return std::nullopt;
     }
-    const std::optional<std::uint32_t> id = parse_id(fields.substr(separator + kSeparator.size()));
+    const std::string_view kind = fields.substr(0, separator);
+    std::string_view number = fields.substr(separator + kSeparator.size());
+    const bool at_end = kind == "focused" && number.ends_with(kAtEnd);
+    if (at_end)
+    {
+        number.remove_suffix(kAtEnd.size());
+    }
+    const std::optional<std::uint32_t> id = parse_id(number);
     if (!id)
     {
         return std::nullopt;
     }
-    const std::string_view kind = fields.substr(0, separator);
     if (kind == "activate")
     {
         return activation_message::Activate{.id = *id};
     }
     if (kind == "focused")
     {
-        return activation_message::Focused{.id = *id};
+        return activation_message::Focused{.id = *id, .at_line_end = at_end};
     }
     if (kind == "declined")
     {
@@ -170,7 +177,8 @@ MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_p
                 const Target target = holding->target;
                 std::string held = std::move(holding->held);
                 state_ = Idle{};
-                decision.resolution = resolution::Granted{.target = target, .held = std::move(held)};
+                decision.resolution =
+                    resolution::Granted{.target = target, .held = std::move(held), .at_line_end = focused->at_line_end};
             }
         }
     }

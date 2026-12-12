@@ -116,6 +116,7 @@ At the Bash prompt, press `Alt+M` to see which provider and model Ben uses, in a
 - No test question is sent: the list comes from Anthropic for your key, and holds only models Ben can work with.
 - A question Chat is already answering finishes with the model it was sent to. Later questions use the new one.
 - If the list cannot be read or the model cannot be saved, Ben shows why and keeps the model you had.
+- Back at the prompt, a short note below it confirms the new model, for example `Now using Anthropic · claude-sonnet-5-5`. It fades over two seconds and goes by itself, or as soon as you type or Bash prints anything. It is shown only when the cursor was at the end of your command line, so it never covers part of it.
 
 The box is drawn on a screen of its own, so your shell's screen is hidden while it is open, and comes back exactly as it was, with your partly typed command and the cursor where they were. The box is re-centred when you resize the terminal, and in a small one it drops its padding, then its border. While a program is running, `Alt+M` goes to the program. If you have bound `Alt+M` (`\em`) yourself in bash, your binding is kept and Ben's dialog is not available. With `provider` set to `local` there are no models to choose from.
 

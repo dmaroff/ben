@@ -71,6 +71,9 @@ TEST(ActivationMessage, IsParsedOnlyInItsExactForm)
     EXPECT_EQ(parse(token, "model-activation-available"), ActivationMessage(activation_message::ModelAvailable{}));
     EXPECT_EQ(parse(token, "activate;id=7"), ActivationMessage(activation_message::Activate{.id = 7}));
     EXPECT_EQ(parse(token, "focused;id=7"), ActivationMessage(activation_message::Focused{.id = 7}));
+    EXPECT_EQ(
+        parse(token, "focused;id=7;at-end"),
+        ActivationMessage(activation_message::Focused{.id = 7, .at_line_end = true}));
     EXPECT_EQ(parse(token, "declined;id=7"), ActivationMessage(activation_message::Declined{.id = 7}));
     // Leading zeros are digits too, and the largest 32-bit number fits.
     EXPECT_EQ(parse(token, "activate;id=007"), ActivationMessage(activation_message::Activate{.id = 7}));
@@ -79,7 +82,8 @@ TEST(ActivationMessage, IsParsedOnlyInItsExactForm)
     for (const char* other :
          {"prompt", "focused;id=", "focused;id=+7", "focused;id=7;x", "focus;id=7", "activate;id=4294967296",
           "activate;id=-1", "activate;id= 7", "activation-available;x", ";id=7", "activate;id=7\n",
-          "model-activation-available;x"})
+          "model-activation-available;x", "activate;id=7;at-end", "declined;id=7;at-end", "focused;id=7;at-end;at-end",
+          "focused;id=;at-end", "focused;at-end;id=7", "focused;id=7;at-en"})
     {
         EXPECT_EQ(parse(token, other), std::nullopt) << other;
     }
@@ -184,6 +188,21 @@ TEST(Handoff, HeldInputGoesToChatOnATimelyMatchingConfirmation)
     EXPECT_EQ(driver.resolutions, granted_to(Target::Chat, "echo hi\rx"));
     EXPECT_EQ(driver.forwarded, "ls -l\x1d") << "nothing held reached bash";
     EXPECT_EQ(driver.handoff.deadline(), std::nullopt) << "the hold has ended";
+}
+
+TEST(Handoff, AGrantSaysWhetherTheCursorWasAtTheEndOfTheLine)
+{
+    for (const bool at_line_end : {false, true})
+    {
+        Driver driver;
+        driver.receive(activation_message::ModelAvailable{});
+        driver.type("\x1bmx");
+        driver.receive(activation_message::Activate{.id = 1});
+        driver.receive(activation_message::Focused{.id = 1, .at_line_end = at_line_end});
+        const Resolution granted =
+            resolution::Granted{.target = Target::ModelDialog, .held = "x", .at_line_end = at_line_end};
+        EXPECT_EQ(driver.resolutions, std::vector{granted});
+    }
 }
 
 TEST(Handoff, HeldInputNeverReachesBashWhenTheHandoffFails)
@@ -447,7 +466,7 @@ TEST(ActivationWithBash, AConfirmedHandoffLeavesBashAtItsPromptWithTheLineUnchan
     bash->type(std::string(kKeptLine) + kKey);
     expect_message(*bash, "activate;id=1");
     bash->send_answer(focus(1));
-    EXPECT_EQ(bash->next_fields(kConfirmationWait), std::optional<std::string>("focused;id=1"))
+    EXPECT_EQ(bash->next_fields(kConfirmationWait), std::optional<std::string>("focused;id=1;at-end"))
         << "a timely, matching confirmation";
     // Chat takes `kHeldKeys`. Readline is back at the prompt, with its line unchanged.
     expect_kept_line_unchanged(*bash);
@@ -529,7 +548,7 @@ TEST(ActivationWithBash, WithoutBracketedPasteAPastedKeyStartsTheHandoff)
     bash->type(std::string(kKeptLine) + kKey);
     expect_message(*bash, "activate;id=1");
     bash->send_answer(focus(1));
-    expect_message(*bash, "focused;id=1");
+    expect_message(*bash, "focused;id=1;at-end");
     // Chat takes the rest of the paste. Nothing pasted after the key runs.
     expect_kept_line_unchanged(*bash);
 }
@@ -571,8 +590,29 @@ TEST(ActivationWithBash, AltMIsBoundWithoutTheChatPreviewAndReportedAtThePrompt)
     expect_message(bash, "activate;id=1");
     // Ben's part: answer, and bash confirms.
     bash.send_answer(Answer{.kind = Answer::Kind::Focus, .id = 1});
-    expect_message(bash, "focused;id=1");
+    expect_message(bash, "focused;id=1;at-end");
     // The line is still bash's, unchanged.
+    expect_kept_line_unchanged(bash);
+}
+
+TEST(ActivationWithBash, TheConfirmationSaysWhetherTheCursorIsAtTheEndOfTheLine)
+{
+    IntegratedBash bash(std::nullopt);
+    expect_message(bash, "model-activation-available");
+    expect_message(bash, "prompt");
+    // Ctrl+B moves the cursor back a character: part of the line is after it.
+    bash.type(kKeptLine);
+    bash.type("\x02");
+    bash.type("\x1bm");
+    expect_message(bash, "activate;id=1");
+    bash.send_answer(Answer{.kind = Answer::Kind::Focus, .id = 1});
+    expect_message(bash, "focused;id=1");
+    // Ctrl+E moves it to the end.
+    bash.type("\x05");
+    bash.type("\x1bm");
+    expect_message(bash, "activate;id=2");
+    bash.send_answer(Answer{.kind = Answer::Kind::Focus, .id = 2});
+    expect_message(bash, "focused;id=2;at-end");
     expect_kept_line_unchanged(bash);
 }
 
