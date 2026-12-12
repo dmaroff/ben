@@ -20,6 +20,16 @@ Only one agent edits the working tree at a time. Before changing it, confirm tha
 - Stop and ask before a new dependency, an architectural change, a user-visible behaviour change, or a security concern, and when a milestone is complete. Do not start the next milestone without approval.
 - Avoid premature abstractions and unnecessary complexity (see C++ Coding Standards and Design Principles).
 
+## Git and Remote Repository Access
+- Claude may inspect local Git status, diffs, branches, and commit history.
+- Claude may create local commits when explicitly authorized.
+- Claude must never execute `git push`, `git pull`, `git fetch`, or any other operation that communicates with a remote Git repository.
+- Claude must not access GitHub through the CLI, API, browser, or other tools.
+- All remote repository operations are performed manually by the user.
+- Never attempt to authenticate with GitHub or request GitHub credentials.
+
+This restriction applies even when Claude is asked to complete a feature or prepare a pull request.
+
 ## C++ Coding Standards and Design Principles
 These are mandatory project-wide rules, not suggestions. They apply to all C++ code: new implementations, refactoring, and AI-generated code.
 
@@ -74,6 +84,20 @@ public:
     }
 };
 ```
+**Function Parameters**
+- Applies to declarations and definitions of functions, methods and constructors.
+- A parameter list that fits within the 120-column limit stays on one line, including the zero- and one-parameter cases.
+- When a declaration does not fit, break immediately after the opening parenthesis, put each parameter on its own line (indented four spaces), and close the parenthesis directly after the last parameter, not on a line of its own.
+- Allman braces and four-space indentation are unchanged. `.clang-format` enforces this; a call that does not fit also breaks after its opening parenthesis, with its arguments packed.
+
+```cpp
+[[nodiscard]] std::expected<SetupResult, std::string> run_setup(
+    const std::filesystem::path& path,
+    KeyStore& store,
+    const SetupIo& io,
+    std::ostream& messages);
+```
+
 - Introduce unit tests incrementally, with GoogleTest.
 
 ## Learning Expectations

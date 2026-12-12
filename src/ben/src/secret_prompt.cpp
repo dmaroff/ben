@@ -2,9 +2,11 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <csignal>
@@ -40,32 +42,7 @@ std::string describe(int error)
     return std::format("{} (os error {})", std::strerror(error), error);
 }
 
-// Closes a file descriptor when destroyed.
-class Descriptor
-{
-public:
-    explicit Descriptor(int descriptor) : descriptor_(descriptor)
-    {
-    }
-    Descriptor(const Descriptor&) = delete;
-    Descriptor& operator=(const Descriptor&) = delete;
-    ~Descriptor()
-    {
-        if (descriptor_ >= 0)
-        {
-            ::close(descriptor_);
-        }
-    }
-
-    [[nodiscard]] int get() const
-    {
-        return descriptor_;
-    }
-
-private:
-    int descriptor_;
-};
-
+// Writes all of `text`, carrying on after interruptions.
 bool write_all(int descriptor, std::string_view text)
 {
     while (!text.empty())
@@ -84,114 +61,24 @@ bool write_all(int descriptor, std::string_view text)
     return true;
 }
 
-// While it exists after a successful `start`, input is hidden and the signals are
-// recorded. Destroying it restores the terminal's settings first, then the previous
-// handlers, undoing whatever `start` did, also when `start` failed part way.
-//
-// Neither copyable nor movable: it is a guard for one scope, like a C# `using` block.
-class HiddenInput
-{
-public:
-    explicit HiddenInput(int terminal) : terminal_(terminal)
-    {
-    }
-    HiddenInput(const HiddenInput&) = delete;
-    HiddenInput& operator=(const HiddenInput&) = delete;
-
-    ~HiddenInput()
-    {
-        if (saved_settings_)
-        {
-            // A failure, such as a terminal that went away, leaves nothing else to do.
-            ::tcsetattr(terminal_, TCSANOW, &saved_);
-        }
-        for (auto it = previous_handlers_.rbegin(); it != previous_handlers_.rend(); ++it)
-        {
-            ::sigaction(it->first, &it->second, nullptr);
-        }
-    }
-
-    std::expected<void, std::string> start()
-    {
-        g_received = 0;
-        if (::tcgetattr(terminal_, &saved_) != 0)
-        {
-            return std::unexpected(describe(errno));
-        }
-        saved_settings_ = true;
-        // The handlers first, so a signal is never missed while echo is off. No
-        // SA_RESTART, so a signal interrupts a waiting `poll`.
-        for (int signal : kSignals)
-        {
-            struct sigaction action{};
-            action.sa_handler = record;
-            sigemptyset(&action.sa_mask);
-            struct sigaction previous{};
-            if (::sigaction(signal, &action, &previous) != 0)
-            {
-                return std::unexpected(describe(errno));
-            }
-            previous_handlers_.emplace_back(signal, previous);
-        }
-        termios settings = saved_;
-        settings.c_lflag &= ~static_cast<tcflag_t>(ECHO | ICANON | ISIG | IEXTEN);
-        settings.c_iflag &= ~static_cast<tcflag_t>(IXON | ICRNL);
-        settings.c_cc[VMIN] = 1;
-        settings.c_cc[VTIME] = 0;
-        // Discards anything typed before the prompt, so it cannot become part of the key.
-        if (::tcsetattr(terminal_, TCSAFLUSH, &settings) != 0)
-        {
-            return std::unexpected(describe(errno));
-        }
-        return {};
-    }
-
-private:
-    int terminal_;
-    termios saved_{};
-    bool saved_settings_ = false;
-    std::vector<std::pair<int, struct sigaction>> previous_handlers_;
-};
-
 // Reads until Enter, a cancel key, the end of input or a signal.
-std::expected<Outcome, std::string> read_entry(int terminal)
+std::expected<Outcome, std::string> read_entry(const RawTerminal& terminal)
 {
     std::string entry;
-    std::array<unsigned char, 256> buffer{};
-    Outcome outcome = outcome::Cancelled{};
     while (true)
     {
-        if (g_received != 0)
+        std::expected<TerminalInput, std::string> input = terminal.read();
+        if (!input)
+        {
+            return std::unexpected(std::move(input.error()));
+        }
+        if (input->finished)
         {
             break;
         }
-        pollfd wanted{.fd = terminal, .events = POLLIN, .revents = 0};
-        const int ready = ::poll(&wanted, 1, static_cast<int>(kPollInterval.count()));
-        if (ready < 0 && errno == EINTR)
+        for (const char byte : input->bytes)
         {
-            continue;
-        }
-        if (ready < 0)
-        {
-            return std::unexpected(describe(errno));
-        }
-        if (ready == 0)
-        {
-            continue;
-        }
-        const ssize_t count = ::read(terminal, buffer.data(), buffer.size());
-        if (count < 0 && errno == EINTR)
-        {
-            continue;
-        }
-        // The end of input, or an error such as a terminal that went away.
-        if (count <= 0)
-        {
-            break;
-        }
-        for (ssize_t index = 0; index < count; ++index)
-        {
-            switch (feed(entry, buffer[static_cast<std::size_t>(index)]))
+            switch (feed(entry, static_cast<unsigned char>(byte)))
             {
                 case Step::More:
                     break;
@@ -203,11 +90,11 @@ std::expected<Outcome, std::string> read_entry(int terminal)
         }
     }
     // A hangup can end the input before its signal is seen: the signal is the reason.
-    if (const int signal = g_received; signal != 0)
+    if (const int signal = terminal.signal(); signal != 0)
     {
         return outcome::Signalled{.signal = signal};
     }
-    return outcome;
+    return outcome::Cancelled{};
 }
 
 } // namespace
@@ -242,28 +129,163 @@ Step feed(std::string& entry, unsigned char byte)
     }
 }
 
-std::expected<Outcome, std::string> read_hidden(std::string_view prompt)
+RawTerminal::RawTerminal() : descriptor_(::open("/dev/tty", O_RDWR | O_CLOEXEC))
 {
-    const Descriptor terminal(::open("/dev/tty", O_RDWR | O_CLOEXEC));
-    if (terminal.get() < 0)
+}
+
+RawTerminal::~RawTerminal()
+{
+    restore();
+    if (descriptor_ >= 0)
     {
-        return std::unexpected("a terminal is needed to type the key");
+        ::close(descriptor_);
     }
-    if (!write_all(terminal.get(), prompt))
+}
+
+bool RawTerminal::is_open() const
+{
+    return descriptor_ >= 0;
+}
+
+bool RawTerminal::write(std::string_view text) const
+{
+    return write_all(descriptor_, text);
+}
+
+std::expected<void, std::string> RawTerminal::start()
+{
+    g_received = 0;
+    if (::tcgetattr(descriptor_, &saved_settings_) != 0)
     {
         return std::unexpected(describe(errno));
     }
-    std::expected<Outcome, std::string> outcome;
+    settings_saved_ = true;
+    // The handlers first, so a signal is never missed while echo is off. No SA_RESTART, so
+    // a signal interrupts a waiting `poll`.
+    for (int signal : kSignals)
     {
-        HiddenInput hidden(terminal.get());
-        if (auto started = hidden.start(); !started)
+        struct sigaction action{};
+        action.sa_handler = record;
+        sigemptyset(&action.sa_mask);
+        struct sigaction previous{};
+        if (::sigaction(signal, &action, &previous) != 0)
         {
-            return std::unexpected(std::move(started.error()));
+            return std::unexpected(describe(errno));
         }
-        outcome = read_entry(terminal.get());
+        previous_handlers_.emplace_back(signal, previous);
     }
+    termios settings = saved_settings_;
+    settings.c_lflag &= ~static_cast<tcflag_t>(ECHO | ICANON | ISIG | IEXTEN);
+    settings.c_iflag &= ~static_cast<tcflag_t>(IXON | ICRNL);
+    settings.c_cc[VMIN] = 1;
+    settings.c_cc[VTIME] = 0;
+    // Discards anything typed before the prompt, so it cannot become part of the answer.
+    if (::tcsetattr(descriptor_, TCSAFLUSH, &settings) != 0)
+    {
+        return std::unexpected(describe(errno));
+    }
+    return {};
+}
+
+std::expected<TerminalInput, std::string> RawTerminal::read(std::optional<std::chrono::milliseconds> wait) const
+{
+    using std::chrono::steady_clock;
+    const std::optional<steady_clock::time_point> deadline =
+        wait ? std::optional(steady_clock::now() + *wait) : std::nullopt;
+    std::array<char, 256> buffer{};
+    while (true)
+    {
+        if (g_received != 0)
+        {
+            return TerminalInput{.bytes = {}, .finished = true};
+        }
+        auto timeout = kPollInterval;
+        if (deadline)
+        {
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(*deadline - steady_clock::now());
+            if (left <= std::chrono::milliseconds::zero())
+            {
+                return TerminalInput{};
+            }
+            timeout = std::min(timeout, left);
+        }
+        pollfd wanted{.fd = descriptor_, .events = POLLIN, .revents = 0};
+        const int ready = ::poll(&wanted, 1, static_cast<int>(timeout.count()));
+        if (ready < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (ready < 0)
+        {
+            return std::unexpected(describe(errno));
+        }
+        if (ready == 0)
+        {
+            continue;
+        }
+        const ssize_t count = ::read(descriptor_, buffer.data(), buffer.size());
+        if (count < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        // The end of input, or an error such as a terminal that went away.
+        if (count <= 0)
+        {
+            return TerminalInput{.bytes = {}, .finished = true};
+        }
+        return TerminalInput{.bytes = std::string(buffer.data(), static_cast<std::size_t>(count)), .finished = false};
+    }
+}
+
+int RawTerminal::signal() const
+{
+    return g_received;
+}
+
+std::optional<TerminalSize> RawTerminal::size() const
+{
+    winsize window{};
+    if (::ioctl(descriptor_, TIOCGWINSZ, &window) != 0 || window.ws_row == 0 || window.ws_col == 0)
+    {
+        return std::nullopt;
+    }
+    return TerminalSize{.rows = window.ws_row, .columns = window.ws_col};
+}
+
+void RawTerminal::restore()
+{
+    if (settings_saved_)
+    {
+        // A failure, such as a terminal that went away, leaves nothing else to do.
+        ::tcsetattr(descriptor_, TCSANOW, &saved_settings_);
+        settings_saved_ = false;
+    }
+    for (auto it = previous_handlers_.rbegin(); it != previous_handlers_.rend(); ++it)
+    {
+        ::sigaction(it->first, &it->second, nullptr);
+    }
+    previous_handlers_.clear();
+}
+
+std::expected<Outcome, std::string> read_hidden(std::string_view prompt)
+{
+    RawTerminal terminal;
+    if (!terminal.is_open())
+    {
+        return std::unexpected("a terminal is needed to type the key");
+    }
+    if (!terminal.write(prompt))
+    {
+        return std::unexpected(describe(errno));
+    }
+    if (auto started = terminal.start(); !started)
+    {
+        return std::unexpected(std::move(started.error()));
+    }
+    std::expected<Outcome, std::string> outcome = read_entry(terminal);
+    terminal.restore();
     // After the terminal is restored. It may be gone (SIGHUP).
-    write_all(terminal.get(), "\r\n");
+    static_cast<void>(terminal.write("\r\n"));
     return outcome;
 }
 

@@ -36,8 +36,8 @@ TEST(Credentials, BensEntryHasAFixedServiceUserAndLabel)
 
 TEST(Credentials, AStoreErrorSaysTheStoreCouldNotBeUsed)
 {
-    EXPECT_EQ(to_string(StoreError{.reason = "no Secret Service"}),
-              "cannot use the OS credential store: no Secret Service");
+    EXPECT_EQ(
+        to_string(StoreError{.reason = "no Secret Service"}), "cannot use the OS credential store: no Secret Service");
 }
 
 // The in-memory store the command tests use.
@@ -81,9 +81,9 @@ TEST(Credentials, AnUnavailableStoreIsAnErrorAndNeverShowsTheKey)
         OsKeyStore store({.service = "ben-test-unavailable", .user = "nobody"});
         const auto got = store.get();
         const auto saved = store.set(key("sk-ant-never-shown-a7K2"));
-        const std::string report =
-            std::format("{} {} {} {}\n", got.has_value() ? "value" : "error", got ? "" : hex(got.error().reason),
-                        saved ? "saved" : "error", saved ? "" : hex(saved.error().reason));
+        const std::string report = std::format(
+            "{} {} {} {}\n", got.has_value() ? "value" : "error", got ? "" : hex(got.error().reason),
+            saved ? "saved" : "error", saved ? "" : hex(saved.error().reason));
         ::write(pipe_ends[1], report.data(), report.size());
         ::_exit(0);
     }

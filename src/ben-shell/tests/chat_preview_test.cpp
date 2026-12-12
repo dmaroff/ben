@@ -177,17 +177,19 @@ std::pair<std::string, std::size_t> input_line(std::string_view screen)
     if (const std::size_t prompt = last.find(";1H> "); prompt != std::string_view::npos)
     {
         const std::string_view text = last.substr(prompt + 5);
-        const auto characters = std::ranges::count_if(text,
-                                                      [](char byte)
-                                                      {
-                                                          return (static_cast<unsigned char>(byte) & 0xC0) != 0x80;
-                                                      });
+        const auto characters = std::ranges::count_if(
+            text,
+            [](char byte)
+            {
+                return (static_cast<unsigned char>(byte) & 0xC0) != 0x80;
+            });
         return {std::string(text), 3 + static_cast<std::size_t>(characters)};
     }
     const std::size_t line = screen.rfind(";1H> ", move);
     const std::size_t column = last.find(';') + 1;
-    return {std::string(screen.substr(line + 5, move - line - 5)),
-            std::stoul(std::string(last.substr(column, last.size() - column - 1)))};
+    return {
+        std::string(screen.substr(line + 5, move - line - 5)),
+        std::stoul(std::string(last.substr(column, last.size() - column - 1)))};
 }
 
 std::vector<std::string> rows_between(const std::vector<std::string>& rows, std::size_t from, std::size_t to)
@@ -255,16 +257,18 @@ TEST(ChatPreview, ChatNamesAnthropicBeforeAnythingIsSentAndLabelsItsReply)
     EXPECT_TRUE(contains(chat.render(80, 24), "Sending your question to Anthropic..."));
 
     // Line breaks become lines, and a long line wraps at a space.
-    chat.show_reply(ai::Reply{
-        .source = haiku(),
-        .text = "Because.\n\x1b[2JSee the manual page for every option it takes.",
-        .choices = {},
-    });
-    EXPECT_EQ(Access::messages(chat), (std::vector<std::string>{
-                                          "you: why?",
-                                          "claude (Anthropic, claude-haiku-5-5): Because.",
-                                          "[2JSee the manual page for every option it takes.",
-                                      }));
+    chat.show_reply(
+        ai::Reply{
+            .source = haiku(),
+            .text = "Because.\n\x1b[2JSee the manual page for every option it takes.",
+            .choices = {},
+        });
+    EXPECT_EQ(
+        Access::messages(chat), (std::vector<std::string>{
+                                    "you: why?",
+                                    "claude (Anthropic, claude-haiku-5-5): Because.",
+                                    "[2JSee the manual page for every option it takes.",
+                                }));
     // At 40 columns, where the hints take two rows.
     const std::string shown = chat.render(40, 24);
     EXPECT_TRUE(contains(shown, "[2JSee the manual page for every option\x1b[9;1Hit takes.")) << shown;
@@ -281,24 +285,26 @@ TEST(ChatPreview, TheChooserTakesOnlyItsOwnKeysAndSelectsWithoutPlacing)
     press(chat, "\r", now);
     EXPECT_EQ(chat.take_submitted(), "12");
 
-    chat.show_reply(ai::Reply{
-        .source = haiku(),
-        .text = "Try `rm -rf /tmp/x` first.\nOr pick one below.",
-        .choices =
-            {
-                choice("List files", "ls -la"),
-                choice("Two lines", "echo a\necho b"),
-                choice("Disk use", "du -sh ."),
-                // Past the cap: Chat drops it, whichever provider sent it.
-                choice("Fourth", "pwd"),
-            },
-    });
+    chat.show_reply(
+        ai::Reply{
+            .source = haiku(),
+            .text = "Try `rm -rf /tmp/x` first.\nOr pick one below.",
+            .choices =
+                {
+                    choice("List files", "ls -la"),
+                    choice("Two lines", "echo a\necho b"),
+                    choice("Disk use", "du -sh ."),
+                    // Past the cap: Chat drops it, whichever provider sent it.
+                    choice("Fourth", "pwd"),
+                },
+        });
     // The explanation is conversation; only the reply's choices are commands.
-    EXPECT_EQ(rows_between(Access::messages(chat), 1, Access::messages(chat).size()),
-              (std::vector<std::string>{
-                  "claude (Anthropic, claude-haiku-5-5): Try `rm -rf /tmp/x` first.",
-                  "Or pick one below.",
-              }));
+    EXPECT_EQ(
+        rows_between(Access::messages(chat), 1, Access::messages(chat).size()),
+        (std::vector<std::string>{
+            "claude (Anthropic, claude-haiku-5-5): Try `rm -rf /tmp/x` first.",
+            "Or pick one below.",
+        }));
     EXPECT_EQ(Access::commands(chat), (std::vector<std::optional<std::string>>{"ls -la", std::nullopt, "du -sh ."}));
 
     // In the input, a number is text, and Down moves nothing.
@@ -369,17 +375,19 @@ TEST(ChatPreview, AShortNarrowScreenKeepsTheHintsAndTheHighlightedChoiceAndShows
         long_command += "-not -path './.git/*'  ";
     }
     long_command += "-print";
-    chat.show_reply(ai::Reply{
-        .source = ai::reply_source::LocalStandIn{},
-        .text = "Several ways.\nThe first is usually enough.\nThe others narrow it.",
-        .choices =
-            {
-                choice("Largest files under this directory, biggest first", "du -ah . | sort -rh | head -n 20"),
-                choice("Only files over ten megabytes, with their sizes shown",
-                       "find . -type f -size +10M -exec ls -lh {} +"),
-                choice("Everything over ten megabytes except anything in the Git directory", long_command),
-            },
-    });
+    chat.show_reply(
+        ai::Reply{
+            .source = ai::reply_source::LocalStandIn{},
+            .text = "Several ways.\nThe first is usually enough.\nThe others narrow it.",
+            .choices =
+                {
+                    choice("Largest files under this directory, biggest first", "du -ah . | sort -rh | head -n 20"),
+                    choice(
+                        "Only files over ten megabytes, with their sizes shown",
+                        "find . -type f -size +10M -exec ls -lh {} +"),
+                    choice("Everything over ten megabytes except anything in the Git directory", long_command),
+                },
+        });
 
     // Every hint is shown, wrapped onto as many rows as it needs, in either focus.
     const auto hints_shown = [&]
@@ -409,28 +417,31 @@ TEST(ChatPreview, AShortNarrowScreenKeepsTheHintsAndTheHighlightedChoiceAndShows
     EXPECT_EQ(Access::highlighted(chat), 2U) << "the last choice";
     // Its label wraps at spaces, lined up under its first words, and its command starts
     // below, broken only at the edge.
-    EXPECT_EQ(rows_between(shown, 8, shown.size()), (std::vector<std::string>{
-                                                        "> 3. Everything over ten",
-                                                        "     megabytes except anything",
-                                                        "     in the Git directory",
-                                                        "     find . -type f  -size +10",
-                                                        "     M -not -path './.git/*'  ",
-                                                    }));
+    EXPECT_EQ(
+        rows_between(shown, 8, shown.size()), (std::vector<std::string>{
+                                                  "> 3. Everything over ten",
+                                                  "     megabytes except anything",
+                                                  "     in the Git directory",
+                                                  "     find . -type f  -size +10",
+                                                  "     M -not -path './.git/*'  ",
+                                              }));
     // With more rows, the list shows a long command's first lines and how many more.
     shown = screen_rows(chat.render(cols, 24), 24).first;
-    const auto listed = std::ranges::find_if(shown,
-                                             [](const std::string& row)
-                                             {
-                                                 return row.ends_with("f  -size +10");
-                                             });
+    const auto listed = std::ranges::find_if(
+        shown,
+        [](const std::string& row)
+        {
+            return row.ends_with("f  -size +10");
+        });
     ASSERT_NE(listed, shown.end());
     const auto listed_index = static_cast<std::size_t>(listed - shown.begin());
-    EXPECT_EQ(rows_between(shown, listed_index, listed_index + 3), (std::vector<std::string>{
-                                                                       "     find . -type f  -size +10",
-                                                                       // The doubled space stays, even at the edge.
-                                                                       "     M -not -path './.git/*'  ",
-                                                                       "     (5 more lines)",
-                                                                   }));
+    EXPECT_EQ(
+        rows_between(shown, listed_index, listed_index + 3), (std::vector<std::string>{
+                                                                 "     find . -type f  -size +10",
+                                                                 // The doubled space stays, even at the edge.
+                                                                 "     M -not -path './.git/*'  ",
+                                                                 "     (5 more lines)",
+                                                             }));
 
     // Enter shows the whole command, longer than the screen: its rows, read in order, are
     // exactly the command.
@@ -494,11 +505,12 @@ TEST(ChatPreview, PageUpAndDownScrollALongAnswerWithoutChangingTheHighlightOrThe
     {
         answer += std::format("{}answer line {}", number == 1 ? "" : "\n", number);
     }
-    chat.show_reply(ai::Reply{
-        .source = ai::reply_source::LocalStandIn{},
-        .text = answer,
-        .choices = {choice("First", "pwd"), choice("Second", "ls -la"), choice("Third", "du -sh .")},
-    });
+    chat.show_reply(
+        ai::Reply{
+            .source = ai::reply_source::LocalStandIn{},
+            .text = answer,
+            .choices = {choice("First", "pwd"), choice("Second", "ls -la"), choice("Third", "du -sh .")},
+        });
     press(chat, "my draft", now);
     const auto screen = [&]
     {
@@ -545,11 +557,12 @@ TEST(ChatPreview, PageUpAndDownScrollALongAnswerWithoutChangingTheHighlightOrThe
     const std::size_t top = 3 + wrap(Access::hints(chat), cols).size();
     EXPECT_EQ(shown[top], "you: explain");
     EXPECT_EQ(Access::highlighted(chat), 1U);
-    EXPECT_FALSE(any_row(shown,
-                         [](const std::string& row)
-                         {
-                             return row.starts_with("> ");
-                         }));
+    EXPECT_FALSE(any_row(
+        shown,
+        [](const std::string& row)
+        {
+            return row.starts_with("> ");
+        }));
     EXPECT_EQ(cursor, top);
     const std::size_t view = rows - top;
     EXPECT_EQ(shown[rows], std::format("Lines 1-{} of {}.", view, Access::view_total(chat)));
@@ -613,11 +626,12 @@ TEST(ChatPreview, PageUpAndDownScrollALongAnswerWithoutChangingTheHighlightOrThe
     chat.show_reply(ai::Reply{.source = ai::reply_source::LocalStandIn{}, .text = "done", .choices = {}});
     std::tie(shown, cursor) = screen();
     EXPECT_EQ(Access::page_top(chat), std::nullopt);
-    EXPECT_TRUE(any_row(shown,
-                        [](const std::string& row)
-                        {
-                            return row.ends_with("done");
-                        }));
+    EXPECT_TRUE(any_row(
+        shown,
+        [](const std::string& row)
+        {
+            return row.ends_with("done");
+        }));
 }
 
 TEST(ChatPreview, CursorKeysMoveByWholeCharactersAndTextGoesInAtTheCursor)
@@ -738,11 +752,12 @@ TEST(ChatPreview, TheDraftAndItsCursorWaitWhileTheChoicesHaveFocusAndTheLimitHol
     ChatPreview chat(haiku());
     press(chat, "q\r", now);
     static_cast<void>(chat.take_submitted());
-    chat.show_reply(ai::Reply{
-        .source = haiku(),
-        .text = "Pick one.",
-        .choices = {choice("List files", "ls -la"), choice("Disk use", "du -sh .")},
-    });
+    chat.show_reply(
+        ai::Reply{
+            .source = haiku(),
+            .text = "Pick one.",
+            .choices = {choice("List files", "ls -la"), choice("Disk use", "du -sh .")},
+        });
 
     press(chat, "abc\x1b[D\t", now);
     ASSERT_EQ(Access::focus(chat), Focus::Choices);

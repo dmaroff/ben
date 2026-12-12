@@ -13,6 +13,7 @@
 #include <format>
 #include <fstream>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 
 #include "ben/ai.hpp"
@@ -92,8 +93,9 @@ struct Harness
 
     Core core()
     {
-        return Core(PtyWriter::start(bash.write_end.get()).value(), screen.write_end.get(), std::move(token),
-                    readline::LineAccess(commands));
+        return Core(
+            PtyWriter::start(bash.write_end.get()).value(), screen.write_end.get(), std::move(token),
+            readline::LineAccess(commands));
     }
 };
 
@@ -144,8 +146,9 @@ TEST(Core, AGenuineReplyCompletesTheRequestWhileOutputIsDisplayed)
     const std::string genuine = "token=" + harness.hex + ";request=1;line=6c73;point=2";
     run(core, {output("before ", {forged}), output("after", {genuine}), event::OutputClosed{}});
 
-    EXPECT_EQ(core.outcome(),
-              (LineOutcome{line_outcome::Line{.message = BashLineMessage{.request = 1, .line = "ls", .cursor = 2}}}));
+    EXPECT_EQ(
+        core.outcome(),
+        (LineOutcome{line_outcome::Line{.message = BashLineMessage{.request = 1, .line = "ls", .cursor = 2}}}));
     EXPECT_EQ(drain(harness.screen), "before after");
     EXPECT_EQ(drain(harness.bash, 2, 5s), readline::kReadTrigger);
     EXPECT_EQ(ben::shell::testing::read_file(harness.commands), harness.hex + " read 1\n");
@@ -202,8 +205,9 @@ TEST(Core, AClosedWriterIsAKeyNotSentAndSuspendsRequests)
     }
     ASSERT_FALSE(writer.send("x"));
 
-    Core core(std::move(writer), harness.screen.write_end.get(), std::move(harness.token),
-              readline::LineAccess(harness.commands));
+    Core core(
+        std::move(writer), harness.screen.write_end.get(), std::move(harness.token),
+        readline::LineAccess(harness.commands));
     const auto first = core.start_read(1s);
     ASSERT_FALSE(first.has_value());
     EXPECT_TRUE(std::holds_alternative<readline::line_error::KeyNotSent>(first.error()));
@@ -242,8 +246,9 @@ TEST(Core, AScreenThatCannotBeWrittenEndsTheLoopWithAnError)
 {
     Harness harness;
     const FileDescriptor read_only(::open("/dev/null", O_RDONLY | O_CLOEXEC));
-    Core core(PtyWriter::start(harness.bash.write_end.get()).value(), read_only.get(), std::move(harness.token),
-              readline::LineAccess(harness.commands));
+    Core core(
+        PtyWriter::start(harness.bash.write_end.get()).value(), read_only.get(), std::move(harness.token),
+        readline::LineAccess(harness.commands));
     EventQueue queue(kEventCapacity);
     queue.push(output("text"));
     queue.close();
@@ -345,11 +350,12 @@ public:
         std::unique_lock lock(mutex_);
         requests_.push_back(request.message());
         changed_.notify_all();
-        changed_.wait_for(lock, support::kWaitLimit,
-                          [this]
-                          {
-                              return releases_ > 0;
-                          });
+        changed_.wait_for(
+            lock, support::kWaitLimit,
+            [this]
+            {
+                return releases_ > 0;
+            });
         if (releases_ > 0)
         {
             --releases_;
@@ -370,11 +376,12 @@ public:
     bool wait_for_requests(std::size_t count) const
     {
         std::unique_lock lock(mutex_);
-        return changed_.wait_for(lock, support::kWaitLimit,
-                                 [&]
-                                 {
-                                     return requests_.size() >= count;
-                                 });
+        return changed_.wait_for(
+            lock, support::kWaitLimit,
+            [&]
+            {
+                return requests_.size() >= count;
+            });
     }
 
     [[nodiscard]] std::vector<std::string> requests() const
@@ -419,17 +426,28 @@ void enlarge(const Pipe& pipe)
 class LiveCore
 {
 public:
-    explicit LiveCore(const ai::Provider* provider = nullptr)
+    // With `switched_to`, the core can change the model: the dialog lists two, and choosing
+    // `claude-haiku-5-5` gives Chat `switched_to` for its next questions. A non-empty
+    // `save_error` makes saving the choice fail with it.
+    explicit LiveCore(
+        const ai::Provider* provider = nullptr,
+        const ai::Provider* switched_to = nullptr,
+        std::string save_error = {})
+        : save_error_(std::move(save_error))
     {
         enlarge(harness_.screen);
         thread_ = std::jthread(
-            [this, provider]
+            [this, provider, switched_to]
             {
                 {
                     Core core = harness_.core();
                     if (provider)
                     {
-                        core.set_assistant(Assistant{.provider = *provider, .replies = events_});
+                        core.set_assistant(Assistant{.provider = provider, .replies = events_});
+                    }
+                    if (switched_to)
+                    {
+                        core.set_model_session(model_session(switched_to));
                     }
                     result_ = core.run(events_);
                     // As `run` does before the core is destroyed, so a worker cannot wait on a
@@ -462,6 +480,36 @@ public:
     [[nodiscard]] std::string message(std::string_view fields) const
     {
         return "token=" + hex_ + ";" + std::string(fields);
+    }
+
+    // Plays bash through a confirmed handoff of Alt+M, activation `id`, with the cursor at the
+    // end of the line unless `at_line_end` is false.
+    void open_model_dialog(int id, bool at_line_end = true)
+    {
+        const std::size_t before = shown_.size();
+        push(output("$ ", {message("model-activation-available"), message("prompt")}));
+        type("\x1bm");
+        push(output("", {message(std::format("activate;id={}", id))}));
+        push(output("", {message(std::format("focused;id={}{}", id, at_line_end ? ";at-end" : ""))}));
+        ASSERT_TRUE(wait_for("E: Edit", before)) << shown_;
+    }
+
+    // Opens the model dialog, lists the models and chooses Claude Haiku 5.5 with Enter.
+    void choose_haiku(int id, bool at_line_end = true)
+    {
+        open_model_dialog(id, at_line_end);
+        const std::size_t before = shown_.size();
+        type("e");
+        ASSERT_TRUE(wait_for("Claude Haiku 5.5", before)) << shown_;
+        type("\x1b[B");
+        ASSERT_TRUE(wait_for("> Claude Haiku 5.5", before)) << shown_;
+        type("\r");
+    }
+
+    // What the core has sent to bash so far, read within `limit`.
+    [[nodiscard]] std::string sent_to_bash(std::chrono::milliseconds limit = 200ms) const
+    {
+        return drain(harness_.bash, 0, limit);
     }
 
     // Plays bash through a confirmed handoff of activation `id`.
@@ -508,6 +556,45 @@ public:
     }
 
 private:
+    ModelSession model_session(const ai::Provider* switched_to)
+    {
+        ModelEditing editing{
+            .list = [](const ai::ApiKey&, std::stop_token) -> std::expected<ModelOptions, std::string>
+            {
+                return ModelOptions{
+                    .options =
+                        {{.id = "claude-sonnet-5-5", .label = "Claude Sonnet 5.5"},
+                         {.id = "claude-haiku-5-5", .label = "Claude Haiku 5.5"}},
+                    .default_index = 0};
+            },
+            .save = [this](const std::string&) -> std::expected<void, std::string>
+            {
+                if (!save_error_.empty())
+                {
+                    return std::unexpected(save_error_);
+                }
+                return {};
+            },
+        };
+        return ModelSession{
+            .settings =
+                ChatSettings{
+                    .provider = ChatProvider::Anthropic,
+                    .model = "claude-sonnet-5-5",
+                    .api_key = ai::ApiKey::create("sk-ant-synthetic-test-key").value(),
+                },
+            .editing = std::move(editing),
+            .use_model =
+                [switched_to](const std::string&)
+            {
+                return switched_to;
+            },
+            .events = events_,
+            .charset = Charset::Utf8,
+        };
+    }
+
+    std::string save_error_;
     Harness harness_;
     std::string hex_ = harness_.hex;
     EventQueue events_{kEventCapacity};
@@ -562,9 +649,11 @@ TEST(ChatCore, AReplyForAnyButThePendingQuestionIsIgnored)
     // Replies to no question, or to one that was never asked.
     for (const std::uint64_t id : {std::uint64_t{0}, std::uint64_t{2}, std::uint64_t{99}})
     {
-        core.push(event::Reply{
-            .id = id,
-            .result = ai::Reply{.source = ai::reply_source::LocalStandIn{}, .text = "stale answer", .choices = {}}});
+        core.push(
+            event::Reply{
+                .id = id,
+                .result =
+                    ai::Reply{.source = ai::reply_source::LocalStandIn{}, .text = "stale answer", .choices = {}}});
     }
     std::size_t before = core.shown().size();
     core.type("x");
@@ -584,6 +673,192 @@ TEST(ChatCore, AReplyForAnyButThePendingQuestionIsIgnored)
     EXPECT_EQ(core.shown().find("stale answer"), std::string::npos);
     core.push(event::OutputClosed{});
     core.finish();
+}
+
+TEST(ChatCore, AQuestionAskedBeforeTheModelChangesFinishesWithTheProviderItWasSentTo)
+{
+    const HeldProvider before_switch;
+    const HeldProvider after_switch;
+    LiveCore core(&before_switch, &after_switch);
+    core.open_chat(1);
+    core.type("first?\r");
+    ASSERT_TRUE(before_switch.wait_for_requests(1));
+
+    // Chat closes with the question still pending, and the model changes.
+    std::size_t before = core.shown().size();
+    core.type(kKey);
+    ASSERT_TRUE(core.wait_for(kLeaveScreen, before));
+    core.open_model_dialog(2);
+    core.type("e");
+    ASSERT_TRUE(core.wait_for("Claude Haiku 5.5")) << core.shown();
+    before = core.shown().size();
+    core.type("\x1b[B");
+    ASSERT_TRUE(core.wait_for("> Claude Haiku 5.5", before)) << core.shown();
+    core.type("\r");
+    ASSERT_TRUE(core.wait_for(kLeaveScreen, before));
+
+    // The pending question is answered by the provider it was sent to.
+    before_switch.release();
+    before = core.shown().size();
+    core.open_chat(3);
+    ASSERT_TRUE(core.wait_for("You asked: first?")) << core.shown();
+    core.type("second?\r");
+    ASSERT_TRUE(after_switch.wait_for_requests(1));
+    after_switch.release();
+    ASSERT_TRUE(core.wait_for("You asked: second?", before)) << core.shown();
+    EXPECT_EQ(before_switch.requests(), std::vector<std::string>{"first?"});
+    EXPECT_EQ(after_switch.requests(), std::vector<std::string>{"second?"});
+    core.push(event::OutputClosed{});
+    core.finish();
+}
+
+// How the core draws the toast's first shade below the prompt, and removes it (see
+// `toast.hpp`).
+constexpr std::string_view kToastDrawn = "\033D\033M\0337\033D\r\033[2K\033[38;5;250m  Now using Anthropic \u00b7 ";
+constexpr std::string_view kToastRemoved = "\033D\033M\0337\033D\r\033[J\0338";
+constexpr std::string_view kHaikuToast = "Now using Anthropic \u00b7 claude-haiku-5-5";
+
+TEST(ToastCore, ChoosingAModelShowsAToastBelowThePromptThatFadesThenGoesByItself)
+{
+    const HeldProvider provider;
+    LiveCore core(nullptr, &provider);
+    core.choose_haiku(1);
+    ASSERT_TRUE(core.wait_for(kHaikuToast)) << core.shown();
+    const auto shown_at = std::chrono::steady_clock::now();
+    const std::size_t left = core.shown().rfind(kLeaveScreen);
+    const std::size_t drawn = core.shown().find(kToastDrawn, left);
+    ASSERT_NE(left, std::string::npos);
+    EXPECT_NE(drawn, std::string::npos) << "drawn after the shell's screen is back";
+
+    // Each shade in turn, then nothing.
+    std::size_t from = drawn;
+    for (const int shade : {247, 244, 241, 238})
+    {
+        ASSERT_TRUE(core.wait_for(std::format("\033[38;5;{}m  Now using", shade), from)) << shade;
+        from = core.shown().find(std::format("\033[38;5;{}m", shade), from);
+    }
+    ASSERT_TRUE(core.wait_for(kToastRemoved, from)) << core.shown();
+    EXPECT_GE(std::chrono::steady_clock::now() - shown_at, 1700ms) << "shown for about two seconds";
+    EXPECT_EQ(core.shown().find(kToastRemoved, drawn), core.shown().rfind(kToastRemoved)) << "removed once";
+    core.push(event::OutputClosed{});
+    core.finish();
+}
+
+TEST(ToastCore, KeysTypedRightAfterTheChoiceReachBashAndTheirEchoRemovesTheToastFirst)
+{
+    const HeldProvider provider;
+    LiveCore core(nullptr, &provider);
+    core.choose_haiku(1);
+    // Typed at once, before the toast is even drawn.
+    core.type("ls");
+    ASSERT_TRUE(core.wait_for(kHaikuToast)) << core.shown();
+    EXPECT_EQ(core.sent_to_bash(), "\x1bmls") << "neither held, dropped nor changed";
+
+    // The toast stays until bash displays something, then goes before it.
+    core.push(output("ls"));
+    ASSERT_TRUE(core.wait_for("ls", core.shown().find(kHaikuToast))) << core.shown();
+    const std::size_t removed = core.shown().find(kToastRemoved);
+    ASSERT_NE(removed, std::string::npos);
+    EXPECT_EQ(core.shown().substr(removed), std::string(kToastRemoved) + "ls");
+
+    // Bash's messages alone display nothing, and change nothing.
+    core.push(output("", {core.message("start")}));
+    core.push(output("\r\nfile\r\n"));
+    ASSERT_TRUE(core.wait_for("file"));
+    EXPECT_EQ(core.shown().find(kToastRemoved, removed + 1), std::string::npos);
+    core.push(event::OutputClosed{});
+    core.finish();
+}
+
+TEST(ToastCore, NoToastWhenTheChoiceIsCancelledOrCannotBeSaved)
+{
+    {
+        const HeldProvider provider;
+        LiveCore core(nullptr, &provider);
+        core.open_model_dialog(1);
+        core.type("\x1b");
+        ASSERT_TRUE(core.wait_for(kLeaveScreen));
+        core.push(output("after Esc"));
+        ASSERT_TRUE(core.wait_for("after Esc"));
+        EXPECT_EQ(core.shown().find("Now using"), std::string::npos) << "cancelled";
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+    {
+        const HeldProvider provider;
+        LiveCore core(nullptr, &provider, "the disk is full");
+        core.choose_haiku(1);
+        ASSERT_TRUE(core.wait_for("could not be saved: the disk is full")) << core.shown();
+        const std::size_t before = core.shown().size();
+        core.type("\x1b");
+        ASSERT_TRUE(core.wait_for(kLeaveScreen, before));
+        core.push(output("after the failure"));
+        ASSERT_TRUE(core.wait_for("after the failure"));
+        EXPECT_EQ(core.shown().find("Now using"), std::string::npos) << "the model did not change";
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+}
+
+TEST(ToastCore, NoToastUnlessTheRowBelowTheCursorIsFree)
+{
+    {
+        // Part of the command line may be on the row below the cursor.
+        const HeldProvider provider;
+        LiveCore core(nullptr, &provider);
+        core.choose_haiku(1, false);
+        ASSERT_TRUE(core.wait_for(kLeaveScreen)) << core.shown();
+        core.push(output("after the choice"));
+        ASSERT_TRUE(core.wait_for("after the choice"));
+        EXPECT_EQ(core.shown().find("Now using"), std::string::npos) << "the cursor was not at the end";
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+    {
+        // Output displayed as the dialog closes left the cursor at the start of a line, so not
+        // on the prompt.
+        const HeldProvider provider;
+        LiveCore core(nullptr, &provider);
+        core.open_model_dialog(1);
+        core.push(output("[1]+  Done\r\n"));
+        core.type("e");
+        ASSERT_TRUE(core.wait_for("Claude Haiku 5.5")) << core.shown();
+        core.type("\r");
+        ASSERT_TRUE(core.wait_for("[1]+  Done")) << core.shown();
+        core.push(output("after the choice"));
+        ASSERT_TRUE(core.wait_for("after the choice"));
+        EXPECT_EQ(core.shown().find("Now using"), std::string::npos) << "the output came first";
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+}
+
+TEST(ToastCore, TheToastGoesBeforeTheAlternateScreenAndWhenTheSessionEnds)
+{
+    const HeldProvider provider;
+    LiveCore core(nullptr, &provider);
+    core.choose_haiku(1);
+    ASSERT_TRUE(core.wait_for(kHaikuToast)) << core.shown();
+    // Chat opens with nothing else displayed first.
+    std::size_t before = core.shown().size();
+    core.push(output("", {core.message("activation-available")}));
+    core.type(kKey);
+    core.push(output("", {core.message("activate;id=2")}));
+    core.push(output("", {core.message("focused;id=2;at-end")}));
+    ASSERT_TRUE(core.wait_for(kEnterScreen, before)) << core.shown();
+    EXPECT_EQ(
+        core.shown().substr(before, kToastRemoved.size() + kEnterScreen.size()),
+        std::string(kToastRemoved) + std::string(kEnterScreen));
+
+    before = core.shown().size();
+    core.type(kKey);
+    ASSERT_TRUE(core.wait_for(kLeaveScreen, before));
+    core.choose_haiku(3);
+    ASSERT_TRUE(core.wait_for(kHaikuToast, before)) << core.shown();
+    before = core.shown().size();
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(core.shown().substr(before), kToastRemoved) << "removed as the core ends";
 }
 
 TEST(ChatCore, EndingWhileAQuestionIsPendingRestoresTheScreenThenWaitsOnlyForTheProvider)
@@ -641,7 +916,7 @@ public:
                     Core core(std::move(pty), screen_.write_end.get(), std::move(token), readline::LineAccess(fifo_));
                     if (provider)
                     {
-                        core.set_assistant(Assistant{.provider = *provider, .replies = events_});
+                        core.set_assistant(Assistant{.provider = provider, .replies = events_});
                     }
                     result_ = core.run(events_);
                     events_.close();

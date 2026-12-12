@@ -1,9 +1,9 @@
 // Ben's command line: `ben`, `ben get <property>`, `ben set <property> [value]` and
 // `ben --help`. Private to the `ben` program.
 //
-// Only plain `ben` will start bash, and only once it is set up (CFG-1). The others work
-// whatever the state of the settings, and `--help` never reads them. Until ben-shell is
-// implemented, a launch that is set up reports that the interactive shell is not available yet.
+// Only plain `ben` will start bash, and only once it is set up (CFG-1): with a setting
+// missing, it runs Ben Setup on a terminal (setup.hpp), or otherwise names what is missing.
+// The others work whatever the state of the settings, and `--help` never reads them.
 //
 // `provider` and `default-model` are kept in the settings file (config.hpp). `api-key` is
 // kept in the OS credential store (CFG-5): it is typed only at a prompt that does not show
@@ -38,7 +38,8 @@ inline constexpr std::string_view kHelp =
     "Ben: an AI-assisted command-line session companion. AI-assisted. Human-controlled.\n"
     "\n"
     "Usage:\n"
-    "  ben                          Start a Bash session with Ben.\n"
+    "  ben                          Start a Bash session with Ben. The first time, Ben Setup\n"
+    "                               asks for the provider, API key and model.\n"
     "  ben get <property>           Print a saved setting, or <Not Set>.\n"
     "  ben set <property> [value]   Save a setting.\n"
     "  ben set <property>           Save a setting without a value, Ben asks for it (useful for sensitive "
@@ -46,17 +47,18 @@ inline constexpr std::string_view kHelp =
     "  ben --help                   Show this help.\n"
     "\n"
     "Properties:\n"
-    "  provider        Who answers in Chat: anthropic (the default), or local (a stand-in\n"
-    "                  for testing).\n"
+    "  provider        Who answers in Chat: anthropic, or local (a stand-in for testing,\n"
+    "                  which needs no API key).\n"
     "  default-model   The Anthropic model ID, for example claude-haiku-5-5.\n"
     "  api-key         Your Anthropic API key, kept in the OS credential store, never in\n"
     "                  the settings file. `ben set api-key` asks for it without showing\n"
     "                  what you type. `ben get api-key` prints <Not Set>, or <Set> with\n"
     "                  the key's last four characters, for example <Set> (ends in a7K2).\n"
     "\n"
-    "Before the first launch, run:\n"
-    "  ben set api-key\n"
-    "  ben set default-model <model-id>\n"
+    "The first time you run `ben` in a terminal, Ben Setup asks you to choose a provider,\n"
+    "enter your API key and choose a model, tests them with one short request, and saves\n"
+    "them. Without a terminal, run `ben set api-key` and `ben set default-model <model-id>`\n"
+    "first.\n"
     "\n"
     "Settings are saved in $XDG_CONFIG_HOME/ben/settings.toml (TOML), by default\n"
     "~/.config/ben/settings.toml.\n";
@@ -111,21 +113,17 @@ struct SetApiKey
 } // namespace command
 
 using Command =
-    std::variant<
-        command::Launch,
-        command::Help,
-        command::Get,
-        command::Set,
-        command::GetApiKey,
-        command::SetApiKey>;
+    std::variant<command::Launch, command::Help, command::Get, command::Set, command::GetApiKey, command::SetApiKey>;
 
 // Reads the arguments after the program's name. The error is the message to show.
 [[nodiscard]] std::expected<Command, std::string> parse(const std::vector<std::string>& arguments);
 
 // The settings for a launch, or what to tell the user instead: a broken settings file, or
-// each missing setting, with the command that sets it up.
-[[nodiscard]] std::expected<ben::shell::ChatSettings, std::vector<std::string>>
-launch_settings(const std::expected<std::filesystem::path, ConfigError>& path, const KeyStore& store);
+// each missing setting, with the command that sets it up. The `local` provider needs no
+// key, so the credential store is not read for it.
+[[nodiscard]] std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_settings(
+    const std::expected<std::filesystem::path, ConfigError>& path,
+    const KeyStore& store);
 
 // Starts the shell session with the settings, as `ben::shell::run` does. The error is the
 // message for the user. A parameter of `launch`, so tests can stand in for the shell.
@@ -134,8 +132,17 @@ using ShellStarter = std::function<std::expected<void, std::string>(const ben::s
 // Plain `ben`: checks the settings as `launch_settings` does and reports each problem, so
 // bash never starts without them (CFG-1). Then starts the shell with `start_shell`, and
 // reports its error, if any. Returns the exit status.
-[[nodiscard]] int launch(const std::expected<std::filesystem::path, ConfigError>& path, const KeyStore& store,
-                         const ShellStarter& start_shell, std::ostream& errors);
+[[nodiscard]] int launch(
+    const std::expected<std::filesystem::path, ConfigError>& path,
+    const KeyStore& store,
+    const ShellStarter& start_shell,
+    std::ostream& errors);
+
+// Starts the shell with `settings` and reports its error, if any. Returns the exit status.
+[[nodiscard]] int start_session(
+    const ben::shell::ChatSettings& settings,
+    const ShellStarter& start_shell,
+    std::ostream& errors);
 
 // `ben get api-key`: whether a key is saved, and at most its last four characters, so the
 // user can tell which key it is. Never the whole key.
@@ -151,7 +158,11 @@ using KeyReader = std::function<std::expected<Outcome, std::string>()>;
 
 // Runs `get` or `set` on the settings file at `path`, with `input` for a value Ben asks for.
 // Returns the exit status. The other commands are the caller's, and give 0 here.
-[[nodiscard]] int configure(const Command& command, const std::filesystem::path& path, std::istream& input,
-                            std::ostream& output, std::ostream& errors);
+[[nodiscard]] int configure(
+    const Command& command,
+    const std::filesystem::path& path,
+    std::istream& input,
+    std::ostream& output,
+    std::ostream& errors);
 
 } // namespace ben::app

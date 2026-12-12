@@ -107,8 +107,9 @@ TEST(SessionDir, AnExistingDirectoryOrLinkIsNeverReused)
         const auto dir = SessionDir::create_in(parent.path(), name);
         ASSERT_FALSE(dir.has_value()) << name << " should not be reused";
         EXPECT_EQ(dir.error().code, std::errc::file_exists) << name;
-        EXPECT_TRUE(dir.error().message.starts_with("could not create the private session directory " +
-                                                    (parent.path() / name).string() + ": File exists (os error 17)"))
+        EXPECT_TRUE(dir.error().message.starts_with(
+            "could not create the private session directory " + (parent.path() / name).string() +
+            ": File exists (os error 17)"))
             << dir.error().message;
     }
     EXPECT_TRUE(fs::is_symlink(parent.path() / "link")) << "the link is untouched";

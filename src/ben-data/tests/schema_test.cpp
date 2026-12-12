@@ -40,20 +40,25 @@ InsertResult insert(Connection& connection, Statement statement)
 std::int64_t insert_session(Connection& connection, std::string_view uid)
 {
     Statement statement = connection
-                              .prepare("INSERT INTO session (uid, started_at) VALUES (?1, "
-                                       "'2026-01-01T00:00:00Z')")
+                              .prepare(
+                                  "INSERT INTO session (uid, started_at) VALUES (?1, "
+                                  "'2026-01-01T00:00:00Z')")
                               .value();
     statement.bind(1, uid).value();
     return insert(connection, std::move(statement)).value();
 }
 
-InsertResult insert_interaction(Connection& connection, std::string_view uid, std::int64_t session_id,
-                                std::int64_t sequence_number)
+InsertResult insert_interaction(
+    Connection& connection,
+    std::string_view uid,
+    std::int64_t session_id,
+    std::int64_t sequence_number)
 {
     Statement statement = connection
-                              .prepare("INSERT INTO shell_interaction (uid, session_id, sequence_number, "
-                                       "interaction_type, created_at) VALUES (?1, ?2, ?3, 'BashExecution', "
-                                       "'2026-01-01T00:00:00Z')")
+                              .prepare(
+                                  "INSERT INTO shell_interaction (uid, session_id, sequence_number, "
+                                  "interaction_type, created_at) VALUES (?1, ?2, ?3, 'BashExecution', "
+                                  "'2026-01-01T00:00:00Z')")
                               .value();
     statement.bind(1, uid).value();
     statement.bind(2, session_id).value();
@@ -64,9 +69,10 @@ InsertResult insert_interaction(Connection& connection, std::string_view uid, st
 InsertResult insert_execution(Connection& connection, std::string_view uid, std::int64_t interaction_id)
 {
     Statement statement = connection
-                              .prepare("INSERT INTO bash_execution (uid, interaction_id, command, "
-                                       "working_directory, started_at) VALUES (?1, ?2, 'ls', '/tmp', "
-                                       "'2026-01-01T00:00:00Z')")
+                              .prepare(
+                                  "INSERT INTO bash_execution (uid, interaction_id, command, "
+                                  "working_directory, started_at) VALUES (?1, ?2, 'ls', '/tmp', "
+                                  "'2026-01-01T00:00:00Z')")
                               .value();
     statement.bind(1, uid).value();
     statement.bind(2, interaction_id).value();
@@ -86,10 +92,11 @@ TEST(Schema, InitializeCreatesAllTables)
     schema::initialize(connection).value();
 
     Statement count = connection
-                          .prepare("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
-                                   "AND name IN ('session', 'shell_interaction', "
-                                   "'bash_execution', 'bash_output', 'chat', 'message', "
-                                   "'ai_response', 'embedding')")
+                          .prepare(
+                              "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
+                              "AND name IN ('session', 'shell_interaction', "
+                              "'bash_execution', 'bash_output', 'chat', 'message', "
+                              "'ai_response', 'embedding')")
                           .value();
     ASSERT_TRUE(count.step().value());
 
@@ -132,9 +139,10 @@ TEST(Schema, ShellInteractionAcceptsEveryInteractionType)
     for (std::size_t index = 0; index < kAllInteractionTypes.size(); ++index)
     {
         Statement statement = connection
-                                  .prepare("INSERT INTO shell_interaction (uid, session_id, sequence_number, "
-                                           "interaction_type, created_at) VALUES (?1, ?2, ?3, ?4, "
-                                           "'2026-01-01T00:00:00Z')")
+                                  .prepare(
+                                      "INSERT INTO shell_interaction (uid, session_id, sequence_number, "
+                                      "interaction_type, created_at) VALUES (?1, ?2, ?3, ?4, "
+                                      "'2026-01-01T00:00:00Z')")
                                   .value();
         statement.bind(1, std::format("interaction-{}", index)).value();
         statement.bind(2, session_id).value();
@@ -152,9 +160,10 @@ TEST(Schema, ShellInteractionRejectsUnknownInteractionType)
     Connection& connection = database.connection();
     const std::int64_t session_id = insert_session(connection, "session-1");
     Statement statement = connection
-                              .prepare("INSERT INTO shell_interaction (uid, session_id, sequence_number, "
-                                       "interaction_type, created_at) VALUES ('interaction-1', ?1, 1, 'Bogus', "
-                                       "'2026-01-01T00:00:00Z')")
+                              .prepare(
+                                  "INSERT INTO shell_interaction (uid, session_id, sequence_number, "
+                                  "interaction_type, created_at) VALUES ('interaction-1', ?1, 1, 'Bogus', "
+                                  "'2026-01-01T00:00:00Z')")
                               .value();
     statement.bind(1, session_id).value();
 
@@ -179,9 +188,10 @@ TEST(Schema, ChatStatusRejectsUnknownValue)
     const std::int64_t session_id = insert_session(connection, "session-1");
     const std::int64_t interaction_id = insert_interaction(connection, "interaction-1", session_id, 1).value();
     Statement statement = connection
-                              .prepare("INSERT INTO chat (uid, interaction_id, original_command, "
-                                       "original_cursor_position, started_at, status) VALUES ('chat-1', ?1, '', "
-                                       "0, '2026-01-01T00:00:00Z', 'Bogus')")
+                              .prepare(
+                                  "INSERT INTO chat (uid, interaction_id, original_command, "
+                                  "original_cursor_position, started_at, status) VALUES ('chat-1', ?1, '', "
+                                  "0, '2026-01-01T00:00:00Z', 'Bogus')")
                               .value();
     statement.bind(1, interaction_id).value();
 

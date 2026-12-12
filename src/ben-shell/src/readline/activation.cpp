@@ -42,25 +42,36 @@ std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPay
     {
         return activation_message::Available{};
     }
+    if (fields == "model-activation-available")
+    {
+        return activation_message::ModelAvailable{};
+    }
     constexpr std::string_view kSeparator = ";id=";
+    constexpr std::string_view kAtEnd = ";at-end";
     const std::size_t separator = fields.find(kSeparator);
     if (separator == std::string_view::npos)
     {
         return std::nullopt;
     }
-    const std::optional<std::uint32_t> id = parse_id(fields.substr(separator + kSeparator.size()));
+    const std::string_view kind = fields.substr(0, separator);
+    std::string_view number = fields.substr(separator + kSeparator.size());
+    const bool at_end = kind == "focused" && number.ends_with(kAtEnd);
+    if (at_end)
+    {
+        number.remove_suffix(kAtEnd.size());
+    }
+    const std::optional<std::uint32_t> id = parse_id(number);
     if (!id)
     {
         return std::nullopt;
     }
-    const std::string_view kind = fields.substr(0, separator);
     if (kind == "activate")
     {
         return activation_message::Activate{.id = *id};
     }
     if (kind == "focused")
     {
-        return activation_message::Focused{.id = *id};
+        return activation_message::Focused{.id = *id, .at_line_end = at_end};
     }
     if (kind == "declined")
     {
@@ -77,15 +88,28 @@ std::string Answer::command() const
 InputDecision Handoff::input(std::string_view bytes, PasteTracker& paste, bool at_prompt, Clock::time_point now)
 {
     InputDecision decision;
-    for (const char byte : bytes)
+    for (std::size_t index = 0; index < bytes.size(); ++index)
     {
+        const char byte = bytes[index];
         paste.observe(std::string_view(&byte, 1));
         if (std::holds_alternative<Idle>(state_))
         {
             decision.forward.push_back(byte);
-            if (byte == kActivationKey && available_ && at_prompt && !paste.in_paste())
+            if (!at_prompt || paste.in_paste())
             {
-                state_ = Holding{.held = {}, .deadline = now + kActivationTimeout, .answered = std::nullopt};
+                continue;
+            }
+            // `ESC m` in this read, and not `ESC ESC m`, which readline reads differently.
+            const bool model_key = byte == kModelKey && index > 0 && bytes[index - 1] == '\x1b' &&
+                                   (index < 2 || bytes[index - 2] != '\x1b');
+            if ((byte == kActivationKey && available_) || (model_key && model_available_))
+            {
+                state_ = Holding{
+                    .held = {},
+                    .deadline = now + kActivationTimeout,
+                    .target = model_key ? Target::ModelDialog : Target::Chat,
+                    .answered = std::nullopt,
+                };
             }
         }
         else if (Holding* holding = std::get_if<Holding>(&state_))
@@ -111,6 +135,10 @@ MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_p
     if (std::holds_alternative<activation_message::Available>(message))
     {
         available_ = true;
+    }
+    else if (std::holds_alternative<activation_message::ModelAvailable>(message))
+    {
+        model_available_ = true;
     }
     else if (const auto* activate = std::get_if<activation_message::Activate>(&message))
     {
@@ -146,9 +174,11 @@ MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_p
             }
             else
             {
+                const Target target = holding->target;
                 std::string held = std::move(holding->held);
                 state_ = Idle{};
-                decision.resolution = resolution::ToChat{.held = std::move(held)};
+                decision.resolution =
+                    resolution::Granted{.target = target, .held = std::move(held), .at_line_end = focused->at_line_end};
             }
         }
     }

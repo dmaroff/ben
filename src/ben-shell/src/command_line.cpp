@@ -69,13 +69,14 @@ std::string to_string(const CommandLineError& error)
     }
     if (const auto* too_long = std::get_if<command_line_error::TooLong>(&error))
     {
-        return std::format("the command is {} bytes long, more than the maximum of {} bytes", too_long->length,
-                           too_long->maximum);
+        return std::format(
+            "the command is {} bytes long, more than the maximum of {} bytes", too_long->length, too_long->maximum);
     }
     if (const auto* prohibited = std::get_if<command_line_error::ProhibitedCharacter>(&error))
     {
-        return std::format("the command contains the prohibited character U+{:04X} at byte {}",
-                           static_cast<std::uint32_t>(prohibited->character), prohibited->offset);
+        return std::format(
+            "the command contains the prohibited character U+{:04X} at byte {}",
+            static_cast<std::uint32_t>(prohibited->character), prohibited->offset);
     }
     const auto& invalid = std::get<command_line_error::InvalidUtf8>(error);
     return std::format("the command is not valid UTF-8 at byte {}", invalid.offset);

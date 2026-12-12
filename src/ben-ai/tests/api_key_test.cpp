@@ -101,8 +101,9 @@ TEST(ApiKey, RefusesInvalidUtf8)
         EXPECT_FALSE(ApiKey::create(text).has_value()) << testing::PrintToString(std::string(text));
     }
     // The boundaries of each range are still accepted.
-    for (const char* text : {"\xC2\x80", "\xDF\xBF", "\xE0\xA0\x80", "\xED\x9F\xBF", "\xEE\x80\x80", "\xEF\xBF\xBF",
-                             "\xF0\x90\x80\x80", "\xF4\x8F\xBF\xBF"})
+    for (const char* text :
+         {"\xC2\x80", "\xDF\xBF", "\xE0\xA0\x80", "\xED\x9F\xBF", "\xEE\x80\x80", "\xEF\xBF\xBF", "\xF0\x90\x80\x80",
+          "\xF4\x8F\xBF\xBF"})
     {
         EXPECT_TRUE(ApiKey::create(text).has_value()) << testing::PrintToString(std::string(text));
     }
@@ -135,16 +136,20 @@ TEST(Text, TrimRemovesUnicodeWhitespaceFromBothEnds)
 {
     EXPECT_EQ(ben::ai::trim("  claude-haiku-5-5\n"), "claude-haiku-5-5");
     // U+3000 ideographic space and U+00A0 no-break space are whitespace too.
-    EXPECT_EQ(ben::ai::trim("\xE3\x80\x80"
-                            "a b\xC2\xA0\t"),
-              "a b");
+    EXPECT_EQ(
+        ben::ai::trim(
+            "\xE3\x80\x80"
+            "a b\xC2\xA0\t"),
+        "a b");
     EXPECT_EQ(ben::ai::trim(" \t\r\n"), "");
     EXPECT_EQ(ben::ai::trim(""), "");
     // A zero-width space, U+200B, is not whitespace.
-    EXPECT_EQ(ben::ai::trim("\xE2\x80\x8B"
-                            "a "),
-              "\xE2\x80\x8B"
-              "a");
+    EXPECT_EQ(
+        ben::ai::trim(
+            "\xE2\x80\x8B"
+            "a "),
+        "\xE2\x80\x8B"
+        "a");
     // A lone continuation byte that ends like part of a space is left alone.
     EXPECT_EQ(ben::ai::trim("a\x80"), "a\x80");
 }
@@ -169,8 +174,9 @@ TEST(ModelId, AcceptsLettersDigitsDashesDotsAndUnderscores)
 TEST(ModelId, RefusesAnythingElse)
 {
     // Includes an escape sequence, which would be shown in Chat's title.
-    for (const char* id : {"", " ", "claude haiku", " claude", "claude\n", "x\x1b[2J", "a/b", "a:b", "a+b",
-                           "caf\xC3\xA9", "\xEF\xBC\xA1", "\xFF"})
+    for (const char* id :
+         {"", " ", "claude haiku", " claude", "claude\n", "x\x1b[2J", "a/b", "a:b", "a+b", "caf\xC3\xA9",
+          "\xEF\xBC\xA1", "\xFF"})
     {
         EXPECT_FALSE(is_valid_model_id(id)) << testing::PrintToString(std::string(id));
     }

@@ -95,8 +95,9 @@ TEST(LineAccess, ReplaceSendsTheHexLineThenTheKey)
     ASSERT_TRUE(fake.line_access.start_replace(fake.token, line, fake.sender, Clock::now(), kTimeout).has_value());
     EXPECT_EQ(fake.keys, kReplaceTrigger);
     EXPECT_EQ(read_file(fake.path), fake.hex + " replace 1 6162\n");
-    EXPECT_EQ(fake.offer(fake.reply("request=1;line=6162;point=2")),
-              (BashLineMessage{.request = 1, .line = "ab", .cursor = 2}));
+    EXPECT_EQ(
+        fake.offer(fake.reply("request=1;line=6162;point=2")),
+        (BashLineMessage{.request = 1, .line = "ab", .cursor = 2}));
 }
 
 TEST(LineAccess, NoKeyIsSentIfTheCommandCannotBeWritten)
@@ -113,8 +114,8 @@ TEST(LineAccess, NoKeyIsSentIfTheCommandCannotBeWritten)
     const auto result = line_access.start_read(SessionToken::generate().value(), sender, Clock::now(), kTimeout);
     ASSERT_FALSE(result.has_value());
     EXPECT_TRUE(std::holds_alternative<line_error::CommandNotSent>(result.error()));
-    EXPECT_EQ(to_string(result.error()),
-              "the shell integration is unavailable: No such device or address (os error 6)");
+    EXPECT_EQ(
+        to_string(result.error()), "the shell integration is unavailable: No such device or address (os error 6)");
     EXPECT_TRUE(keys.empty()) << "the key was sent without its command";
     EXPECT_EQ(line_access.deadline(), std::nullopt) << "nothing should be pending";
 }
@@ -241,12 +242,13 @@ TEST(LineAccess, ReadsTheLineFromBash)
 // a position at the end, which would hide the difference.
 TEST(LineAccess, TheCursorIsAByteOffsetInAUtf8Locale)
 {
-    IntegratedBash bash(std::nullopt,
-                        [](const SessionToken& token, const SessionDir& dir, ChildCommand& command)
-                        {
-                            command.environment.insert_or_assign("LC_ALL", "C.UTF-8");
-                            ben::shell::testing::deliver_token(token, dir, command);
-                        });
+    IntegratedBash bash(
+        std::nullopt,
+        [](const SessionToken& token, const SessionDir& dir, ChildCommand& command)
+        {
+            command.environment.insert_or_assign("LC_ALL", "C.UTF-8");
+            ben::shell::testing::deliver_token(token, dir, command);
+        });
     bash.type("echo \"charmap=$(locale charmap) bash=$BASH_VERSION\"\n");
     ASSERT_TRUE(bash.wait_for("charmap=UTF-8 bash=")) << "the shell should use a UTF-8 locale: " << bash.shown();
 

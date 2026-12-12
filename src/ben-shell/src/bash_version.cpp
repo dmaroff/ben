@@ -100,8 +100,9 @@ std::string to_string(const BashVersionError& error)
         return "could not determine the version of bash";
     }
     const auto& too_old = std::get<bash_version_error::TooOld>(error);
-    return std::format("bash {} is too old. Ben needs bash {} or later. Install a newer bash and put it first on PATH.",
-                       too_old.found, to_string(kMinimumBash));
+    return std::format(
+        "bash {} is too old. Ben needs bash {} or later. Install a newer bash and put it first on PATH.", too_old.found,
+        to_string(kMinimumBash));
 }
 
 std::expected<BashVersion, BashVersionError> check_bash_version(const std::string& program)

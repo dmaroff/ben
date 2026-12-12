@@ -12,6 +12,13 @@ namespace ben::app
 namespace
 {
 
+// A visitor made of several lambdas, one per alternative: `std::visit` calls the one that
+// matches. C++20 deduces its template arguments from the lambdas, with no deduction guide.
+template <class... Lambdas> struct Overloaded : Lambdas...
+{
+    using Lambdas::operator()...;
+};
+
 // The property names, for messages. Unlike `property_names()`, it includes `api-key`,
 // which is not kept in the settings file.
 constexpr std::string_view kPropertyNames = "provider, default-model, api-key";
@@ -36,22 +43,24 @@ std::string describe_key(const ben::ai::ApiKey& key)
 {
     const std::string& secret = key.secret();
     // The key is valid UTF-8, so each byte that is not a continuation byte starts a character.
-    auto characters = std::ranges::count_if(secret,
-                                            [](char byte)
-                                            {
-                                                return (static_cast<unsigned char>(byte) & 0xC0) != 0x80;
-                                            });
+    auto characters = std::ranges::count_if(
+        secret,
+        [](char byte)
+        {
+            return (static_cast<unsigned char>(byte) & 0xC0) != 0x80;
+        });
     if (characters <= 4)
     {
         return "<Set>";
     }
     // Four printable ASCII bytes are four characters; anything else at the end is not shown.
     std::string_view ending = std::string_view(secret).substr(secret.size() - 4);
-    bool printable = std::ranges::all_of(ending,
-                                         [](char byte)
-                                         {
-                                             return byte >= '!' && byte <= '~';
-                                         });
+    bool printable = std::ranges::all_of(
+        ending,
+        [](char byte)
+        {
+            return byte >= '!' && byte <= '~';
+        });
     if (!printable)
     {
         return "<Set>";
@@ -61,8 +70,12 @@ std::string describe_key(const ben::ai::ApiKey& key)
 
 // Saves `value`, or the value the user types. The file is checked before asking, so a
 // broken file is reported before anything is typed.
-std::expected<void, ConfigError> set(Property property, const std::optional<std::string>& value,
-                                     const std::filesystem::path& path, std::istream& input, std::ostream& output)
+std::expected<void, ConfigError> set(
+    Property property,
+    const std::optional<std::string>& value,
+    const std::filesystem::path& path,
+    std::istream& input,
+    std::ostream& output)
 {
     std::expected<ConfigFile, ConfigError> file = ConfigFile::load(path);
     if (!file)
@@ -95,11 +108,12 @@ std::expected<void, ConfigError> set(Property property, const std::optional<std:
 
 std::expected<Command, std::string> parse(const std::vector<std::string>& arguments)
 {
-    if (!std::ranges::all_of(arguments,
-                             [](const std::string& argument)
-                             {
-                                 return ben::ai::is_valid_utf8(argument);
-                             }))
+    if (!std::ranges::all_of(
+            arguments,
+            [](const std::string& argument)
+            {
+                return ben::ai::is_valid_utf8(argument);
+            }))
     {
         return std::unexpected("arguments must be valid UTF-8");
     }
@@ -136,8 +150,9 @@ std::expected<Command, std::string> parse(const std::vector<std::string>& argume
             return command::SetApiKey{};
         }
         // The value is never repeated in the message.
-        return std::unexpected("`api-key` is not accepted on the command line, where your shell history would keep "
-                               "it. Run `ben set api-key` and type it at the prompt");
+        return std::unexpected(
+            "`api-key` is not accepted on the command line, where your shell history would keep "
+            "it. Run `ben set api-key` and type it at the prompt");
     }
     std::expected<Property, std::string> found = property(name);
     if (!found)
@@ -155,8 +170,9 @@ std::expected<Command, std::string> parse(const std::vector<std::string>& argume
     return command::Set{.property = *found, .value = arguments[2]};
 }
 
-std::expected<ben::shell::ChatSettings, std::vector<std::string>>
-launch_settings(const std::expected<std::filesystem::path, ConfigError>& path, const KeyStore& store)
+std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_settings(
+    const std::expected<std::filesystem::path, ConfigError>& path,
+    const KeyStore& store)
 {
     if (!path)
     {
@@ -169,15 +185,25 @@ launch_settings(const std::expected<std::filesystem::path, ConfigError>& path, c
     }
 
     std::vector<std::string> problems;
-    std::expected<std::optional<ben::ai::ApiKey>, StoreError> api_key = store.get();
-    if (!api_key)
+    // The local stand-in sends nothing, so it needs no key, and the store is not read.
+    const bool local = file->get(Property::Provider) == "local";
+    std::optional<ben::ai::ApiKey> key;
+    if (!local)
     {
-        // Its own message: an unreachable store is not a missing key.
-        problems.push_back(to_string(api_key.error()));
-    }
-    else if (!api_key->has_value())
-    {
-        problems.emplace_back(kKeyNotSet);
+        std::expected<std::optional<ben::ai::ApiKey>, StoreError> api_key = store.get();
+        if (!api_key)
+        {
+            // Its own message: an unreachable store is not a missing key.
+            problems.push_back(to_string(api_key.error()));
+        }
+        else if (!api_key->has_value())
+        {
+            problems.emplace_back(kKeyNotSet);
+        }
+        else
+        {
+            key = std::move(*api_key);
+        }
     }
     std::optional<std::string_view> model = file->get(Property::DefaultModel);
     if (!model)
@@ -189,16 +215,19 @@ launch_settings(const std::expected<std::filesystem::path, ConfigError>& path, c
         return std::unexpected(std::move(problems));
     }
 
-    std::optional<std::string_view> provider = file->get(Property::Provider);
     return ben::shell::ChatSettings{
-        .provider = provider == "local" ? ben::shell::ChatProvider::Local : ben::shell::ChatProvider::Anthropic,
+        .provider = local ? ben::shell::ChatProvider::Local : ben::shell::ChatProvider::Anthropic,
         .model = std::string(*model),
-        .api_key = **api_key,
+        .api_key = std::move(key),
+        .hint_color = file->hint_color().value_or(ben::shell::kDefaultHintColor),
     };
 }
 
-int launch(const std::expected<std::filesystem::path, ConfigError>& path, const KeyStore& store,
-           const ShellStarter& start_shell, std::ostream& errors)
+int launch(
+    const std::expected<std::filesystem::path, ConfigError>& path,
+    const KeyStore& store,
+    const ShellStarter& start_shell,
+    std::ostream& errors)
 {
     std::expected<ben::shell::ChatSettings, std::vector<std::string>> settings = launch_settings(path, store);
     if (!settings)
@@ -209,7 +238,12 @@ int launch(const std::expected<std::filesystem::path, ConfigError>& path, const 
         }
         return kExitError;
     }
-    const std::expected<void, std::string> result = start_shell(*settings);
+    return start_session(*settings, start_shell, errors);
+}
+
+int start_session(const ben::shell::ChatSettings& settings, const ShellStarter& start_shell, std::ostream& errors)
+{
+    const std::expected<void, std::string> result = start_shell(settings);
     if (!result)
     {
         errors << "ben: " << result.error() << '\n';
@@ -281,23 +315,41 @@ int configure(
     std::ostream& output,
     std::ostream& errors)
 {
-    std::expected<void, ConfigError> result;
-    if (const auto* get = std::get_if<command::Get>(&command))
-    {
-        std::expected<ConfigFile, ConfigError> file = ConfigFile::load(path);
-        if (file)
-        {
-            output << file->get(get->property).value_or(kNotSet) << '\n';
-        }
-        else
-        {
-            result = std::unexpected(file.error());
-        }
-    }
-    else if (const auto* set_command = std::get_if<command::Set>(&command))
-    {
-        result = set(set_command->property, set_command->value, path, input, output);
-    }
+    using Result = std::expected<void, ConfigError>;
+    // Every command is listed, so a new one must be handled here before this compiles.
+    const Result result = std::visit(
+        Overloaded{
+            [&](const command::Get& get) -> Result
+            {
+                return ConfigFile::load(path).transform(
+                    [&](const ConfigFile& file)
+                    {
+                        output << file.get(get.property).value_or(kNotSet) << '\n';
+                    });
+            },
+            [&](const command::Set& set_command) -> Result
+            {
+                return set(set_command.property, set_command.value, path, input, output);
+            },
+            // The caller's commands: nothing to do here.
+            [](const command::Launch&) -> Result
+            {
+                return {};
+            },
+            [](const command::Help&) -> Result
+            {
+                return {};
+            },
+            [](const command::GetApiKey&) -> Result
+            {
+                return {};
+            },
+            [](const command::SetApiKey&) -> Result
+            {
+                return {};
+            },
+        },
+        command);
     if (!result)
     {
         errors << "ben: " << to_string(result.error()) << '\n';

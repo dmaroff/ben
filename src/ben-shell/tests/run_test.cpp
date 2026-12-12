@@ -18,6 +18,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <stop_token>
+#include <string>
 #include <thread>
 
 #include "file_descriptor.hpp"
@@ -30,6 +33,7 @@ namespace
 using namespace ben::shell;
 using namespace std::chrono_literals;
 using ben::shell::testing::OutputReader;
+using ben::shell::testing::read_file;
 using ben::shell::testing::write_all;
 namespace fs = std::filesystem;
 
@@ -55,8 +59,12 @@ enum class Preview
 class RunningBen
 {
 public:
-    // `path` replaces `PATH` in the child, if given.
-    explicit RunningBen(const std::optional<std::string>& path = std::nullopt, Preview preview = Preview::Off)
+    // `path` replaces `PATH` in the child, if given. `run` gets `chat_settings` and `editing`.
+    explicit RunningBen(
+        const std::optional<std::string>& path = std::nullopt,
+        Preview preview = Preview::Off,
+        const ChatSettings& chat_settings = settings(),
+        const ModelEditing& editing = {})
         : dir_(SessionDir::create().value()), home_(dir_.path() / "home"), temporary_(dir_.path() / "tmp")
     {
         fs::create_directory(home_);
@@ -95,7 +103,7 @@ public:
             {
                 ::setenv("PATH", path->c_str(), 1);
             }
-            const std::expected<void, std::string> result = run(settings());
+            const std::expected<void, std::string> result = run(chat_settings, editing);
             if (!result)
             {
                 std::fprintf(stderr, "ben: %s\n", result.error().c_str());
@@ -187,6 +195,10 @@ public:
     {
         return temporary_;
     }
+    [[nodiscard]] const fs::path& home() const
+    {
+        return home_;
+    }
 
 private:
     SessionDir dir_;
@@ -226,7 +238,7 @@ TEST(Run, TheMessageStartsOnANewLineAfterAnUnfinishedLine)
     // Bash's last output is a prompt, not a line ending, when a shutdown signal stops it.
     // Quoted in two parts, so the echoed command does not match the prompt.
     ben.type("PS1='last''-prompt> '\r");
-    ASSERT_TRUE(ben.wait_for("\x1b[?2004hlast-prompt> ")) << ben.output();
+    ASSERT_TRUE(ben.wait_for("last-prompt> ")) << ben.output();
     ::kill(ben.pid(), SIGTERM);
     EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
     // Bash's last output did not end a line, so Ben ends it before its message.
@@ -293,8 +305,10 @@ TEST(Run, BashDoesNotInheritBensSettingsOrTheToken)
 {
     RunningBen ben;
     ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
-    ben.type("env | grep -c -E '^(BEN_SESSION_TOKEN_FILE|BEN_COMMAND_FIFO|BEN_ACTIVATION|BEN_CHAT_PREVIEW|__ben_|"
-             "BASH_FUNC___ben_)'; echo checked-$((40+2))\r");
+    ben.type(
+        "env | grep -c -E "
+        "'^(BEN_SESSION_TOKEN_FILE|BEN_COMMAND_FIFO|BEN_ACTIVATION|BEN_CHAT_PREVIEW|BEN_HINT_SGR|__ben_|"
+        "BASH_FUNC___ben_)'; echo checked-$((40+2))\r");
     ASSERT_TRUE(ben.wait_for("checked-42")) << ben.output();
     EXPECT_NE(ben.output().find("\r0\r\nchecked-42"), std::string::npos) << ben.output();
     EXPECT_EQ(ben.output().find("sk-ant-test-key"), std::string::npos);
@@ -386,6 +400,222 @@ TEST(Run, AShutdownSignalWhileAReplyIsAwaitedRestoresTheScreenAndTheTerminal)
         EXPECT_TRUE(ben.terminal_restored()) << "signal " << signal;
         EXPECT_FALSE(ben.left_temporary_files()) << "signal " << signal;
     }
+}
+
+// Settings for Anthropic, without the Chat preview: nothing is ever sent.
+ChatSettings anthropic_settings()
+{
+    ChatSettings anthropic = settings();
+    anthropic.provider = ChatProvider::Anthropic;
+    anthropic.model = "claude-sonnet-5-5";
+    return anthropic;
+}
+
+// The file the fake `save` writes the chosen model to, in Ben's home directory.
+constexpr std::string_view kSavedFile = "saved-model";
+
+// Stands in for the `ben` program: three models, and a save that writes the model to
+// `kSavedFile` in `HOME`, or fails when `fail` is set. Called in Ben's child process.
+ModelEditing fake_editing(bool fail = false)
+{
+    return ModelEditing{
+        .list = [](const ben::ai::ApiKey&, std::stop_token) -> std::expected<ModelOptions, std::string>
+        {
+            return ModelOptions{
+                .options =
+                    {
+                        {.id = "claude-opus-5-5", .label = "Claude Opus 5.5"},
+                        {.id = "claude-sonnet-5-5", .label = "Claude Sonnet 5.5"},
+                        {.id = "claude-haiku-5-5", .label = "Claude Haiku 5.5"},
+                    },
+                .default_index = 2,
+            };
+        },
+        .save = [fail](const std::string& model) -> std::expected<void, std::string>
+        {
+            if (fail)
+            {
+                return std::unexpected("Permission denied (os error 13)");
+            }
+            std::ofstream(fs::path(std::getenv("HOME")) / kSavedFile) << model;
+            return {};
+        },
+    };
+}
+
+// Types a line with the cursor three characters from its end, so a test can check both
+// the line and the cursor: typing `p` there and Enter prints `pxyz`.
+void type_line_with_cursor_inside(RunningBen& ben)
+{
+    ben.type("echo xyz");
+    ben.type("\x1b[D\x1b[D\x1b[D");
+}
+
+// Finishes the line typed by `type_line_with_cursor_inside`, checks it ran as typed, and
+// waits for the next prompt, so that keys typed next reach it rather than the command.
+void expect_line_kept(RunningBen& ben)
+{
+    ben.type("p\r");
+    // The command prints `pxyz` at the start of a line, not after the typed `p`. Readline
+    // then turns bracketed paste back on for the next prompt.
+    EXPECT_TRUE(ben.wait_for("\rpxyz\r\n\x1b[?2004h")) << ben.output();
+}
+
+// Waits a little longer than a lone Esc takes to be read as Esc.
+void press_esc(RunningBen& ben)
+{
+    ben.type("\x1b");
+    std::this_thread::sleep_for(300ms);
+}
+
+TEST(Run, AltMShowsTheModelAndEscReturnsToTheLineAndCursorAsTheyWere)
+{
+    RunningBen ben(std::nullopt, Preview::Off, anthropic_settings(), fake_editing());
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    type_line_with_cursor_inside(ben);
+    ben.type("\x1bm");
+    ASSERT_TRUE(ben.wait_for("Model:    claude-sonnet-5-5")) << ben.output();
+    EXPECT_TRUE(ben.wait_for("Provider: Anthropic")) << ben.output();
+    EXPECT_TRUE(ben.wait_for("E: Edit     Esc: Close")) << ben.output();
+    EXPECT_EQ(ben.output().find("Claude Opus 5.5"), std::string::npos) << "no list before E";
+    // A box of 42 by 8 centred on 80 by 24, its border faint.
+    EXPECT_TRUE(ben.wait_for("\x1b[9;20H\x1b[2m\u250c")) << ben.output();
+    // Centred again when the terminal is resized.
+    ben.resize(30, 100);
+    EXPECT_TRUE(ben.wait_for("\x1b[12;30H\x1b[2m\u250c")) << ben.output();
+    press_esc(ben);
+    // The cursor, hidden while the box is shown, comes back with the shell's screen.
+    EXPECT_TRUE(ben.wait_for("\x1b[?25h\x1b[?1049l")) << ben.output();
+    expect_line_kept(ben);
+    EXPECT_FALSE(fs::exists(ben.home() / kSavedFile));
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0);
+}
+
+TEST(Run, EThenEscCancelsWithNothingSaved)
+{
+    RunningBen ben(std::nullopt, Preview::Off, anthropic_settings(), fake_editing());
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    type_line_with_cursor_inside(ben);
+    ben.type("\x1bm");
+    ASSERT_TRUE(ben.wait_for("E: Edit")) << ben.output();
+    ben.type("e");
+    ASSERT_TRUE(ben.wait_for("Claude Haiku 5.5")) << ben.output();
+    // The current model is highlighted.
+    EXPECT_TRUE(ben.wait_for("\x1b[7m> Claude Sonnet 5.5")) << ben.output();
+    ben.type("\x1b[B");
+    press_esc(ben);
+    expect_line_kept(ben);
+    EXPECT_FALSE(fs::exists(ben.home() / kSavedFile));
+    // The dialog still shows the model it had.
+    const std::size_t before = ben.output().size();
+    ben.type("\x1bm");
+    EXPECT_TRUE(ben.wait_for("Model:    claude-sonnet-5-5")) << ben.output().substr(before);
+    press_esc(ben);
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output().substr(before);
+}
+
+TEST(Run, EnterSavesTheHighlightedModelAndReturnsStraightToBash)
+{
+    RunningBen ben(std::nullopt, Preview::Off, anthropic_settings(), fake_editing());
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    type_line_with_cursor_inside(ben);
+    ben.type("\x1bm");
+    ASSERT_TRUE(ben.wait_for("E: Edit")) << ben.output();
+    ben.type("e");
+    ASSERT_TRUE(ben.wait_for("Claude Haiku 5.5")) << ben.output();
+    ben.type("\x1b[B\r");
+    // Keys that come in the same read as Enter are dropped, so wait for the dialog to close.
+    ASSERT_TRUE(ben.wait_for("\x1b[?1049l")) << ben.output();
+    expect_line_kept(ben);
+    EXPECT_EQ(read_file(ben.home() / kSavedFile), "claude-haiku-5-5");
+    EXPECT_EQ(ben.output().find("Now using"), std::string::npos)
+        << "no toast: part of the line was on the cursor's right, perhaps on the row below";
+    // The session now uses it.
+    const std::size_t before = ben.output().size();
+    ben.type("\x1bm");
+    EXPECT_TRUE(ben.wait_for("Model:    claude-haiku-5-5")) << ben.output().substr(before);
+    press_esc(ben);
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output().substr(before);
+}
+
+// How the toast ends its drawing, after the model's name: the colour back to the default, and
+// the cursor restored.
+constexpr std::string_view kToastEnd = "claude-haiku-5-5\x1b[39m\0338";
+// How the toast is removed: from the row below the cursor to the end of the screen.
+constexpr std::string_view kToastRemoved = "\033D\033M\0337\033D\r\033[J\0338";
+
+TEST(Run, AChosenModelIsConfirmedBelowThePromptUntilBashDisplaysMore)
+{
+    RunningBen ben(std::nullopt, Preview::Off, anthropic_settings(), fake_editing());
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    ben.type("echo xyz");
+    ASSERT_TRUE(ben.wait_for("echo xyz")) << ben.output();
+    ben.type("\x1bm");
+    ASSERT_TRUE(ben.wait_for("E: Edit")) << ben.output();
+    ben.type("e");
+    ASSERT_TRUE(ben.wait_for("Claude Haiku 5.5")) << ben.output();
+    ben.type("\x1b[B\r");
+    ASSERT_TRUE(ben.wait_for(kToastEnd)) << ben.output();
+    const std::size_t left = ben.output().rfind(kLeaveScreen);
+    const std::size_t toast = ben.output().find("  Now using Anthropic", left);
+    EXPECT_LT(left, toast) << "below the prompt, back on the shell's screen";
+
+    // Typed at once: the echo removes the toast first, and the line and cursor are as they
+    // were.
+    ben.type("p\r");
+    EXPECT_TRUE(ben.wait_for("xyzp\r\n")) << ben.output();
+    const std::size_t removed = ben.output().find(kToastRemoved, toast);
+    ASSERT_NE(removed, std::string::npos) << ben.output();
+    EXPECT_EQ(ben.output().substr(removed + kToastRemoved.size(), 1), "p") << "removed before the echo";
+    EXPECT_EQ(ben.output().find(kToastRemoved, removed + 1), std::string::npos) << "removed once";
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output().substr(left);
+}
+
+TEST(Run, AFailedSaveShowsWhyAndKeepsThePreviousModel)
+{
+    RunningBen ben(std::nullopt, Preview::Off, anthropic_settings(), fake_editing(true));
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    type_line_with_cursor_inside(ben);
+    ben.type("\x1bm");
+    ASSERT_TRUE(ben.wait_for("E: Edit")) << ben.output();
+    ben.type("e");
+    ASSERT_TRUE(ben.wait_for("Claude Haiku 5.5")) << ben.output();
+    ben.type("\x1b[A\r");
+    EXPECT_TRUE(ben.wait_for("The model could not be saved: Permission denied (os error 13)")) << ben.output();
+    press_esc(ben);
+    expect_line_kept(ben);
+    const std::size_t before = ben.output().size();
+    ben.type("\x1bm");
+    EXPECT_TRUE(ben.wait_for("Model:    claude-sonnet-5-5")) << ben.output().substr(before);
+    press_esc(ben);
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output().substr(before);
+}
+
+TEST(Run, AltMWhileAProgramRunsIsTheProgramsAndTheLocalStandInHasNoList)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    // `cat` echoes what it reads, so Alt+M reaches it as `ESC m`.
+    ben.type("cat -v\r");
+    std::this_thread::sleep_for(300ms);
+    ben.type("\x1bm\r");
+    EXPECT_TRUE(ben.wait_for("^[m\r\n^[m\r\n")) << ben.output();
+    EXPECT_EQ(ben.output().find("AI Model"), std::string::npos) << ben.output();
+    ben.type("\x04");
+    // At the prompt, the local stand-in has no models to list.
+    std::this_thread::sleep_for(300ms);
+    ben.type("\x1bm");
+    ASSERT_TRUE(ben.wait_for("Provider: Local stand-in (testing)")) << ben.output();
+    ben.type("e");
+    EXPECT_TRUE(ben.wait_for("The local stand-in has no models to choose from.")) << ben.output();
+    press_esc(ben);
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
 }
 
 } // namespace

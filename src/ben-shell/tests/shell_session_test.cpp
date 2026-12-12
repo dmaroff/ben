@@ -72,8 +72,9 @@ TEST(ShellSession, BashGetsOnlyTheTerminalAndDefaultSignals)
     ::signal(SIGPIPE, SIG_IGN);
     Started bash = start_bash();
     OutputReader reader(bash.session.master());
-    write_all(bash.session.master(),
-              "ls /proc/$$/fd | tr '\\n' ' '; echo; grep -E '^Sig(Ign|Blk)' /proc/$$/status; echo done-$((40+2))\n");
+    write_all(
+        bash.session.master(),
+        "ls /proc/$$/fd | tr '\\n' ' '; echo; grep -E '^Sig(Ign|Blk)' /proc/$$/status; echo done-$((40+2))\n");
     ASSERT_TRUE(reader.wait_for("done-42")) << reader.output();
     // Descriptors 0, 1, 2, and 255, bash's own copy of the terminal.
     EXPECT_NE(reader.output().find("0 1 2 255 \r\n"), std::string::npos) << reader.output();

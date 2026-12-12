@@ -17,7 +17,7 @@ namespace ben::ai
 namespace
 {
 
-// Owners of libcurl's handles: each is released on every path out of `post`.
+// Owners of libcurl's handles: each is released on every path out of `send`.
 struct EasyDeleter
 {
     void operator()(CURL* handle) const noexcept
@@ -68,11 +68,12 @@ struct Transfer
 void initialize_curl()
 {
     static std::once_flag once;
-    std::call_once(once,
-                   []
-                   {
-                       curl_global_init(CURL_GLOBAL_DEFAULT);
-                   });
+    std::call_once(
+        once,
+        []
+        {
+            curl_global_init(CURL_GLOBAL_DEFAULT);
+        });
 }
 
 int response_status(CURL* handle)
@@ -118,8 +119,12 @@ std::size_t receive_header(char* /*data*/, std::size_t size, std::size_t count, 
 
 // Called about once a second, and whenever data moves. Ends the transfer once it is asked to
 // stop, or once nothing has been sent or received for `idle_timeout`.
-int check_progress(void* user, curl_off_t /*download_total*/, curl_off_t /*downloaded*/, curl_off_t /*upload_total*/,
-                   curl_off_t uploaded)
+int check_progress(
+    void* user,
+    curl_off_t /*download_total*/,
+    curl_off_t /*downloaded*/,
+    curl_off_t /*upload_total*/,
+    curl_off_t uploaded)
 {
     Transfer& transfer = *static_cast<Transfer*>(user);
     if (transfer.stop_requested.stop_requested())
@@ -206,12 +211,19 @@ CurlTransport::CurlTransport(CurlSettings settings) : settings_(settings)
     initialize_curl();
 }
 
-std::expected<int, TransportError> CurlTransport::post(const HttpRequest& request, const BodySink& sink,
-                                                       std::stop_token stop) const
+std::expected<int, TransportError> CurlTransport::send(
+    const HttpRequest& request,
+    const BodySink& sink,
+    std::stop_token stop) const
 {
     if (stop.stop_requested())
     {
         return std::unexpected(TransportError{.status = std::nullopt, .message = std::string(kStoppedMessage)});
+    }
+    // A GET has no body, so one given is a mistake, not something to drop silently.
+    if (request.method == HttpMethod::Get && !request.body.empty())
+    {
+        return std::unexpected(TransportError{.status = std::nullopt, .message = "a GET request cannot have a body"});
     }
     const EasyHandle handle(curl_easy_init());
     if (!handle)
@@ -268,9 +280,16 @@ std::expected<int, TransportError> CurlTransport::post(const HttpRequest& reques
     set(CURLOPT_REDIR_PROTOCOLS_STR, protocols);
     set(CURLOPT_FOLLOWLOCATION, 0L);
     set(CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_1_1));
-    set(CURLOPT_POST, 1L);
-    set(CURLOPT_POSTFIELDS, request.body.data());
-    set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
+    if (request.method == HttpMethod::Get)
+    {
+        set(CURLOPT_HTTPGET, 1L);
+    }
+    else
+    {
+        set(CURLOPT_POST, 1L);
+        set(CURLOPT_POSTFIELDS, request.body.data());
+        set(CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(request.body.size()));
+    }
     set(CURLOPT_HTTPHEADER, headers.get());
     // Worker threads must not get signals from libcurl's timeouts.
     set(CURLOPT_NOSIGNAL, 1L);
@@ -296,10 +315,11 @@ std::expected<int, TransportError> CurlTransport::post(const HttpRequest& reques
         return status;
     }
     const bool response_started = status != 0;
-    return std::unexpected(TransportError{
-        .status = response_started ? std::optional(status) : std::nullopt,
-        .message = describe_failure(code, handle.get(), detail.data(), transfer.stop, response_started),
-    });
+    return std::unexpected(
+        TransportError{
+            .status = response_started ? std::optional(status) : std::nullopt,
+            .message = describe_failure(code, handle.get(), detail.data(), transfer.stop, response_started),
+        });
 }
 
 } // namespace ben::ai
