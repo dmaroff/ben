@@ -494,8 +494,9 @@ std::string_view ChatPreview::hints() const
     return "Enter asks a question. PgUp/PgDn scroll. Esc or Ctrl+] returns to the shell.";
 }
 
-std::pair<std::vector<std::string>, std::optional<std::size_t>>
-ChatPreview::conversation_lines(std::size_t cols, std::string_view waiting) const
+std::pair<std::vector<std::string>, std::optional<std::size_t>> ChatPreview::conversation_lines(
+    std::size_t cols,
+    std::string_view waiting) const
 {
     const bool list_focused = focus_ == Focus::Choices;
     std::vector<std::string> lines;
@@ -517,8 +518,9 @@ ChatPreview::conversation_lines(std::size_t cols, std::string_view waiting) cons
         const std::vector<std::string> label = wrap(choice.label, cols - 5);
         for (std::size_t part = 0; part < label.size(); ++part)
         {
-            lines.push_back(part == 0 ? std::format("{} {}. {}", marker, index + 1, label[part])
-                                      : std::format("     {}", label[part]));
+            lines.push_back(
+                part == 0 ? std::format("{} {}. {}", marker, index + 1, label[part])
+                          : std::format("     {}", label[part]));
         }
         std::vector<std::string> command =
             choice.command ? split_exact(choice.command->text(), cols - 5)
@@ -614,10 +616,11 @@ void ChatPreview::show_reply(const ai::ReplyResult& result)
         {
             break;
         }
-        choices_.push_back(Choice{
-            .label = std::string(take_chars(safe_text(choice.label), kMaxLabelChars)),
-            .command = CommandLine::create(choice.command),
-        });
+        choices_.push_back(
+            Choice{
+                .label = std::string(take_chars(safe_text(choice.label), kMaxLabelChars)),
+                .command = CommandLine::create(choice.command),
+            });
     }
 }
 

@@ -48,8 +48,9 @@ class Tokenizer
 {
 public:
     // From the contents of tokenizer.json and tokenizer_config.json.
-    [[nodiscard]] static std::expected<Tokenizer, EmbeddingError> from_json(std::string_view tokenizer_json,
-                                                                            std::string_view tokenizer_config_json);
+    [[nodiscard]] static std::expected<Tokenizer, EmbeddingError> from_json(
+        std::string_view tokenizer_json,
+        std::string_view tokenizer_config_json);
 
     // The token ids for `text`, starting with [CLS] and ending with [SEP].
     [[nodiscard]] std::expected<std::vector<std::int64_t>, EmbeddingError> encode(std::string_view text) const;

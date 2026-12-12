@@ -112,9 +112,13 @@ class IntegratedBash
 {
 public:
     // Starts bash and waits for its first prompt. The prompt appears only after the
-    // integration script has run, so the command pipe is open by then.
-    explicit IntegratedBash(const std::optional<std::string>& bashrc, const Delivery& delivery = deliver_token,
-                            Activation activation = Activation::NotRequested);
+    // integration script has run, so the command pipe is open by then. With `hint_style`,
+    // bash gets it in `BEN_HINT_SGR` and shows Ben's prompt mark; without, no mark.
+    explicit IntegratedBash(
+        const std::optional<std::string>& bashrc,
+        const Delivery& delivery = deliver_token,
+        Activation activation = Activation::NotRequested,
+        const std::optional<std::string>& hint_style = std::nullopt);
 
     // Waits until `text` has been displayed.
     bool wait_for(std::string_view text, std::chrono::milliseconds limit = kWaitLimit);
@@ -127,10 +131,11 @@ public:
 
     // Reads or replaces the line through `LineAccess`, as the core does, waiting for the
     // reply. Nothing if the request timed out or bash's output ended.
-    std::expected<std::optional<readline::BashLineMessage>, readline::LineError>
-    read_line(std::chrono::milliseconds timeout);
-    std::expected<std::optional<readline::BashLineMessage>, readline::LineError>
-    replace_line(const CommandLine& line, std::chrono::milliseconds timeout);
+    std::expected<std::optional<readline::BashLineMessage>, readline::LineError> read_line(
+        std::chrono::milliseconds timeout);
+    std::expected<std::optional<readline::BashLineMessage>, readline::LineError> replace_line(
+        const CommandLine& line,
+        std::chrono::milliseconds timeout);
 
     // Collects payloads for `duration`, authenticated as the core authenticates them.
     Collected collect(std::chrono::milliseconds duration);

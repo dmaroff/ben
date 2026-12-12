@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cerrno>
+#include <format>
 #include <initializer_list>
 #include <system_error>
 #include <utility>
@@ -17,8 +18,8 @@ namespace ben::shell
 namespace
 {
 
-// The most of bash's output kept while Chat is shown. Beyond it, Chat closes and the output
-// is displayed: the preview does not pause reading from bash.
+// The most of bash's output kept while Chat or the model dialog is shown. Beyond it, they
+// close and the output is displayed: they do not pause reading from bash.
 constexpr std::size_t kMaxOutputWhileChat = 1024 * 1024;
 
 // Rings the terminal's bell, when held input is discarded.
@@ -27,9 +28,20 @@ constexpr std::string_view kBell = "\x07";
 // The size Chat is drawn at when the terminal's cannot be read.
 constexpr WindowSize kFallbackSize{.rows = 24, .columns = 80};
 
+// How often the terminal's size is checked while the model dialog is shown, to centre it
+// again after a resize, or while a toast is shown, to remove it. Only the signal watcher's
+// thread learns of a resize, and it does not write to the screen, so the core checks.
+constexpr std::chrono::milliseconds kResizeCheck{100};
+
+// The provider's name, as the model dialog shows it.
+std::string provider_name(ChatProvider provider)
+{
+    return provider == ChatProvider::Anthropic ? "Anthropic" : "Local stand-in (testing)";
+}
+
 // The earliest of the deadlines that are set, if any.
-std::optional<readline::Clock::time_point>
-earliest(std::initializer_list<std::optional<readline::Clock::time_point>> deadlines)
+std::optional<readline::Clock::time_point> earliest(
+    std::initializer_list<std::optional<readline::Clock::time_point>> deadlines)
 {
     std::optional<readline::Clock::time_point> first;
     for (const std::optional<readline::Clock::time_point>& deadline : deadlines)
@@ -159,17 +171,24 @@ Core::~Core()
 {
     // The screen first, so the shell is back in view while the worker finishes. A failure
     // cannot be reported from here, and changes nothing about what follows.
-    if (chat_open_)
+    if (chat_open_ || model_dialog_)
     {
         static_cast<void>(write_screen(kLeaveScreen));
     }
-    // `worker_`, declared last, is joined now, before the other members are destroyed.
+    static_cast<void>(write_screen(toast_.dismiss()));
+    // `lister_` and `worker_`, declared last, are joined now, before the other members are
+    // destroyed.
 }
 
 void Core::set_assistant(Assistant assistant)
 {
-    chat_ = ChatPreview(assistant.provider.source());
+    chat_ = ChatPreview(assistant.provider->source());
     assistant_.emplace(assistant);
+}
+
+void Core::set_model_session(ModelSession session)
+{
+    model_session_.emplace(std::move(session));
 }
 
 std::expected<void, readline::LineError> Core::start_read(readline::Clock::duration timeout)
@@ -189,8 +208,15 @@ std::expected<void, IoError> Core::run(EventQueue& events)
     {
         // While a request, a hold or an Escape is pending, wait no longer than its deadline.
         const std::optional<readline::Clock::time_point> escape = chat_open_ ? chat_.escape_deadline() : std::nullopt;
+        const std::optional<readline::Clock::time_point> model_escape =
+            model_dialog_ ? model_dialog_->escape_deadline() : std::nullopt;
+        const std::optional<readline::Clock::time_point> resize_check =
+            model_dialog_ || toast_.visible() ? std::optional(readline::Clock::now() + kResizeCheck) : std::nullopt;
         Event event;
-        const PopStatus status = events.pop(event, earliest({line_access_.deadline(), handoff_.deadline(), escape}));
+        const PopStatus status = events.pop(
+            event,
+            earliest(
+                {line_access_.deadline(), handoff_.deadline(), escape, model_escape, resize_check, toast_.deadline()}));
         if (status == PopStatus::Closed)
         {
             break;
@@ -204,12 +230,12 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             }
             else if (auto* output = std::get_if<event::Output>(&event))
             {
-                if (chat_open_)
+                if (chat_open_ || model_dialog_)
                 {
                     output_while_chat_ += output->output.display;
                     if (output_while_chat_.size() > kMaxOutputWhileChat)
                     {
-                        handled = close_chat();
+                        handled = chat_open_ ? close_chat() : close_model_dialog();
                     }
                 }
                 else
@@ -228,6 +254,10 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             else if (auto* reply = std::get_if<event::Reply>(&event))
             {
                 handled = handle_reply(std::move(*reply));
+            }
+            else if (auto* listed = std::get_if<event::ModelsListed>(&event))
+            {
+                handled = handle_models(std::move(*listed));
             }
             else
             {
@@ -263,12 +293,39 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 return closed;
             }
         }
+        if (model_dialog_ && model_dialog_->check_escape_timeout(readline::Clock::now()))
+        {
+            if (std::expected<void, IoError> closed = close_model_dialog(); !closed)
+            {
+                return closed;
+            }
+        }
+        if (model_dialog_ && terminal_size().value_or(kFallbackSize) != model_dialog_size_)
+        {
+            if (std::expected<void, IoError> drawn = draw_model_dialog(); !drawn)
+            {
+                return drawn;
+            }
+        }
+        if (toast_.visible())
+        {
+            const std::string faded = toast_.update(readline::Clock::now(), terminal_size().value_or(kFallbackSize));
+            if (std::expected<void, IoError> written = write_screen(faded); !written)
+            {
+                return written;
+            }
+        }
     }
     return {};
 }
 
 std::expected<void, IoError> Core::handle_input(std::string_view bytes)
 {
+    if (model_dialog_)
+    {
+        paste_.observe(bytes);
+        return model_input(bytes);
+    }
     if (!chat_open_)
     {
         return shell_input(bytes);
@@ -307,10 +364,21 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
 
 std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
 {
-    auto* chat = std::get_if<readline::resolution::ToChat>(&resolution);
+    auto* chat = std::get_if<readline::resolution::Granted>(&resolution);
     if (!chat)
     {
         return write_screen(kBell);
+    }
+    // The alternate screen keeps the shell's screen as it is, toast included, until it is
+    // left, when the toast would be out of date.
+    if (std::expected<void, IoError> removed = write_screen(toast_.dismiss()); !removed)
+    {
+        return removed;
+    }
+    if (chat->target == readline::Target::ModelDialog)
+    {
+        model_dialog_at_line_end_ = chat->at_line_end;
+        return open_model_dialog(chat->held);
     }
     chat_open_ = true;
     if (std::expected<void, IoError> entered = write_screen(kEnterScreen); !entered)
@@ -343,7 +411,9 @@ void Core::send_question()
     const std::uint64_t id = ++last_question_;
     // Chat sends a question only once the previous reply has been shown, and the worker that
     // sent it has nothing left to do then: assigning the new worker joins it at once.
-    const ai::Provider& provider = assistant_->provider;
+    // The object, not the pointer: a model chosen meanwhile changes `assistant_`, while this
+    // question stays with its own provider, which outlives the session.
+    const ai::Provider& provider = *assistant_->provider;
     EventQueue& replies = assistant_->replies;
     try
     {
@@ -396,6 +466,11 @@ std::expected<void, IoError> Core::draw_chat()
 std::expected<void, IoError> Core::close_chat()
 {
     chat_open_ = false;
+    return leave_screen();
+}
+
+std::expected<void, IoError> Core::leave_screen()
+{
     if (std::expected<void, IoError> left = write_screen(kLeaveScreen); !left)
     {
         return left;
@@ -404,12 +479,176 @@ std::expected<void, IoError> Core::close_chat()
     return display(output);
 }
 
+std::expected<void, IoError> Core::open_model_dialog(std::string_view held)
+{
+    if (!model_session_)
+    {
+        return write_screen(kBell);
+    }
+    model_dialog_.emplace(
+        provider_name(model_session_->settings.provider), model_session_->settings.model, model_session_->charset);
+    if (std::expected<void, IoError> entered = write_screen(kEnterScreen); !entered)
+    {
+        return entered;
+    }
+    return model_input(held);
+}
+
+std::expected<void, IoError> Core::model_input(std::string_view bytes)
+{
+    const ModelAction action = model_dialog_->input(bytes, readline::Clock::now());
+    if (std::holds_alternative<model_action::List>(action))
+    {
+        list_models();
+    }
+    else if (const auto* choose = std::get_if<model_action::Choose>(&action))
+    {
+        return choose_model(choose->model);
+    }
+    return draw_model_dialog();
+}
+
+void Core::list_models()
+{
+    const ChatSettings& settings = model_session_->settings;
+    if (settings.provider != ChatProvider::Anthropic)
+    {
+        model_dialog_->show_error("The local stand-in has no models to choose from.");
+        return;
+    }
+    if (!model_session_->editing.list || !settings.api_key)
+    {
+        model_dialog_->show_error("The models cannot be read in this session.");
+        return;
+    }
+    const std::uint64_t id = ++last_listing_;
+    const auto& list = model_session_->editing.list;
+    EventQueue& events = model_session_->events;
+    try
+    {
+        // Replacing a listing still running asks it to stop, then waits for it.
+        lister_ = std::jthread(
+            [&list, &events, id, key = *settings.api_key](std::stop_token stop)
+            {
+                try
+                {
+                    std::expected<ModelOptions, std::string> result = list(key, stop);
+                    // Fails if the queue was closed: the core has ended meanwhile.
+                    events.push(event::ModelsListed{.id = id, .result = std::move(result)});
+                }
+                catch (...)
+                {
+                    // No list comes; the dialog keeps waiting until it is closed. An
+                    // exception must not leave the thread, which would end the program.
+                }
+            });
+    }
+    catch (const std::system_error& error)
+    {
+        model_dialog_->show_error(error.what());
+        return;
+    }
+    pending_listing_ = id;
+}
+
+std::expected<void, IoError> Core::choose_model(const std::string& model)
+{
+    ModelSession& session = *model_session_;
+    if (model != session.settings.model)
+    {
+        if (!session.editing.save)
+        {
+            model_dialog_->show_error("The model cannot be saved in this session.");
+            return draw_model_dialog();
+        }
+        if (std::expected<void, std::string> saved = session.editing.save(model); !saved)
+        {
+            model_dialog_->show_error("The model could not be saved: " + saved.error());
+            return draw_model_dialog();
+        }
+        session.settings.model = model;
+        if (session.use_model)
+        {
+            if (const ai::Provider* provider = session.use_model(model); provider != nullptr && assistant_)
+            {
+                assistant_->provider = provider;
+                chat_.set_source(provider->source());
+            }
+        }
+    }
+    if (std::expected<void, IoError> closed = close_model_dialog(); !closed)
+    {
+        return closed;
+    }
+    const std::string_view separator = session.charset == Charset::Utf8 ? " \u00b7 " : " - ";
+    return show_toast(std::format("Now using {}{}{}", provider_name(session.settings.provider), separator, model));
+}
+
+std::expected<void, IoError> Core::handle_models(event::ModelsListed listed)
+{
+    if (!model_dialog_ || pending_listing_ != listed.id)
+    {
+        return {};
+    }
+    pending_listing_.reset();
+    if (listed.result)
+    {
+        model_dialog_->show_models(std::move(*listed.result));
+    }
+    else
+    {
+        model_dialog_->show_error(listed.result.error());
+    }
+    return draw_model_dialog();
+}
+
+std::expected<void, IoError> Core::draw_model_dialog()
+{
+    model_dialog_size_ = terminal_size().value_or(kFallbackSize);
+    return write_screen(model_dialog_->render(model_dialog_size_.columns, model_dialog_size_.rows));
+}
+
+std::expected<void, IoError> Core::close_model_dialog()
+{
+    model_dialog_.reset();
+    if (pending_listing_)
+    {
+        // Not waited for: its result is ignored when it comes.
+        lister_.request_stop();
+        pending_listing_.reset();
+    }
+    if (std::expected<void, IoError> shown = write_screen(kShowCursor); !shown)
+    {
+        return shown;
+    }
+    return leave_screen();
+}
+
+std::expected<void, IoError> Core::show_toast(std::string_view message)
+{
+    // Readline redraws the prompt and the line after the activation key's handler, while the
+    // dialog is open, leaving the cursor where it was in the line; that output is displayed
+    // as the dialog closes. Output that ends a line cannot be that redraw: the cursor is no
+    // longer on the prompt.
+    if (!model_dialog_at_line_end_ || prompt_state_ != readline::PromptState::AtPrompt || at_line_start())
+    {
+        return {};
+    }
+    return write_screen(toast_.show(message, terminal_size().value_or(kFallbackSize), readline::Clock::now()));
+}
+
 std::expected<void, IoError> Core::display(std::string_view output)
 {
-    if (!output.empty())
+    if (output.empty())
     {
-        last_displayed_ = output.back();
+        return {};
     }
+    // The toast is drawn relative to the cursor, which the output is about to move.
+    if (std::expected<void, IoError> removed = write_screen(toast_.dismiss()); !removed)
+    {
+        return removed;
+    }
+    last_displayed_ = output.back();
     return write_screen(output);
 }
 
@@ -462,8 +701,9 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
             }
         }
     }
-    else if (const std::optional<readline::ActivationMessage> activation =
-                 readline::parse_activation_message(*authenticated))
+    else if (
+        const std::optional<readline::ActivationMessage> activation =
+            readline::parse_activation_message(*authenticated))
     {
         readline::MessageDecision decision = handoff_.message(*activation, readline::Clock::now());
         std::optional<readline::Resolution> resolution = std::move(decision.resolution);
@@ -482,8 +722,9 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
             return resolve(std::move(*resolution));
         }
     }
-    else if (std::optional<readline::BashLineMessage> reply =
-                 line_access_.handle_reply(*authenticated, readline::Clock::now()))
+    else if (
+        std::optional<readline::BashLineMessage> reply =
+            line_access_.handle_reply(*authenticated, readline::Clock::now()))
     {
         outcome_ = line_outcome::Line{.message = std::move(*reply)};
     }

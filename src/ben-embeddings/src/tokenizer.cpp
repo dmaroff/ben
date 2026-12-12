@@ -170,23 +170,25 @@ std::size_t last_char_size(std::string_view text)
 
 std::size_t char_count(std::string_view text)
 {
-    return static_cast<std::size_t>(std::ranges::count_if(text,
-                                                          [](char byte)
-                                                          {
-                                                              return (static_cast<unsigned char>(byte) & 0xC0) != 0x80;
-                                                          }));
+    return static_cast<std::size_t>(std::ranges::count_if(
+        text,
+        [](char byte)
+        {
+            return (static_cast<unsigned char>(byte) & 0xC0) != 0x80;
+        }));
 }
 
 EmbeddingError unsupported(std::string_view what)
 {
-    return EmbeddingError{.message =
-                              std::format("tokenizer.json is not the supported BERT WordPiece tokenizer: {}", what)};
+    return EmbeddingError{
+        .message = std::format("tokenizer.json is not the supported BERT WordPiece tokenizer: {}", what)};
 }
 
 } // namespace
 
-std::expected<Tokenizer, EmbeddingError> Tokenizer::from_json(std::string_view tokenizer_json,
-                                                              std::string_view tokenizer_config_json)
+std::expected<Tokenizer, EmbeddingError> Tokenizer::from_json(
+    std::string_view tokenizer_json,
+    std::string_view tokenizer_config_json)
 {
     // `parse` with exceptions off returns a "discarded" value on malformed input.
     const json tokenizer = json::parse(tokenizer_json, nullptr, false);
@@ -258,11 +260,12 @@ std::expected<Tokenizer, EmbeddingError> Tokenizer::from_json(std::string_view t
             result.special_tokens_.emplace_back(added.value("content", ""), added.value("id", std::int64_t{0}));
         }
     }
-    std::ranges::sort(result.special_tokens_,
-                      [](const auto& a, const auto& b)
-                      {
-                          return a.first.size() > b.first.size();
-                      });
+    std::ranges::sort(
+        result.special_tokens_,
+        [](const auto& a, const auto& b)
+        {
+            return a.first.size() > b.first.size();
+        });
 
     // At most 512 ids, or fewer if the model says so.
     const json& model_max_length = config.value("model_max_length", json{});
@@ -299,12 +302,12 @@ std::expected<std::vector<std::int64_t>, EmbeddingError> Tokenizer::encode(std::
     };
     while (position < text.size())
     {
-        const auto special =
-            std::ranges::find_if(special_tokens_,
-                                 [&](const auto& token)
-                                 {
-                                     return !token.first.empty() && text.substr(position).starts_with(token.first);
-                                 });
+        const auto special = std::ranges::find_if(
+            special_tokens_,
+            [&](const auto& token)
+            {
+                return !token.first.empty() && text.substr(position).starts_with(token.first);
+            });
         if (special == special_tokens_.end())
         {
             ++position;
