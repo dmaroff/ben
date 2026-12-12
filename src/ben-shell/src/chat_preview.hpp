@@ -37,6 +37,13 @@
 // reply keeps its line breaks as separate lines, and long lines are wrapped to the screen's
 // width.
 //
+// Chat also keeps the conversation as the provider is reminded of it: each question that got
+// a reply, with the reply's explanation and commands, kept apart (`ai::Turn`). The core sends
+// these earlier turns with each question, within `ai::kMaxHistoryChars`, so the conversation
+// goes on (CHAT-2, CHAT-5). A question that got no reply is not kept. The turns hold only what
+// the user typed and what the provider answered, never captured shell context. They last for
+// the session, in memory: closing Chat, reopening it and changing the model keep them.
+//
 // `ChatPreview` does no I/O: the core passes it input and replies, and writes what `render`
 // returns.
 
@@ -127,7 +134,15 @@ public:
     // user typed, exactly as shown (CHAT-3).
     [[nodiscard]] std::optional<std::string> take_submitted();
 
-    // Shows the provider's reply, or why there is none, and allows the next question.
+    // The conversation's earlier turns, oldest first, for the core to send with the next
+    // question: the most recent that fit within `ai::kMaxHistoryChars`.
+    [[nodiscard]] const std::vector<ai::Turn>& history() const
+    {
+        return history_;
+    }
+
+    // Shows the provider's reply, or why there is none, and allows the next question. A
+    // reply, with the question it answers, becomes the latest turn of the conversation.
     void show_reply(const ai::ReplyResult& result);
     // Who answers from the next question on, as the title shows it. The conversation stays.
     void set_source(ai::ReplySource source)
@@ -271,6 +286,11 @@ private:
     std::vector<std::string> messages_;
     // A question submitted and not yet taken by the core.
     std::optional<std::string> submitted_;
+    // The question whose reply is awaited, to keep with that reply.
+    std::optional<std::string> asked_;
+    // The earlier turns, oldest first. Older turns that no longer fit are dropped as new ones
+    // come, so the conversation's memory stays bounded.
+    std::vector<ai::Turn> history_;
     // Whether a reply is awaited. Enter does not submit meanwhile.
     bool waiting_ = false;
     // The draft, in UTF-8. Holds only characters `insert` accepted.

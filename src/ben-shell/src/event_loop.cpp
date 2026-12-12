@@ -418,11 +418,12 @@ void Core::send_question()
     try
     {
         worker_ = std::jthread(
-            [&provider, &replies, id, request = ai::ChatRequest(std::move(*message))]() mutable
+            [&provider, &replies, id, request = ai::ChatRequest(std::move(*message), chat_.history())]() mutable
             {
                 try
                 {
-                    // The request holds only the submitted text (CHAT-2, CHAT-3).
+                    // The request holds only the submitted text and the earlier turns, which
+                    // hold only questions and replies (CHAT-2, CHAT-3, CONV-6).
                     ai::ReplyResult result = provider.reply(std::move(request));
                     // Fails if the queue was closed: the core has ended meanwhile.
                     replies.push(event::Reply{.id = id, .result = std::move(result)});

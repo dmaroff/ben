@@ -128,16 +128,17 @@ The Chat preview is off unless you start Ben with `BEN_CHAT_PREVIEW=1`:
 BEN_CHAT_PREVIEW=1 ben
 ```
 
-At the Bash prompt, press `Ctrl+]` to open Chat. While a program is running, the key goes to the program instead. Type a question and press Enter. Only the text you typed is sent: nothing from your shell, and none of your earlier questions. Chat's title says where questions go: to Anthropic with your saved model, or nowhere if `provider` is set to `local`, which answers with a fixed test reply.
+At the Bash prompt, press `Ctrl+]` to open Chat. While a program is running, the key goes to the program instead. Type a question and press Enter. Your question is sent with the conversation so far, your earlier questions and the replies with their suggested commands, and nothing from your shell. The oldest exchanges are left out once the conversation passes about 50,000 characters. Chat's title says where questions go: to Anthropic with your saved model, or nowhere if `provider` is set to `local`, which answers with a fixed test reply.
 
 - **Editing:** Left, Right, Home, End, Backspace and Delete edit the question.
 - **Choices:** Tab moves to the suggested commands. Up, Down or `1` to `3` highlight one, Enter shows the whole command, and Tab returns to your question.
 - **Scrolling:** Page Up and Page Down scroll the conversation.
-- **Leaving:** Escape or `Ctrl+]` returns you to the shell, exactly where you left it. Your conversation and unsent question are kept until Ben exits.
+- **Leaving:** Escape or `Ctrl+]` returns you to the shell, exactly where you left it. Your conversation and unsent question are kept until Ben exits, also when you change the model with `Alt+M`. Nothing is saved to disk.
 
 Limits of the preview:
 - Commands are shown, not placed on your command line.
 - A request cannot be cancelled.
+- There is no key yet to start a new conversation or clear it.
 - Wide characters, such as emoji, can upset the layout.
 
 ## Documentation

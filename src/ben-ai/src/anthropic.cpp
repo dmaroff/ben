@@ -495,8 +495,22 @@ std::expected<ParsedReply, std::string> parse_reply(std::string_view text)
     return parsed;
 }
 
-// The request for `question`. The body holds Ben's fixed system prompt and the question,
-// and nothing else of the user's.
+// The conversation of `question`: each earlier turn as the user's question and the reply,
+// oldest first, then the question itself.
+json messages(const ChatRequest& question)
+{
+    json messages = json::array();
+    for (const Turn& turn : question.history())
+    {
+        messages.push_back(json::object({{"role", "user"}, {"content", turn.question}}));
+        messages.push_back(json::object({{"role", "assistant"}, {"content", reply_text(turn)}}));
+    }
+    messages.push_back(json::object({{"role", "user"}, {"content", question.message()}}));
+    return messages;
+}
+
+// The request for `question`. The body holds Ben's fixed system prompt, the earlier turns
+// and the question, and nothing else of the user's.
 HttpRequest http_request(
     const ApiKey& key,
     std::string_view model,
@@ -510,7 +524,7 @@ HttpRequest http_request(
         {"system", kSystemPrompt},
         {"output_config",
          json::object({{"format", json::object({{"type", "json_schema"}, {"schema", reply_schema()}})}})},
-        {"messages", json::array({json::object({{"role", "user"}, {"content", question.message()}})})},
+        {"messages", messages(question)},
     });
     return HttpRequest{
         .url = std::string(kApiUrl),

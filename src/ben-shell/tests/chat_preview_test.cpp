@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <expected>
 #include <format>
 #include <optional>
 #include <ostream>
@@ -273,6 +274,56 @@ TEST(ChatPreview, ChatNamesAnthropicBeforeAnythingIsSentAndLabelsItsReply)
     const std::string shown = chat.render(40, 24);
     EXPECT_TRUE(contains(shown, "[2JSee the manual page for every option\x1b[9;1Hit takes.")) << shown;
     EXPECT_FALSE(contains(shown, "Sending"));
+}
+
+TEST(ChatPreview, EachRepliedQuestionBecomesATurnWithItsCommandsKeptApart)
+{
+    ChatPreview chat(haiku());
+    EXPECT_TRUE(chat.history().empty());
+    press(chat, "list files\r", Clock::now());
+    EXPECT_TRUE(chat.history().empty()) << "no turn until the reply comes";
+    // Kept as the provider sent it: what Chat shows is made safe separately.
+    chat.show_reply(
+        ai::Reply{
+            .source = haiku(),
+            .text = "Use ls.\x1b[2J",
+            .choices = {choice("A", "ls"), choice("B", "ls -a"), choice("C", "ls -l"), choice("D", "ls -R")},
+        });
+    const ai::Turn first{
+        .question = "list files",
+        .explanation = "Use ls.\x1b[2J",
+        .choices = {choice("A", "ls"), choice("B", "ls -a"), choice("C", "ls -l")},
+    };
+    EXPECT_EQ(chat.history(), std::vector<ai::Turn>{first}) << "at most three choices, as Chat lists them";
+
+    // A question that gets no reply is not kept, and neither is a reply to no question.
+    press(chat, "and this?\r", Clock::now());
+    chat.show_reply(std::unexpected(ai::ProviderError{.message = "network down"}));
+    chat.show_reply(ai::Reply{.source = haiku(), .text = "unasked", .choices = {}});
+    EXPECT_EQ(chat.history(), std::vector<ai::Turn>{first});
+
+    // A new model keeps the conversation.
+    chat.set_source(ai::reply_source::Anthropic{.model = "claude-opus-5-5"});
+    press(chat, "again?\r", Clock::now());
+    chat.show_reply(ai::Reply{.source = haiku(), .text = "Yes.", .choices = {}});
+    EXPECT_EQ(
+        chat.history(),
+        (std::vector<ai::Turn>{first, ai::Turn{.question = "again?", .explanation = "Yes.", .choices = {}}}));
+}
+
+TEST(ChatPreview, OnlyTheTurnsThatFitTheHistoryBudgetAreKept)
+{
+    ChatPreview chat(haiku());
+    const std::string long_reply(20'000, 'r');
+    for (const std::string question : {"one", "two", "three"})
+    {
+        press(chat, question + "\r", Clock::now());
+        chat.show_reply(ai::Reply{.source = haiku(), .text = long_reply, .choices = {}});
+    }
+    ASSERT_EQ(chat.history().size(), 2U) << "60,000 characters do not fit in 50,000";
+    EXPECT_EQ(chat.history()[0].question, "two");
+    EXPECT_EQ(chat.history()[1].question, "three");
+    EXPECT_EQ(chat.history()[1].explanation, long_reply) << "whole";
 }
 
 TEST(ChatPreview, TheChooserTakesOnlyItsOwnKeysAndSelectsWithoutPlacing)

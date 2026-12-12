@@ -580,6 +580,23 @@ std::optional<std::string> ChatPreview::take_submitted()
 void ChatPreview::show_reply(const ai::ReplyResult& result)
 {
     waiting_ = false;
+    const std::optional<std::string> asked = std::exchange(asked_, std::nullopt);
+    if (result && asked)
+    {
+        // Kept as the provider sent it, choices apart, and at most `kMaxChoices` of them, as
+        // Chat lists them.
+        ai::Turn turn{.question = *asked, .explanation = result->text, .choices = {}};
+        for (const ai::CommandChoice& choice : result->choices)
+        {
+            if (turn.choices.size() == ai::kMaxChoices)
+            {
+                break;
+            }
+            turn.choices.push_back(choice);
+        }
+        history_.push_back(std::move(turn));
+        history_ = ai::recent_turns(std::move(history_));
+    }
     // The reply is shown, wherever the conversation was scrolled to.
     page_top_.reset();
     if (!result)
@@ -854,6 +871,7 @@ void ChatPreview::submit()
         return;
     }
     push_line(std::format("you: {}", message));
+    asked_ = message;
     submitted_ = std::move(message);
     waiting_ = true;
     // The choices belong to the previous reply.

@@ -1,6 +1,9 @@
 #include "ben/ai.hpp"
 
 #include <array>
+#include <cstddef>
+#include <format>
+#include <initializer_list>
 #include <ostream>
 #include <thread>
 
@@ -155,6 +158,61 @@ std::ostream& operator<<(std::ostream& stream, const ApiKey& /*key*/)
     return stream << "ApiKey(hidden)";
 }
 
+std::string reply_text(const Turn& turn)
+{
+    std::string text = turn.explanation;
+    if (turn.choices.empty())
+    {
+        return text;
+    }
+    if (!text.empty())
+    {
+        text += "\n\n";
+    }
+    text += "Commands offered:";
+    for (std::size_t index = 0; index < turn.choices.size(); ++index)
+    {
+        const CommandChoice& choice = turn.choices[index];
+        text += std::format("\n{}. {}\n   {}", index + 1, choice.label, choice.command);
+    }
+    return text;
+}
+
+std::size_t turn_chars(const Turn& turn)
+{
+    std::size_t count = 0;
+    for (const std::string& text : {turn.question, reply_text(turn)})
+    {
+        for (const char character : text)
+        {
+            // Every byte but a UTF-8 continuation byte starts a character.
+            if ((static_cast<unsigned char>(character) & 0xC0U) != 0x80U)
+            {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+std::vector<Turn> recent_turns(std::vector<Turn> turns, std::size_t budget)
+{
+    std::size_t used = 0;
+    std::size_t first = turns.size();
+    while (first > 0)
+    {
+        const std::size_t size = turn_chars(turns[first - 1]);
+        if (size > budget - used)
+        {
+            break;
+        }
+        used += size;
+        --first;
+    }
+    turns.erase(turns.begin(), turns.begin() + static_cast<std::ptrdiff_t>(first));
+    return turns;
+}
+
 ReplySource LocalStandIn::source() const
 {
     return reply_source::LocalStandIn{};
@@ -166,7 +224,10 @@ ReplyResult LocalStandIn::reply(ChatRequest request) const
     // Two fixed choices, so the chooser can be tried without the API.
     return Reply{
         .source = reply_source::LocalStandIn{},
-        .text = "You asked: " + request.message(),
+        .text = request.history().empty() ? "You asked: " + request.message()
+                                          : std::format(
+                                                "You asked: {}\nEarlier questions in this conversation: {}",
+                                                request.message(), request.history().size()),
         .choices =
             {
                 {.label = "Show the current directory", .command = "pwd"},

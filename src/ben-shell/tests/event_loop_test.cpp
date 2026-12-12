@@ -349,6 +349,7 @@ public:
     {
         std::unique_lock lock(mutex_);
         requests_.push_back(request.message());
+        histories_.push_back(request.history());
         changed_.notify_all();
         changed_.wait_for(
             lock, support::kWaitLimit,
@@ -390,10 +391,18 @@ public:
         return requests_;
     }
 
+    // The earlier turns each request carried, in the order the requests came.
+    [[nodiscard]] std::vector<std::vector<ai::Turn>> histories() const
+    {
+        const std::scoped_lock lock(mutex_);
+        return histories_;
+    }
+
 private:
     mutable std::mutex mutex_;
     mutable std::condition_variable changed_;
     mutable std::vector<std::string> requests_;
+    mutable std::vector<std::vector<ai::Turn>> histories_;
     mutable int releases_ = 0;
 };
 
@@ -675,6 +684,38 @@ TEST(ChatCore, AReplyForAnyButThePendingQuestionIsIgnored)
     core.finish();
 }
 
+TEST(ChatCore, EachQuestionCarriesTheConversationSoFarAcrossClosingAndReopeningChat)
+{
+    const HeldProvider provider;
+    LiveCore core(&provider);
+    core.open_chat(1);
+    core.type("first?\r");
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    provider.release();
+    ASSERT_TRUE(core.wait_for("You asked: first?")) << core.shown();
+    core.type("second?\r");
+    ASSERT_TRUE(provider.wait_for_requests(2));
+    provider.release();
+    ASSERT_TRUE(core.wait_for("You asked: second?")) << core.shown();
+
+    // Back to the shell, then Chat again.
+    std::size_t before = core.shown().size();
+    core.type(kKey);
+    ASSERT_TRUE(core.wait_for(kLeaveScreen, before));
+    core.open_chat(2);
+    core.type("third?\r");
+    ASSERT_TRUE(provider.wait_for_requests(3));
+    provider.release();
+    ASSERT_TRUE(core.wait_for("You asked: third?")) << core.shown();
+
+    const ai::Turn first{.question = "first?", .explanation = "You asked: first?", .choices = {}};
+    const ai::Turn second{.question = "second?", .explanation = "You asked: second?", .choices = {}};
+    EXPECT_EQ(provider.requests(), (std::vector<std::string>{"first?", "second?", "third?"}));
+    EXPECT_EQ(provider.histories(), (std::vector<std::vector<ai::Turn>>{{}, {first}, {first, second}}));
+    core.push(event::OutputClosed{});
+    core.finish();
+}
+
 TEST(ChatCore, AQuestionAskedBeforeTheModelChangesFinishesWithTheProviderItWasSentTo)
 {
     const HeldProvider before_switch;
@@ -708,6 +749,11 @@ TEST(ChatCore, AQuestionAskedBeforeTheModelChangesFinishesWithTheProviderItWasSe
     ASSERT_TRUE(core.wait_for("You asked: second?", before)) << core.shown();
     EXPECT_EQ(before_switch.requests(), std::vector<std::string>{"first?"});
     EXPECT_EQ(after_switch.requests(), std::vector<std::string>{"second?"});
+    // The conversation goes on with the new model.
+    const std::vector<std::vector<ai::Turn>> histories = after_switch.histories();
+    ASSERT_EQ(histories.size(), 1U);
+    const ai::Turn first{.question = "first?", .explanation = "You asked: first?", .choices = {}};
+    EXPECT_EQ(histories[0], std::vector<ai::Turn>{first});
     core.push(event::OutputClosed{});
     core.finish();
 }

@@ -343,6 +343,12 @@ TEST(Run, WithTheChatPreviewTheKeyOpensChatAndTheLocalStandInAnswers)
     ASSERT_TRUE(ben.wait_for("ben (local stand-in, nothing was sent): You asked: hello?")) << ben.output();
     ASSERT_TRUE(ben.wait_for("  1. Show the current directory")) << ben.output();
     ASSERT_TRUE(ben.wait_for("  2. List files, including hidden ones")) << ben.output();
+    EXPECT_EQ(ben.output().find("Earlier questions"), std::string::npos) << "the first question goes alone";
+
+    // The next question carries the first, with its reply.
+    ben.type("and again?\r");
+    ASSERT_TRUE(ben.wait_for("You asked: and again?")) << ben.output();
+    ASSERT_TRUE(ben.wait_for("Earlier questions in this conversation: 1")) << ben.output();
 
     // The second choice, shown whole. Nothing is placed in bash.
     ben.type("\t2\r");
