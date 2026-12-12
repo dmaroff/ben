@@ -225,7 +225,8 @@ __ben_start() {
 #   2. waits for Ben's answer in the pipe, `<token> focus n` or `<token> decline n`,
 #      skipping any other line, such as an answer that came too late for an earlier one;
 #   3. on `focus`, sends `focused;id=n` if no input is queued behind the key, and otherwise,
-#      or with no answer in time, `declined;id=n`.
+#      or with no answer in time, `declined;id=n`. `focused` ends with `;at-end` when the
+#      cursor is at the end of the line, so Ben knows nothing of the line is below it.
 # It always sends exactly one of the two, then returns. Ben holds every key typed after the
 # activation key, so with an empty queue the key reported here is the last one bash has.
 # That `read -t 0` sees the terminal's queue inside a `bind -x` handler was observed on bash
@@ -236,7 +237,11 @@ __ben_answer_timeout=0.5
 __ben_activate() {
     local -
     set +x
-    local id=$(( ++__ben_activations )) token kind request rest answer= result=declined
+    local id=$(( ++__ben_activations )) token kind request rest answer= result=declined end=
+    # Both count characters of the active locale.
+    if (( READLINE_POINT >= ${#READLINE_LINE} )); then
+        end=';at-end'
+    fi
     printf '\033]7777;token=%s;activate;id=%s\007' "$__ben_session_token" "$id"
     while read -r -t "$__ben_answer_timeout" -u "$__ben_command_fd" \
         token kind request rest; do
@@ -248,8 +253,10 @@ __ben_activate() {
     done
     if [[ $answer == focus ]] && ! read -t 0; then
         result=focused
+    else
+        end=
     fi
-    printf '\033]7777;token=%s;%s;id=%s\007' "$__ben_session_token" "$result" "$id"
+    printf '\033]7777;token=%s;%s;id=%s%s\007' "$__ben_session_token" "$result" "$id" "$end"
 }
 
 # Binds the activation key in every keymap, but only if none has a binding of the user's

@@ -530,6 +530,8 @@ TEST(Run, EnterSavesTheHighlightedModelAndReturnsStraightToBash)
     ASSERT_TRUE(ben.wait_for("\x1b[?1049l")) << ben.output();
     expect_line_kept(ben);
     EXPECT_EQ(read_file(ben.home() / kSavedFile), "claude-haiku-5-5");
+    EXPECT_EQ(ben.output().find("Now using"), std::string::npos)
+        << "no toast: part of the line was on the cursor's right, perhaps on the row below";
     // The session now uses it.
     const std::size_t before = ben.output().size();
     ben.type("\x1bm");
@@ -537,6 +539,40 @@ TEST(Run, EnterSavesTheHighlightedModelAndReturnsStraightToBash)
     press_esc(ben);
     ben.type("exit\r");
     EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output().substr(before);
+}
+
+// How the toast ends its drawing, after the model's name: the colour back to the default, and
+// the cursor restored.
+constexpr std::string_view kToastEnd = "claude-haiku-5-5\x1b[39m\0338";
+// How the toast is removed: from the row below the cursor to the end of the screen.
+constexpr std::string_view kToastRemoved = "\033D\033M\0337\033D\r\033[J\0338";
+
+TEST(Run, AChosenModelIsConfirmedBelowThePromptUntilBashDisplaysMore)
+{
+    RunningBen ben(std::nullopt, Preview::Off, anthropic_settings(), fake_editing());
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    ben.type("echo xyz");
+    ASSERT_TRUE(ben.wait_for("echo xyz")) << ben.output();
+    ben.type("\x1bm");
+    ASSERT_TRUE(ben.wait_for("E: Edit")) << ben.output();
+    ben.type("e");
+    ASSERT_TRUE(ben.wait_for("Claude Haiku 5.5")) << ben.output();
+    ben.type("\x1b[B\r");
+    ASSERT_TRUE(ben.wait_for(kToastEnd)) << ben.output();
+    const std::size_t left = ben.output().rfind(kLeaveScreen);
+    const std::size_t toast = ben.output().find("  Now using Anthropic", left);
+    EXPECT_LT(left, toast) << "below the prompt, back on the shell's screen";
+
+    // Typed at once: the echo removes the toast first, and the line and cursor are as they
+    // were.
+    ben.type("p\r");
+    EXPECT_TRUE(ben.wait_for("xyzp\r\n")) << ben.output();
+    const std::size_t removed = ben.output().find(kToastRemoved, toast);
+    ASSERT_NE(removed, std::string::npos) << ben.output();
+    EXPECT_EQ(ben.output().substr(removed + kToastRemoved.size(), 1), "p") << "removed before the echo";
+    EXPECT_EQ(ben.output().find(kToastRemoved, removed + 1), std::string::npos) << "removed once";
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output().substr(left);
 }
 
 TEST(Run, AFailedSaveShowsWhyAndKeepsThePreviousModel)
