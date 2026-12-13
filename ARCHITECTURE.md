@@ -92,7 +92,7 @@ Limits of enforcement: the type system controls how values are built and moved. 
 - **Decided:** The core thread waits on its queue with a timeout, so it also wakes on a timer to animate the activity indicator (UI-5) and to expire line-operation timeouts.
 - **Decided (D-20): terminal input by focus.**
   - While the Shell Component has focus, keyboard input passes through as raw bytes, unchanged. Converting the bytes to key events and back would lose information, for example in bracketed paste and mouse reports.
-  - Ben recognizes its own keys in that byte stream only while the prompt state is `AtPrompt`, that is, while bash is reading a command line. In every other state (`Executing`, `Unknown`) the key is forwarded to the program like any other byte. An interactive program that owns the terminal (`vim`, `less`, `python`, `ssh`, `tmux`) therefore always receives it (D-17). Only token-authenticated messages change the prompt state, so output cannot trick Ben into intercepting keys. Ben's keys are the AI shortcut (Ctrl+Space by default, D-37), and Alt+Up and Alt+Down while a suggestion is shown (D-23); Alt+M (model dialog); and `Ctrl+]` in the legacy Chat preview.
+  - Ben recognizes its own keys in that byte stream only while the prompt state is `AtPrompt`, that is, while bash is reading a command line. In every other state (`Executing`, `Unknown`) the key is forwarded to the program like any other byte. An interactive program that owns the terminal (`vim`, `less`, `python`, `ssh`, `tmux`) therefore always receives it (D-17). Only token-authenticated messages change the prompt state, so output cannot trick Ben into intercepting keys. Ben's keys are the AI shortcut (Ctrl+Space by default, D-37); Ctrl+Up and Ctrl+Down, Esc in emacs mode, and Up and Down with the restore in front, while a suggestion is shown (D-40); Alt+M (model dialog); and `Ctrl+]` in the legacy Chat preview.
   - Inside a bracketed paste, a key is never intercepted. SH-4 permits Ben's keys from shell focus only under these prompt-state and paste rules.
   - While Ben waits for an AI reply to a request made with the AI shortcut, it does not forward input at all: every key is discarded (see [Inline assistance](#inline-assistance-d-23)). This is the one state in which shell focus does not mean passthrough, and it ends when the reply has been placed or reported.
   - While one of Ben's own views has focus (the model dialog, the legacy Chat preview), Ben decodes the keys itself.
@@ -352,7 +352,7 @@ A toast is a brief message on the row below the Bash prompt. It fades and then g
 
 ### Inline assistance (D-23)
 
-**Status.** Decided 2026-12-13, refined the same day. Partly implemented: the machine fingerprint (row 33), command generation in `ben-ai` (row 34), and the AI shortcut with its request (row 29); the thinking line, placement and cycling are not. Ben is an intelligent Bash shell (D-32): the AI shortcut, Ctrl+Space by default (D-37), turns a plain-language request typed at the Bash prompt into a recommended Bash command, placed on that same line. It is command generation, not a conversation. Each request stands alone. It replaces the separate Chat Component, which is deferred. The keys passed the key verification below (D-24) on 2026-12-13. Requirements: ASK, FP, AIR and SUG in REQUIREMENTS.md.
+**Status.** Decided 2026-12-13, refined the same day. Partly implemented: the machine fingerprint (row 33), command generation in `ben-ai` (row 34), and the AI shortcut with its request (row 29); the thinking line, placement and cycling are not. The suggestion keys and the return to the question are D-40. Ben is an intelligent Bash shell (D-32): the AI shortcut, Ctrl+Space by default (D-37), turns a plain-language request typed at the Bash prompt into a recommended Bash command, placed on that same line. It is command generation, not a conversation. Each request stands alone. It replaces the separate Chat Component, which is deferred. The keys passed the key verification below (D-24) on 2026-12-13. Requirements: ASK, FP, AIR and SUG in REQUIREMENTS.md.
 
 **Interaction.**
 
@@ -361,15 +361,15 @@ A toast is a brief message on the row below the Bash prompt. It fades and then g
 β ~/projects $ list files by modification date
   Thinking, please wait...                                         ← the dots animate
 β ~/projects $ ls -lt▌
-  Suggestion 1 of 3 · Alt+↑/↓ to cycle                             ← Alt+Down
+  Suggestion 1 of 3 · Ctrl+↑/↓ to cycle                            ← Ctrl+Down
 β ~/projects $ ls -ltr▌
-  Suggestion 2 of 3 · Alt+↑/↓ to cycle                             ← Enter: Bash runs ls -ltr
+  Suggestion 2 of 3 · Ctrl+↑/↓ to cycle                            ← Enter: Bash runs ls -ltr
 ```
 
 1. The user types at the Bash prompt. Enter submits the line to Bash, as always. Ctrl+Space, the AI shortcut, sends the line to the AI provider as a request for a command instead (ASK-1).
 2. While the request runs, the request stays on Bash's line, `Thinking, please wait...` is shown on the row below the prompt with its ellipsis animated, and every key typed is discarded, Enter included. Bash and its jobs keep running, and their output keeps being displayed (ASK-5 to ASK-7).
-3. The reply holds one to three commands, best first, each with a short description, or a reason why no command can be given (AIR-1). Bash replaces the request with the first command that can be placed, and runs nothing. Ben shows `Suggestion 1 of <n> · Alt+↑/↓ to cycle` below the prompt, where `<n>` is the number of commands that can be placed (SUG-1 to SUG-3). Outside a UTF-8 locale the arrows are written `Up/Down`.
-4. Alt+Down shows the next suggestion and Alt+Up the previous one, wrapping in both directions. Each replaces the line, runs nothing, and updates the indicator (SUG-4).
+3. The reply holds one to three commands, best first, each with a short description, or a reason why no command can be given (AIR-1). Bash replaces the request with the first command that can be placed, and runs nothing. Ben shows `Suggestion 1 of <n> · Ctrl+↑/↓ to cycle` below the prompt, where `<n>` is the number of commands that can be placed (SUG-1 to SUG-3). Outside a UTF-8 locale the arrows are written `Up/Down`.
+4. Ctrl+Down shows the next suggestion and Ctrl+Up the previous one, wrapping in both directions. Each replaces the line, runs nothing, and updates the indicator (SUG-4). Up and Down keep Bash's history, and coming back down shows the original question (SUG-10). In emacs mode, Esc cancels and puts the question back (SUG-11). See [Suggestion mode and the original question](#inline-assistance-d-23) below (D-40).
 5. The line is ordinary Bash input, which the user edits as usual. Enter removes the indicator at once, and Bash runs the line as the user's own command (SUG-5, SUG-6). Ben never executes it.
 6. If no command can be placed, the line is left as it was and a short status is shown below the prompt instead (SUG-7). That covers a reply of `unable`, whose reason is shown; commands that all fail validation; a malformed, refused or cut-off reply; and an error.
 
@@ -381,7 +381,7 @@ A toast is a brief message on the row below the Bash prompt. It fades and then g
 | `Asking` | the AI shortcut, translated and forwarded | Held, then discarded; never forwarded | Displayed | bash's confirmation with the line → `Thinking`; a decline, a timeout, `start`, or a line that cannot be sent → `Shell`, with a status if the line was refused |
 | `Thinking` | a request started on a worker thread | Discarded, Enter included; only the cancel key acts (D-26) | Displayed, with the thinking line removed first and drawn again after | a reply → `Placing`, or `Shell` with a status; a cancel → `Shell` |
 | `Placing` | a conditional `place` request sent to bash | Discarded | Displayed | bash's acknowledgement → `Suggesting`; a refusal or no reply in time → `Shell`, with a status |
-| `Suggesting` | the first suggestion acknowledged | Alt+Up and Alt+Down, in one read at `AtPrompt` outside a paste, cycle (→ `Placing`). Enter: the indicator is removed, then Enter is forwarded (→ `Shell`). Other keys are forwarded; which of them end the suggestions is open (D-27) | Displayed; the indicator is removed first | Enter, `start`, the AI shortcut again, or a rule of D-27 → `Shell` |
+| `Suggesting` | the first suggestion acknowledged | Ctrl+Up and Ctrl+Down, in one read at `AtPrompt` outside a paste, cycle (→ `Placing`). Esc alone in emacs mode: the restore sequence only (→ `Shell`). Up and Down: the restore sequence, then the key (→ `Shell`). Enter: the indicator is removed, then Enter is forwarded (→ `Shell`). Any other key: the indicator is removed and the key forwarded (→ `Shell`, the restore window still open) (D-40) | Displayed; the indicator is removed first | any key but Ctrl+Up and Ctrl+Down, `start`, or the AI shortcut again → `Shell` |
 
 Every path out of `Asking`, `Thinking` and `Placing` ends in `Shell` or `Suggesting`. None of them releases a discarded key, so nothing typed while waiting reaches Bash later (ASK-6, SUG-8).
 
@@ -426,6 +426,34 @@ Ben validates every reply itself, because the content is untrusted and a schema 
 - No reply in time is reported as `Placement not confirmed`, nothing is retried, and line requests are suspended for the session, as they are today.
 
 This answers the late-edit limitation of [Readline line access](#readline-line-access): a late trigger finds an expired request, a served number or a different line, and changes nothing.
+
+**Suggestion mode and the original question (D-40, approved 2026-12-13; not implemented).** Ctrl+Down and Ctrl+Up cycle, Up and Down keep Bash's history and lead back to the question, and Esc cancels where the editing mode allows it.
+- **Suggestion mode** starts with bash's acknowledgement of the first placement, and the indicator shows it. In it, Ctrl+Down places the next suggestion and Ctrl+Up the previous one, wrapping in both directions: Ctrl+Down on the last returns to the first, and Ctrl+Up on the first goes to the last. Each is a conditional `place` request over the suggestion on the line. Ben accepts them only as `ESC [1;5B` and `ESC [1;5A`, whole in one read, at `AtPrompt`, outside a paste. Outside suggestion mode they pass to Bash unchanged, so a binding of the user's own works there as before. Inside it Ben takes them, whatever the user's bindings; Ben installs no readline binding for them.
+- **Every other key ends suggestion mode.** The indicator is removed and the key is forwarded unchanged. That includes ordinary editing, cursor movement and Tab. Ctrl+Left and Ctrl+Right are never intercepted. The line is then the user's, and Ben does not change it, except through the conditional restore below, which never touches an edited line.
+- **Up and Down** keep Bash's history behaviour. Coming back down to the unfinished line shows the original question, not the suggestion (below).
+- **Esc.** In emacs mode, a lone `ESC` in one read during suggestion mode cancels it. Ben forwards only the restore sequence in its place, so the question replaces the unedited suggestion, and suggestion mode ends. In vi modes Esc is `vi-movement-mode`, so Ben forwards it unchanged. It ends suggestion mode like any other key and cancels nothing; Up and then Down lead back to the question. Bash reports the editing mode (`[[ -o vi ]]`) with each placement acknowledgement.
+- Enter, `start`, the next prompt and the AI shortcut end suggestion mode and close the restore window. Nothing is executed, and no restore sends Enter.
+
+**What readline does.** Investigated 2026-12-13, test-only, with bash 5.3.9 in a pseudo-terminal, a temporary home and two history entries, in emacs and vi. A `bind -x` handler replaced `READLINE_LINE` as the `place` handler will.
+- Readline keeps the unfinished line only when the user first leaves it. `previous-history` saves the line as it is at that moment, and returning restores that copy. After a placement the copy is the suggestion. So `show me the largest files`, placed as `ls -lS`, then Up and Down, shows `ls -lS` again, in emacs and vi, after one or two steps, and after cycling. Bash does not restore the question by itself.
+- Bash makes each replacement of `READLINE_LINE` one undo group. In emacs, `undo` (`C-_`, `C-x C-u`) restores the question, also after Up and Down, one step for each suggestion placed. In vi command mode, `u` did not restore it.
+- `M-<` and `M->`, `C-r` cancelled with `C-g`, and vi `k` and `j` behave like the arrows: the suggestion comes back.
+- The question never entered the history list, as nothing was executed.
+- Not bound, `ESC [1;5A` and `ESC [1;5B` left the line unchanged in emacs and vi.
+- In emacs a lone `ESC` is a prefix: another key within `keyseq-timeout` makes it a Meta key.
+
+**The adjustment: put the question back just before the line is left.** Readline's own history mechanism does the rest, if the question is on the line when the user first moves into history. No history system of Ben's, and no history entry is changed.
+- The `place` handler keeps, in bash, the line it first replaced (the question) and the suggestion it placed last. Nothing else is stored, and nothing is added to history.
+- A second handler, `__ben_restore`, is bound to a private sequence in the three keymaps, checked for conflicts as the ask sequence is. It replaces the line with the question only if the line still equals the last suggestion exactly, then forgets both. It takes no data from Ben and sends no message, so it needs no token; it never executes. Bash also forgets both at every prompt.
+- From the first placement until Enter, `start`, the next prompt or the AI shortcut, Ben forwards Up and Down (`ESC [A`, `ESC OA`, `ESC [B`, `ESC OB`, whole in one read, at `AtPrompt`, outside a paste) with the restore sequence in front, in the same write. Readline runs the handler, then whatever the user binds to the arrow. The first arrow closes the window.
+- With the adjustment, in emacs and vi: place, Up, Down shows the question; so does the same after cycling, after Left, after Up twice and Down twice, and with application-cursor arrows. After typing, the edited command is kept. With Up bound to `history-search-backward`, the search uses the question as its prefix, and Down shows the question. Down alone restores the question, as a cancel. In vi, Esc, Up, then `j` shows the question.
+
+**Limitations (D-40).**
+- Only the arrow keys restore. Other history commands (emacs `C-p`, `M-<`, `C-r`; vi `k`, `j`) bring back the suggestion, as readline does, because Ben cannot know which keys the user binds to history. In emacs the question is still `undo` away, once per suggestion placed; in vi it has to be typed again.
+- An edited suggestion is never replaced: it is the user's line.
+- After a restore, or once the window closes, the suggestions are gone; another request is needed.
+- Esc does not cancel in vi modes. In emacs, an `ESC` typed by hand as a Meta prefix during suggestion mode is taken as the cancel; Alt combinations arrive in one read and are not affected.
+- Ctrl+Up and Ctrl+Down, measured 2026-12-13: `ESC [1;5A` and `ESC [1;5B`, each in one read, in xterm 407 (also with `modifyOtherKeys: 2`), Konsole 25.12, `tmux` 3.6 and GNU screen 4.09. `tmux` turns rxvt's `ESC Oa` into that form; `screen` passes it unchanged, and Ben does not accept it. Ctrl+Left and Ctrl+Right were `ESC [1;5D` and `ESC [1;5C`, and Up and Down `ESC [A` and `ESC [B`. On macOS, Ctrl+Up and Ctrl+Down are Mission Control and App Exposé by default, so Ben never receives them: documented, not worked around. VTE, kitty, Alacritty and WezTerm are unverified.
 
 **Reused.**
 - `AnthropicProvider` with its transport, streaming, limits, errors and `stop()`; `SessionProvider` and the worker thread.
@@ -503,7 +531,7 @@ For every design, a key inside a bracketed paste is inserted as text, not recogn
 - Alt+Enter has no design that is safe in every case. The best one, translation plus the bash safety binding, still executes after a split longer than `keyseq-timeout`, after a prefix followed by a split, for an unrecognized encoding in vi modes, and for xterm's Alt+keypad-Enter.
 - Where a terminal, the desktop or an input method takes a key first, Ben receives nothing and nothing happens; that is documented, not worked around.
 
-Alt+Up and Alt+Down send `ESC [1;3A` and `ESC [1;3B` in every terminal measured. Ben accepts only that form, whole in one read, and only while a suggestion is shown. Elsewhere the keys pass to Bash unchanged; a user's binding of either is kept, and cycling is then unavailable.
+Alt+Up and Alt+Down sent `ESC [1;3A` and `ESC [1;3B` in every terminal measured. D-40 replaced them with Ctrl+Up and Ctrl+Down, measured the same way (see [Suggestion mode and the original question](#inline-assistance-d-23)); Alt+Up and Alt+Down are not used.
 
 The probes are test-only and are not part of the repository.
 
@@ -527,6 +555,7 @@ The probes are test-only and are not part of the repository.
   - the exact request holds only the instructions, the fingerprint and the line, the same on a second request;
   - Enter typed while thinking never runs anything;
   - the line is replaced without running, and cycling wraps;
+  - after a placement, Up and Down lead back to the question in every keymap, also after cycling and after cursor movement; an edited suggestion is kept; Esc cancels in emacs and is forwarded in vi; the question never enters history; Ctrl+Up and Ctrl+Down outside suggestion mode, and Ctrl+Left and Ctrl+Right always, reach Bash unchanged (D-40);
   - Enter removes the indicator before Bash's output;
   - the AI shortcut while a program runs reaches the program, for Ctrl+Space and for Alt+Enter.
 
@@ -733,7 +762,7 @@ Its Readline primitives are kept: the line reported with the handshake, and the 
 - **Decided:** No tools are declared, including provider-side tools (SEC-4).
 - **Decided for command generation (D-34; implemented in `ben-ai`, not yet called):** the command-generation schema `{ status, commands: [{ command, description }], reason }`, its validation and its own fixed system prompt. See [Inline assistance](#inline-assistance-d-23). The two items below describe the legacy Chat preview's schema and prompt, which stay as they are while that preview is deferred.
 - **Decided: command chooser (legacy Chat preview).** Replies come back through structured outputs: a JSON schema in `output_config.format` requires `{ explanation, choices }`, where `choices` is a possibly empty list of `{ label, command }` (AIR-1 revised, AIR-3). This replaces the earlier proposal of one `suggestion` per response. Ben checks the stop reason: a reply that stopped for `max_tokens` or `refusal` is reported as such and never parsed. Ben still validates the result, because the content is untrusted: at most three choices (`kMaxChoices`, implemented in `ben-ai`), and each command is checked as a `CommandLine` before it can be placed. The cap is enforced in Ben, both when a reply is parsed and when Chat shows it, because structured outputs do not support `maxItems`. The model is asked through the schema's field descriptions, not the system prompt, which is unchanged: `choices` asks for up to three commands, the best fit first, and fewer or none when appropriate; `label` asks an alternative to say what makes it useful compared with the first. A configurable cap is a follow-up (`max-command-choices`, ROADMAP Phase 9). Scripts as choices (AIR-2, CMD-5) are not covered yet.
-  - **Placement (Decided, D-23, not implemented):** the first command that can be placed replaces the request on the Bash line, and Alt+Up and Alt+Down show the others; see [Inline assistance](#inline-assistance-d-23). Ben never executes one: the D-21 proposal that Enter in the chooser executes was rejected ([Superseded: Ask from Bash and Enter executes](#superseded-ask-from-bash-and-enter-executes-d-21)). `Ctrl+P` is not an acceptance key: Ben does not bind or intercept it, so in the shell it keeps whatever it does in Bash and other programs.
+  - **Placement (Decided, D-23, not implemented):** the first command that can be placed replaces the request on the Bash line, and Ctrl+Up and Ctrl+Down show the others (D-40); see [Inline assistance](#inline-assistance-d-23). Ben never executes one: the D-21 proposal that Enter in the chooser executes was rejected ([Superseded: Ask from Bash and Enter executes](#superseded-ask-from-bash-and-enter-executes-d-21)). `Ctrl+P` is not an acceptance key: Ben does not bind or intercept it, so in the shell it keeps whatever it does in Bash and other programs.
 - **Previously proposed (superseded):** Recommendations come back through structured outputs. A JSON schema in `output_config.format` requires `{ message, suggestion }`, where `suggestion` is null or one tagged kind (AIR-1, AIR-3). The schema is enforced by the API. Ben still validates the result, because the content is untrusted. Ben also checks the stop reason. A response that stopped for `max_tokens` or `refusal` is reported as such, and never parsed as a recommendation.
 - **Decided:** A `Provider` interface (an abstract class, `ben::ai::Provider`, implemented with the local stand-in) is the test seam for the security tests. The Anthropic client is implemented; a recording fake for the authorization tests is planned (TEST-1, TEST-13 to TEST-15).
 - **Decided (implemented): credentials (CFG-5).** The API key is kept in the operating system's credential store (libsecret on Linux), and set by Ben Setup or with `ben set api-key` (see "Configuration"). When Ben starts bash, it does not pass its credentials to the shell's environment, and with Anthropic selected bash does not inherit `ANTHROPIC_API_KEY`.
@@ -901,17 +930,21 @@ This section describes the Chat Component's presentations. Since D-23 they serve
   - `Ctrl+B`: the `tmux` prefix;
   - `Ctrl+A`: the `screen` prefix;
   - `Shift+PageUp` and `Shift+PageDown`: terminal scrollback;
-  - `Ctrl+Left` and `Ctrl+Right`: switching Spaces on macOS;
-  - `Alt` combinations, as primary keys: macOS Terminal sends them only with "Use Option as Meta" turned on. **Conflict, accepted by D-23:** inline assistance makes Alt+Up and Alt+Down primary keys, and Alt+Enter too when the user configures it. Linux comes first; on macOS the user will need Option as Meta.
+  - `Ctrl+Left` and `Ctrl+Right`: switching Spaces on macOS, and word movement in Bash, which Ben never intercepts;
+  - `Ctrl+Up` and `Ctrl+Down`: Mission Control and App Exposé on macOS. **Accepted by D-40:** they cycle suggestions on Linux; on macOS by default Ben does not receive them.
+  - `Alt` combinations, as primary keys: macOS Terminal sends them only with "Use Option as Meta" turned on. **Conflict, accepted by D-23:** Alt+Enter is a primary key when the user configures it. Linux comes first; on macOS the user will need Option as Meta. Alt+Up and Alt+Down are no longer used (D-40).
 - **`Ctrl+Space`** sends NUL, and is the AI shortcut by default (D-37). In bash and Emacs that key is `set-mark`; Ben's binding replaces readline's default in emacs, but never a binding of the user's own. Some systems take it first to switch input method (IBus and fcitx in some configurations, and macOS by default), and some `tmux` users make it their prefix: then Ben never sees it, which is documented, not worked around.
 
-**At the Bash prompt (Decided, D-23; keys subject to verification, D-24).** Each is recognized only at the Bash prompt, outside a bracketed paste, and only when bash reports it bound. A user's own binding of the same key is kept, and the feature is then unavailable. Otherwise each key passes through unchanged (D-17, D-20).
+**At the Bash prompt (Decided, D-23; keys subject to verification, D-24).** Each is recognized only at the Bash prompt, outside a bracketed paste, and only when bash reports it bound. A user's own binding of the AI shortcut or Alt+M is kept, and the feature is then unavailable. The suggestion keys act only during suggestion mode, whatever the user's bindings (D-40). Otherwise each key passes through unchanged (D-17, D-20).
 
 | Key | Action |
 |---|---|
 | `Enter` | Bash runs the line, as always. With a suggestion shown, the indicator is removed first. |
 | `Ctrl+Space` | The AI shortcut (`ai-shortcut`, D-37): send the line to the AI as a request for a command. It never reaches Bash. Alt+Enter only if the user configures it (see [Configuration](#configuration)). |
-| `Alt+Down` / `Alt+Up` | While a suggestion is shown: the next or previous suggestion, wrapping. Otherwise passed to Bash. |
+| `Ctrl+Down` / `Ctrl+Up` | While a suggestion is shown: the next or previous suggestion, wrapping. Otherwise passed to Bash. |
+| `Up` / `Down` | Bash's history, always. After a placement, the first of them puts the question back first, so coming back down shows it (D-40). |
+| `Esc` | While a suggestion is shown, in emacs mode: cancel, the question put back. In vi modes, passed to Bash. |
+| `Ctrl+Left` / `Ctrl+Right` | Never intercepted: word movement in Bash. |
 | `Alt+M` | The model dialog (implemented). |
 | Any key while thinking | Discarded, Enter included. The cancel key is open (D-26). |
 
