@@ -385,7 +385,7 @@ A toast is a brief message on the row below the Bash prompt. It fades and then g
 
 Every path out of `Asking`, `Thinking` and `Placing` ends in `Shell` or `Suggesting`. None of them releases a discarded key, so nothing typed while waiting reaches Bash later (ASK-6, SUG-8).
 
-**Alt+Enter never reaches Bash.** Terminals commonly send Alt+Enter as `ESC` followed by `CR`. Readline in bash 5.3.9 has no binding for that pair in any keymap. In vi-insert, `ESC` alone is `vi-movement-mode` and `CR` is `accept-line`, so the pair forwarded to Bash could run the request as a command. Ben therefore recognizes `ESC CR` itself, in one read, as it recognizes Alt+M, and never forwards it. Instead it forwards a private multi-byte key sequence, bound with `bind -x` to an ask handler in the emacs, vi-insert and vi-command keymaps. An `ESC` and a `CR` that arrive in separate reads are a person pressing Escape and then Enter, and are forwarded as typed. That is exactly what the same two keys do without Ben.
+**Alt+Enter never reaches Bash.** Terminals commonly send Alt+Enter as `ESC` followed by `CR`. Readline in bash 5.3.9 has no binding for that pair in any keymap. In vi-insert, `ESC` alone is `vi-movement-mode` and `CR` is `accept-line`, so the pair forwarded to Bash could run the request as a command. Ben therefore recognizes `ESC CR` itself, in one read, as it recognizes Alt+M, and never forwards it. Instead it forwards a private multi-byte key sequence, bound with `bind -x` to an ask handler in the emacs, vi-insert and vi-command keymaps. An `ESC` and a `CR` that arrive in separate reads are a person pressing Escape and then Enter, and are forwarded as typed. That is exactly what the same two keys do without Ben. Verification (below) found that this leaves Alt+Enter able to execute the line in vi modes when its two bytes arrive apart, or in an encoding Ben does not recognize; Ctrl+Space has no such case. The choice of shortcut is D-37.
 - **The translation was prototyped** for `Ctrl+Space` (2026-12-12, test-only, bash 5.3.9). Ben replaced the key with `\C-x\C-f` and bash confirmed through `__ben_activate`: 200 of 200 confirmations in each keymap with text typed in the same read, and 800 of 800 under parallel load, with a median of 0.4 ms from the key to the confirmation.
 - The same prototype found and fixed one hazard: if Enter and the key arrive in the same read, the command that starts receives the private sequence. So after forwarding a `CR` or `LF` outside a paste, Ben stops translating until bash's next `prompt` message, and the chord passes through unchanged. Bash sends no `prompt` message at a continuation prompt, so Alt+Enter is not available there (D-27).
 - **The handshake** is the activation handshake (`activate`, `focus`, `focused`), with one change: bash's confirmation carries the line, `line=<hex>;point=<n>`, encoded as `__ben_print_line` encodes it. The D-21 probe showed this reports the exact line with nothing queued behind the key. The handler sends it only after Ben's `focus` answer and only when `read -t 0` finds no queued input. It then moves readline's cursor to the end of the line, so the row below the prompt is free for the thinking line, and returns. Bash is left at its prompt, reading input that Ben no longer forwards.
@@ -443,6 +443,53 @@ What is new in `ben-ai`: a command-generation request and reply, a fixed system 
   - with the user's own bindings for the sequences, which must be kept.
   - Above all: in no keymap, split or whole, may Alt+Enter submit the line to Bash.
 
+**Key verification results (Checkpoint 1 and the shortcut comparison, 2026-12-13, test-only).** Measured with bash 5.3.9 in a pseudo-terminal, using a copy of the integration script plus prototype bindings and a model of `Handoff`. Each terminal ran in a private virtual X server with synthetic keys, or headlessly in a pseudo-terminal for the multiplexers. Every run used a temporary home. A line counted as executed if Bash started a command. These results inform D-37; the documented default stays Alt+Enter until it is decided.
+
+*What terminals send.* Each key arrived in one read in every measurement.
+
+| Terminal, configuration | Alt+Enter | Alt+Up / Alt+Down | Ctrl+Space |
+|---|---|---|---|
+| Konsole 25.12, new profile | `ESC CR` | `ESC [1;3A` / `ESC [1;3B` | NUL |
+| xterm 407, defaults | nothing: xterm toggles full screen | `ESC [1;3A` / `ESC [1;3B` | NUL |
+| xterm, `omitTranslation: fullscreen`, `metaSendsEscape` | `ESC CR` | as above | NUL |
+| xterm, `omitTranslation: fullscreen`, 8-bit meta (its built-in default) | `C2 8D` (UTF-8) or `8D` | as above | NUL |
+| xterm, `modifyOtherKeys: 2` | `ESC [27;3;13~` | as above | `ESC [27;5;32~` |
+| xterm, `formatOtherKeys: 1` (CSI u) | not measured (full screen) | as above | `ESC [32;5u` |
+| tmux 3.6 (default, `extended-keys`, `escape-time 0`) | `ESC CR`; CSI u and `modifyOtherKeys` forms become `ESC CR` | unchanged | NUL; CSI u and `modifyOtherKeys` forms become NUL |
+| GNU screen 4.09 | `ESC CR`; other forms passed unchanged | unchanged | NUL; other forms passed unchanged |
+
+- In xterm, Alt+keypad-Enter sends a plain `CR`, the same as Enter. Ctrl+Shift+A sends Ctrl+A's byte, and Konsole delivers nothing for it.
+- Not measured, because they were not available: GNOME Terminal (VTE), kitty, Alacritty, WezTerm, foot and macOS terminals. To check one by hand: run `od -c`, press the key, then Enter and `Ctrl+D`.
+
+*Readline, with each key forwarded unchanged (no recognition by Ben).*
+- `ESC CR` (and `ESC LF`) does nothing in emacs and **executes the line** in vi-insert and vi-command. So does an `ESC` and a `CR` in separate reads, at any gap.
+- `8D` in a non-UTF-8 locale executes the line in vi modes: readline's `convert-meta` turns it into `ESC CR`.
+- A plain `CR`, such as xterm's Alt+keypad-Enter, executes in every keymap.
+- NUL is `set-mark` in emacs and harmless in vi. Its CSI u and `modifyOtherKeys` forms insert stray characters or act as vi commands; the CSI u form ends in vi `u` (undo), which can clear the line. None of them executed the line in any keymap.
+- `ESC [1;3A` and `ESC [1;3B` are ignored in emacs. In vi modes they act as vi commands: Alt+Down moves the cursor to the start of the line and leaves vi-command mode. `ESC ESC [A` inserts `[A` in emacs.
+
+*Recognized by Ben.*
+
+| Design | One read, every keymap | Split across reads | After a pending prefix (`C-x`, `ESC`, `C-v`, vi `d` or `f`) | Paste, running program, Enter guard, user bindings |
+|---|---|---|---|---|
+| Ctrl+Space: NUL translated to the private `\C-x\C-f` | 200 of 200 per keymap, never executed, median 0.4 ms | cannot split: one byte | not confirmed, held keys discarded after 1 s, never executed | as below |
+| Alt+Enter translated to `\C-x\C-f` | 200 of 200 per keymap, never executed | **executes in vi modes**, at 2 ms to 600 ms | not confirmed after 1 s, never executed | as below |
+| Alt+Enter forwarded, bash binding `\e\C-m` directly (as Alt+M) | 200 of 200 per keymap, never executed | not executed within `keyseq-timeout` (500 ms by default); **executes in vi modes** beyond it, or beyond a user's lower timeout | **executes in emacs** after `C-x`, `ESC` or `C-v` | as below |
+| Alt+Enter translated, and bash also binding `\e\C-m` to the handler, which Ben declines when it holds nothing | 100 of 100 per keymap, never executed | not executed within `keyseq-timeout`; **executes in vi modes** beyond it | not confirmed after 1 s, never executed; **executes** when a prefix is followed by a split `ESC` and `CR` | as below |
+
+For every design, a key inside a bracketed paste is inserted as text, not recognized and not executed. A paste followed by the key in the same read is recognized. A running program receives the key's bytes unchanged. With the Enter guard, Enter and the key in one read reach the new program unchanged; without it, the program receives the private sequence. A user's own binding of the key, in `.bashrc` or `.inputrc`, keeps Ben's binding from being installed and still works. Nothing is recognized at a continuation prompt, and nothing is executed there.
+
+*The user's binding in one keymap only.* With a user binding of the key in emacs only, Ben installs nothing. A vi user's Alt+Enter then executes the line, as it does in Bash without Ben. The same Ctrl+Space case does not.
+
+*Conclusions.*
+- Ctrl+Space is a single byte, so it cannot be split. No encoding of it contains `CR` or `LF`, so an unrecognized Ctrl+Space never executed the line in any test.
+- Alt+Enter has no design that is safe in every case. The best one, translation plus the bash safety binding, still executes after a split longer than `keyseq-timeout`, after a prefix followed by a split, for an unrecognized encoding in vi modes, and for xterm's Alt+keypad-Enter.
+- Where a terminal, the desktop or an input method takes a key first, Ben receives nothing and nothing happens; that is documented, not worked around.
+
+Alt+Up and Alt+Down send `ESC [1;3A` and `ESC [1;3B` in every terminal measured. Ben accepts only that form, whole in one read, and only while a suggestion is shown. Elsewhere the keys pass to Bash unchanged; a user's binding of either is kept, and cycling is then unavailable.
+
+The probes are test-only and are not part of the repository.
+
 **Safety boundaries.**
 - Ben never executes a command and never sends Enter or another key that submits the line (SEC-1, SEC-3). Enter after placement is the user's.
 - Alt+Enter is never forwarded to Bash, so the request cannot run as a command (ASK-2).
@@ -478,19 +525,20 @@ What is new in `ben-ai`: a command-generation request and reply, a fixed system 
 | Distribution and version | `/etc/os-release`, or `/usr/lib/os-release` if it is missing: `NAME` and `VERSION_ID` only | `Ubuntu 24.04` |
 | Kernel version | `uname(2)` `release` | `6.8.0-48-generic` |
 | CPU architecture | `uname(2)` `machine` | `x86_64` |
-| Bash version | `BASH_VERSION` from the bash version check Ben already runs at startup | `5.3.9(1)-release` |
+| Bash version | `$BASH_VERSION` of the Bash running inside Ben, reported by the integration script through the authenticated channel | `5.3.9(1)-release` |
 
 CPU model is **not** included: no command Ben generates depends on it, and the architecture covers instruction-set differences. It can be added later only with a stated reason (D-33).
 
 **Never collected or sent** (FP-2): the user name, the host name (`uname`'s `nodename` is never copied out of the structure the call fills), IP addresses or other network details, environment variables, command history, shell output, the working directory, directory contents, and any other `os-release` key.
 
 **Collection** (FP-3, FP-4).
-- One `uname(2)` call and one read of a small, fixed file, with no new subprocess. The Bash version comes from the startup check, which already runs bash once.
+- One `uname(2)` call and one read of a small, fixed file, with no new subprocess.
+- The Bash version is the one the user's commands actually run under: the integration script sends `$BASH_VERSION` once, when it starts, in a message carrying the session token (`version=<value>`), and Ben ignores any such message without the token, or a second one. It is not taken from the startup version check, which runs a separate `bash --norc --noprofile` that could differ from the Bash in the session. Until the message arrives, or if it never does, the field is `unknown`; an Alt+Enter request is possible only after the first prompt, and the message is sent before it.
 - Collected once per Ben session, when the session starts, and reused for every request. None of the fields changes while a session runs, apart from a distribution upgrade or a reboot, after which Ben is restarted anyway.
 - `os-release` is parsed as data, never executed. Only the two keys are read, with their shell-style quoting removed.
 - Every value is cut to 64 characters and checked like `CommandLine` text; a value with characters `CommandLine` rejects becomes `unknown`. So the block has a bounded size and cannot carry escape sequences or line breaks.
 
-**Form.** A value type in `ben-ai`, `ai::MachineFingerprint`, with exactly the five fields and no free-form map, so nothing else can be added without changing the type; a `static_assert` on its size makes such a change visible in review, as for `ai::Turn`. `ben-ai` only formats it; collection lives in `ben-shell`, which already knows the Bash version, so `ben-ai` still depends on neither `ben-shell` nor `ben-data`. It is sent as a fixed, labelled block:
+**Form.** A value type in `ben-ai`, `ai::MachineFingerprint`, with exactly the five fields and no free-form map, so nothing else can be added without changing the type; a `static_assert` on its size makes such a change visible in review, as for `ai::Turn`. `ben-ai` only formats it; collection lives in `ben-shell`, which receives the Bash version from the integration script, so `ben-ai` still depends on neither `ben-shell` nor `ben-data`. It is sent as a fixed, labelled block:
 
 ```
 System:
@@ -830,7 +878,7 @@ This section describes the Chat Component's presentations. Since D-23 they serve
   - `Shift+PageUp` and `Shift+PageDown`: terminal scrollback;
   - `Ctrl+Left` and `Ctrl+Right`: switching Spaces on macOS;
   - `Alt` combinations, as primary keys: macOS Terminal sends them only with "Use Option as Meta" turned on. **Conflict, accepted by D-23:** inline assistance makes Alt+Enter, Alt+Up and Alt+Down primary keys. Linux comes first; on macOS the user will need Option as Meta, or another binding (CFG-6). This is part of D-24.
-- **`Ctrl+Space`** (history) sends NUL. In bash and Emacs that key is `set-mark`, and some systems use it to switch input method. It was the planned key for opening Chat until D-23 replaced it. Ben does not bind it.
+- **`Ctrl+Space`** sends NUL. In bash and Emacs that key is `set-mark`, and some systems use it to switch input method (IBus and fcitx in some configurations, and macOS by default), and some `tmux` users make it their prefix. It was the planned key for opening Chat until D-23 replaced it. It is now a candidate for the AI shortcut (D-37), and Ben does not bind it until that is decided.
 
 **At the Bash prompt (Decided, D-23; keys subject to verification, D-24).** Each is recognized only at the Bash prompt, outside a bracketed paste, and only when bash reports it bound. A user's own binding of the same key is kept, and the feature is then unavailable. Otherwise each key passes through unchanged (D-17, D-20).
 
@@ -904,6 +952,14 @@ The Script Editor uses the same editing keys, without redaction. There, `Ctrl+S`
   - **`ben get api-key`** prints `<Not Set>`, or `<Set> (ends in a7K2)` with the key's last four characters, so the user can tell which key is saved. A key of four characters or fewer, or one whose last four are not printable ASCII (a key saved by another program), shows only `<Set>`, so the whole key, or a control character, is never shown. An unreachable store gives its error with status 1.
   - **Launch.** `launch_settings` loads the settings file (a broken file stops the launch with its error) and, unless the provider is `local`, reads the key; the local stand-in sends nothing, so it needs no key and the store is not read. It then reports every missing value, the key first: `ben: API key is not set. Run `ben set api-key` to configure it.` and `ben: default model is not set. Run `ben set default-model <model-id>` to configure it.` An unreachable store gets its own line. Status 1, before the session directory, the terminal or bash are touched. Otherwise ben-shell's `run` receives a `ChatSettings` (provider, model, the key, empty for `local`, and the prompt mark's colour, `#788A9B` unless the file sets one) and starts the session; if it cannot start, Ben prints `ben: <error>` with status 1. `ben --help` reads neither the file nor the store. SIGPIPE is ignored, so a reader that stops early, such as `head`, makes writes fail instead of ending Ben.
   - **Tested:** the `api-key` argument forms; the launch check for each missing value, both together, an unreachable store, a broken file, and the provider default; `get api-key` and `set api-key` with an in-memory store, including cancellation, a signal, a store that cannot save, and an unreachable store asking nothing; the prompt on a pseudo-terminal: input hidden and the key never shown, `Ctrl+C`, `Ctrl+D`, SIGTERM, SIGINT and SIGHUP cancelling, the terminal settings and the program's own handlers restored, interrupted reads, a hangup, discarded typeahead and no terminal; the `ben` executable with a session bus that leads nowhere, so the real store is never reached. One test against the real Secret Service is opt-in (`BEN_TEST_SECRET_SERVICE=1`) and uses its own `ben-test` identity, never Ben's entry. Verified on Linux only; macOS Keychain and Windows Credential Manager are planned.
+- **Proposed (CFG-10, D-38): the AI shortcut.** One top-level setting, `ai-shortcut`, names the key that sends the line for command generation, for example `ai-shortcut = "Ctrl+Space"`. It is the only configurable key for now; Alt+Up, Alt+Down and Ben's private integration keys are fixed. There is no general key-binding framework.
+  - **Syntax.** Modifier names and one key name, joined by `+`, compared without regard to case, with spaces around a part ignored: `ctrl+space`, `CTRL + Space` and `Ctrl+Space` are the same. Modifiers are `Ctrl` (or `Control`) and `Alt`; keys are `Space` and `Enter` (or `Return`). The value is normalized to one spelling, `Ctrl+Space` or `Alt+Enter`, for display, messages and `ben get`. A modifier given twice, no key, or two keys is invalid.
+  - **Supported values.** Only the combinations that have been implemented and verified (TEST-40, TEST-43): at first `Ctrl+Space` and `Alt+Enter`. Others that parse, such as `Alt+A` or `Ctrl+Shift+A`, are refused as unsupported, with the supported list. Some can never be supported: `Ctrl+Shift+<letter>` sends the same byte as `Ctrl+<letter>`, and Enter, `Ctrl+J`, `Ctrl+M`, `Ctrl+O`, Tab and Escape are ordinary editing keys.
+  - **Errors.** An invalid or unsupported value makes the file invalid (CFG-8): `ben set ai-shortcut` refuses it and saves nothing, and a launch stops with the file's name, the value and the supported list. Ben never substitutes another key.
+  - **Conflicts.** Whether the user's Bash configuration binds the key is known only inside Bash, after `.bashrc` and `.inputrc` are read. The integration script then installs nothing for the key and tells Ben, which shows once, below the first prompt, that the AI shortcut is unavailable because the user's configuration binds it, and how to choose another. The key keeps passing to Bash unchanged, so the user's binding keeps working. Ben never overrides a user's binding.
+  - **When it applies.** Read at launch; a change takes effect when Ben is next started.
+  - **Shown to the user.** Messages and help that mention the AI shortcut name the configured key, not a fixed one.
+  - **Default.** Open (D-37). The documented default stays Alt+Enter until then.
 - **Proposed:** Typed settings structures (`HistoryLimits`, `RedactionPattern`, `KeyBindings` and others) with default values (default member initializers) live in the binary. A separate `ben-config` library waits until configuration code is substantial.
 - **Proposed:** `RedactionPattern` validates on construction: not empty, no line breaks, no control characters (RED-4). An invalid file is reported clearly (CFG-8).
 
