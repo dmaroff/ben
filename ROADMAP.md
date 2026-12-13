@@ -20,8 +20,8 @@ Ben is a C++23 application, built with CMake and tested with GoogleTest. Each li
 | Local embeddings | Implemented. Not used by the binary. |
 | AI request and reply types, `Provider` interface, local stand-in provider, `AnthropicProvider` | Implemented and tested. Used by the Chat preview. |
 | Bash in a PTY, session directory, integration script, session token, line access, core thread, prompt state | Implemented and tested. Chat's activation uses the command pipe; reading and replacing the line have no caller while placement is off. |
-| Chat preview (opt-in, `BEN_CHAT_PREVIEW=1`): `Ctrl+]` at the prompt, questions to Anthropic or the local stand-in, command choices, whole-command view, paging, input editing, conversation memory | Complete (approved 2026-12-10). Legacy and experimental since 2026-12-13 (D-23): kept, not extended, until D-29. Placing a command in Bash is off. |
-| Inline assistance (D-23): Alt+Enter asks from the Bash line, a thinking line, the first suggestion placed on the line, Alt+Up and Alt+Down cycle | Decided 2026-12-13. Not started. The next work, beginning with key verification (D-24). |
+| Chat preview (opt-in, `BEN_CHAT_PREVIEW=1`): `Ctrl+]` at the prompt, questions to Anthropic or the local stand-in, command choices, whole-command view, paging, input editing, conversation memory | Complete (approved 2026-12-10). Deferred since 2026-12-13 (D-32): kept in the code, not extended, and not current product behaviour, until D-29. Placing a command in Bash is off. |
+| Inline assistance (D-23): Alt+Enter turns a plain-language request on the Bash line into up to three commands; the machine fingerprint; a thinking line; the first command placed on the line; Alt+Up and Alt+Down cycle | Decided 2026-12-13, refined the same day (D-32 to D-34). Not started. The next work, beginning with key verification (D-24). |
 | Execution capture, history, Context Editor, scripts | Not started. |
 
 ### Libraries
@@ -60,9 +60,9 @@ Statuses: **Not Started**, **In Progress**, **Complete** (implemented, its tests
 | 13 | Shell | Core thread, bounded event channel, core-owned PTY writer | Complete | Events: `Queue` with capacity 64; `close()` releases blocked senders and receivers. Reader threads stop through an `eventfd` and are joined. |
 | 14 | Shell | Readline line access: read and replace requests, timeouts, suspension | Complete | Chat's activation writes its answers through it (`send_answer`). Read and replace requests have no caller while placing a command is off. |
 | 15 | Shell | Prompt state (`prompt` and `start` messages) and bracketed-paste tracking | Complete | |
-| 16 | Chat | Activation key and focus handoff (opt-in Chat preview) | Complete | Legacy since 2026-12-13 (D-23); the handoff is reused by inline assistance. Approved 2026-12-10. `Ctrl+]` with `BEN_CHAT_PREVIEW=1` only; without it the key stays readline's. In vi mode as well as emacs. |
-| 17 | Chat | Chat screen: questions, waiting line, replies, Escape and the key back to the shell, draft and conversation kept | Complete | Legacy since 2026-12-13 (D-23). Approved 2026-12-10. Chat Component Checkpoint 1 (2026-12-12, awaiting review): earlier turns are sent with each question, within 50,000 characters, in memory for the session (CHAT-2, CHAT-5). Added on purpose: cursor editing in the input (Left, Right, Home, End, Delete, Backspace and typing at the cursor), with sideways scrolling. Provider stopped and worker joined at exit. |
-| 18 | Chat | Command chooser, whole-command view, Page Up and Page Down | Complete | Legacy since 2026-12-13 (D-23). Approved 2026-12-10. Placing a command in Bash is off. |
+| 16 | Chat | Activation key and focus handoff (opt-in Chat preview) | Complete | Deferred since 2026-12-13 (D-32); the handoff is reused by inline assistance. Approved 2026-12-10. `Ctrl+]` with `BEN_CHAT_PREVIEW=1` only; without it the key stays readline's. In vi mode as well as emacs. |
+| 17 | Chat | Chat screen: questions, waiting line, replies, Escape and the key back to the shell, draft and conversation kept | Complete | Deferred since 2026-12-13 (D-32). Approved 2026-12-10. Chat Component Checkpoint 1 (2026-12-12, accepted 2026-12-13, deferred with the preview): earlier turns are sent with each question, within 50,000 characters, in memory for the session (CHAT-2, CHAT-5). Added on purpose: cursor editing in the input (Left, Right, Home, End, Delete, Backspace and typing at the cursor), with sideways scrolling. Provider stopped and worker joined at exit. |
+| 18 | Chat | Command chooser, whole-command view, Page Up and Page Down | Complete | Deferred since 2026-12-13 (D-32). Approved 2026-12-10. Placing a command in Bash is off. |
 | 19 | AI | Request and reply types, `Provider` interface, local stand-in | Complete | |
 | 20 | AI | `ApiKey`, model id rule | Complete | |
 | 21 | AI | Anthropic provider: streaming request, structured reply, errors, limits | Complete | Approved 2026-12-09. Used by Chat (rows 16 to 18). Compared with the reference on 3,136 offline cases (no difference) and 20 loopback scenarios (one difference: the wording of a malformed-response error). The shutdown delay of an outstanding request was settled in the Chat milestone with `stop()` (ARCHITECTURE, "Shutdown"). |
@@ -72,25 +72,27 @@ Statuses: **Not Started**, **In Progress**, **Complete** (implemented, its tests
 | 25 | `ben` program | Ben Setup: first-run detection, provider menu, hidden key entry, model discovery, family-ordered model menu, test request, saving, shell start | Complete | Approved 2026-12-11. Added on purpose: there is no reference behaviour to compare. Anthropic only; models are grouped by family, prices choose the highlight and are never shown. |
 | 26 | Shell | Prompt mark: `β` (or `-B` outside UTF-8 locales) before the Bash prompt, in `[appearance] hint_color` | Complete | Added on purpose (SH-11, CFG-9). Drawn by Ben's prompt hook; the colour follows the terminal's colour support. |
 | 27 | Shell | Model dialog: `Alt+M` shows the provider and model; `E` lists the models in SET-5 order; Enter saves and switches, Esc cancels | Complete | Added on purpose (SET-10, TEST-35); awaiting review. Drawn as a centred, bordered box on the alternate screen, re-centred on resize. A toast below the prompt confirms a chosen model. Always available, not behind the Chat preview, unless the user binds `\em`. No test request on selection. A question already sent finishes with its original provider. |
-| 28 | Inline | Key verification: what Konsole sends for Alt+Enter, Alt+Up and Alt+Down, and how bash and readline handle it in every keymap (ASK-10, D-24, TEST-40) | Not Started | Test-only. Decided 2026-12-13 (D-23), like rows 29 to 32. |
-| 29 | Inline | Asking: Alt+Enter recognized by Ben, translated, confirmed by bash with the line; the line sent as the question with the conversation (ASK-1 to ASK-4, ASK-9) | Not Started | |
-| 30 | Inline | Thinking: the question kept, the animated thinking line, every key discarded, cancel (ASK-5 to ASK-8) | Not Started | |
+| 28 | Inline | Key verification: what several terminals send for Alt+Enter, Alt+Up and Alt+Down, and how bash and readline handle it in every keymap; Alt+Enter never submitting the line (ASK-10, D-24, TEST-40) | Not Started | Test-only. Decided 2026-12-13 (D-23), like rows 29 to 34. |
+| 29 | Inline | Requesting: Alt+Enter recognized by Ben, translated, confirmed by bash with the line; the line sent with the instructions and the fingerprint, and nothing else (ASK-1 to ASK-4) | Not Started | |
+| 30 | Inline | Thinking: the request kept, the animated thinking line, every key discarded, cancel (ASK-5 to ASK-8) | Not Started | |
 | 31 | Inline | Acknowledged placement of the first suggestion, and the status when none can be placed (SUG-1, SUG-7 to SUG-9) | Not Started | |
 | 32 | Inline | The indicator, cycling with Alt+Up and Alt+Down, Enter removing the indicator (SUG-2 to SUG-6) | Not Started | |
+| 33 | Inline | Machine fingerprint: the five fields from `uname`, `os-release` and the startup Bash check, once per session (FP-1 to FP-6, TEST-41) | Not Started | |
+| 34 | AI | Command generation in `ben-ai`: the stateless request, the fixed instructions, the `{ status, commands, reason }` schema and its validation (AIR-1 to AIR-7, TEST-42) | Not Started | Reuses `AnthropicProvider`. |
 
 ## Requirement Coverage
 
 | Group | Status | Notes |
 |---|---|---|
 | SEC | Partial | The Chat preview shows AI replies, but nothing executes or places AI output: placement is off, and nothing is ever sent to Bash from Chat (SEC-1, SEC-3). The request has no `tools` field (SEC-4). Only the submitted question is sent. `CommandLine` is implemented (SH-7). `ben-ai` links neither `ben-shell` nor `ben-data`. The authorization types and placement from Chat are planned. |
-| ASK, SUG | Not started | Decided 2026-12-13 (D-23). Checklist rows 28 to 32. |
+| ASK, FP, SUG | Not started | Decided 2026-12-13 (D-23, D-33). ASK-9 withdrawn. Checklist rows 28 to 34. |
 | SH | Partial | SH-7 is met by `CommandLine`. The shell session, the session token, authenticated messages, prompt state and line access exist and are tested. Chat opens only at the prompt outside bracketed paste, and keys typed after `Ctrl+]` are held and never reach Bash (SH-4). Placement from Chat waits for Phase 4. The prompt mark is shown before the prompt (SH-11). `Alt+M` opens the model dialog under the same rules, and a binding of the user's own is kept. |
-| HIST | Schema only | The schema holds executions and their output. No capture, boundaries, sanitizing or retention. |
-| CHAT, CONV | Partial | CHAT-1 withdrawn (D-23). In the legacy opt-in preview: Chat opens at the prompt (CHAT-1, with `Ctrl+]`, not configurable yet); only the submitted question is sent, never shell context (CHAT-3); a reply may have no choices (CHAT-4); the conversation and draft are kept for the session while Chat opens and closes (CONV-1, CONV-2). Earlier questions and replies, with their command choices, are sent with each question within a 50,000-character budget, so the conversation goes on (CHAT-2, CHAT-5); nothing is stored, and there is no new-conversation or clear key (CONV-3, CONV-4). The `Chat` model must belong to the session (Decided). |
-| CTX, RED, AUTH | Not started | — |
-| AIR | Partial | Reply types keep the explanation and the command choices apart (AIR-1, AIR-3), with at most `kMaxChoices` choices; `AnthropicProvider` takes commands only from the schema's `choices` field. Chat treats replies as untrusted (AIR-4): characters `CommandLine` rejects are dropped from the text, each choice is checked as a `CommandLine` and an invalid one shows why it cannot be placed (CMD-6). Scripts (AIR-2) and the stored `AiResponse` model are planned. |
+| HIST | Schema only; deferred | The schema holds executions and their output. No capture, boundaries, sanitizing or retention. No consumer in the current scope (D-32). |
+| CHAT, CONV | Deferred (D-32) | CHAT-1 withdrawn. Implemented in the legacy opt-in Chat preview only: questions with no shell context, replies with or without choices, and conversation memory within a 50,000-character budget, kept for the session (CHAT-2 to CHAT-5, CONV-1, CONV-2). Kept in the code, not extended. Alt+Enter requests are stateless. |
+| CTX, RED, AUTH | Deferred (D-32, D-30) | — |
+| AIR | Partial | Revised for command generation (D-34): the success-or-unable schema and its validation are not started (AIR-1, AIR-2, AIR-5). Implemented for the legacy Chat preview, and reusable: commands taken only from a structured field (AIR-3), replies treated as untrusted (AIR-4), each command checked as a `CommandLine` (AIR-6), structured outputs and stop-reason handling in `AnthropicProvider`. |
 | CMD | Not started | `CommandLine` is the foundation. CMD-1 and CMD-7 revised for inline assistance (D-23). |
-| SCR, TMP | Not started | — |
+| SCR, TMP | Deferred (D-32, D-30) | — |
 | CFG | Partial | `$XDG_CONFIG_HOME/ben/settings.toml` (by default `~/.config/ben/settings.toml`) in TOML, with `ben get`, `ben set` and `ben --help` for `provider`, `default-model` and `api-key`, the key in the OS credential store (CFG-1, CFG-2, CFG-4, CFG-5, CFG-8), and the `[appearance]` table with `hint_color` for the prompt mark (CFG-9). Other settings (CFG-3, CFG-6) wait for Phase 9. |
 | SET | Complete | Ben Setup (SET-1 to SET-9), with TEST-29 to TEST-33. The model dialog (SET-10), with TEST-35. |
 | UI | Partial | The Chat preview is drawn on the alternate screen, so the shell's screen comes back unchanged. A static waiting line is shown while a reply is awaited, and waiting never blocks the shell or Chat (UI-5, without animation). At exit Ben stops the provider, restores the screen and the terminal's mode, and removes its private directory without waiting more than about a second (UI-12). There is no cancel key (UI-11). The compact pane needs a prototype. |
@@ -100,7 +102,7 @@ Statuses: **Not Started**, **In Progress**, **Complete** (implemented, its tests
 
 Each phase depends on the phases before it unless noted otherwise. The order delivers general questions before contextual troubleshooting, because general questions need no shell context and therefore no authorization workflow.
 
-**Reprioritized 2026-12-13 (D-23).** Inline assistance is the next work: Phase 2 now delivers asking from the Bash line, and Phase 4 suggestions on it. Phase 3's provider and conversation work is largely done. The Chat Component's presentation work, the old Phase 2, waits for D-29.
+**Reprioritized 2026-12-13 (D-23, D-32).** Ben is an intelligent Bash shell: command generation on the Bash line is the next work. Phase 2 now delivers requesting a command with Alt+Enter, and Phase 4 the suggestions on the line. Phase 3's provider work is done, and its conversation work is deferred. Phases 5 to 8 (history, editors, context authorization, scripts) are deferred until D-30 reconciles them with D-32.
 
 ### Phase 1 — Shell integration hardening
 
@@ -116,44 +118,47 @@ Goal: a safe, wired-in way to place text on the command line. No AI yet.
 6. The `prompt` message from `PROMPT_COMMAND`, and prompt-state tracking, including leaving `AtPrompt` when Bash accepts a command. Refuse to place a command unless `AtPrompt`. Define the activation gate as `AtPrompt` outside bracketed paste (SH-4, D-20). Hold user keys during line operations (SH-8, TEST-22).
 7. Harden `SessionDir`: generate unpredictable names from OS randomness and use exclusive `0600` creation for all regular session files, including the integration script (TMP-1, TMP-6, TEST-20). Reuse the existing token-file helper. Verify collisions or existing files and links cannot cause replacement.
 
-### Phase 2 — Inline asking (reprioritized 2026-12-13)
+### Phase 2 — Requesting a command with Alt+Enter (reprioritized 2026-12-13)
 
-Goal: ASK-1 to ASK-10. Alt+Enter at the Bash prompt sends the line as a question, and Ben waits safely. Design in ARCHITECTURE.md, "Inline assistance".
+Goal: ASK-1 to ASK-10, FP-1 to FP-6, AIR-1 to AIR-7. Alt+Enter at the Bash prompt sends the line, with the machine fingerprint, as a request for commands, and Ben waits safely. Design in ARCHITECTURE.md, "Inline assistance" and "Machine fingerprint".
 
-1. Key verification, test-only: the bytes Konsole sends for Alt+Enter, Alt+Up and Alt+Down, and readline's handling of them in every keymap (ASK-10, D-24, TEST-40).
-2. Alt+Enter in `Handoff`: recognized in one read at the prompt outside a paste, translated to a private sequence, with the Enter guard from the `Ctrl+Space` prototype. The integration script's ask binding, installed only without a user's own binding, and a handshake whose confirmation carries the line (ASK-1, ASK-2, SH-4).
-3. The question: checked as sendable, sent with the conversation's earlier turns, which move from `ChatPreview` into the core's session state (ASK-3, ASK-4, ASK-9, TEST-36).
-4. Thinking: the thinking line with animated dots, every key discarded, output still displayed, cancel (ASK-5 to ASK-8, TEST-37).
+1. Key verification, test-only: the bytes several terminals send for Alt+Enter, Alt+Up and Alt+Down, and readline's handling of them in every keymap, with no terminal preferred (ASK-10, D-24, TEST-40).
+2. The machine fingerprint, collected and formatted, unit-tested, sent nowhere yet (FP, TEST-41).
+3. Command generation in `ben-ai`: the stateless request, the fixed instructions, the schema and its validation, through a fake transport (AIR, ASK-3, TEST-42, D-35).
+4. Alt+Enter in `Handoff`: recognized in one read at the prompt outside a paste, translated to a private sequence, with the Enter guard from the `Ctrl+Space` prototype. The integration script's ask binding, installed only without a user's own binding, and a handshake whose confirmation carries the line. The request sent; the line checked as sendable (ASK-1 to ASK-4, SH-4, TEST-36).
+5. Thinking: the thinking line with its animated ellipsis, every key discarded, output still displayed, cancel (ASK-5 to ASK-8, TEST-37).
 
-**Moved to Later, waiting for D-29 (formerly Phase 2, "Chat Component shell and presentation"):** alternate-screen detection and the sequence watcher, the expanded and compact presentations with their prototype (D-1, D-1a), focus switching (UI-2, UI-6 to UI-8), and showing "the shell integration is unavailable" in Chat (SH-10). The overlay exists as the legacy Chat preview. Inline assistance must still report an unavailable integration on the row below the prompt.
+**Deferred, waiting for D-29 (formerly Phase 2, "Chat Component shell and presentation"):** alternate-screen detection and the sequence watcher, the expanded and compact presentations with their prototype (D-1, D-1a), focus switching (UI-2, UI-6 to UI-8), and showing "the shell integration is unavailable" in Chat (SH-10). The overlay exists as the legacy Chat preview. Inline assistance must still report an unavailable integration on the row below the prompt.
 
-### Phase 3 — AI integration and general questions
+### Phase 3 — AI integration (done) and general questions (deferred)
 
-Goal: CHAT-2 to CHAT-5 and CONV-1 to CONV-5 for general questions. Clearing context submissions is added in Phase 7. No `AuthorizedContext` type exists yet, so context cannot be sent.
+Goal, as first planned: CHAT-2 to CHAT-5 and CONV-1 to CONV-5 for general questions. **Deferred 2026-12-13 (D-32)**, apart from the provider work, which is done and is reused by Phase 2: the `Provider` interface, `AnthropicProvider` with streaming, structured outputs, stop reasons, limits and `stop()`, and the worker thread. Conversation memory is implemented in the legacy Chat preview and kept unchanged. Items 4 and 5 (chat models and repositories, the conversation lifecycle) wait for a possible later conversational feature, which is not designed now.
 
 1. The `ben-ai` library: `Provider` interface, recording fake, conversation request assembly (D-7 rules).
 2. The Anthropic client: streaming HTTPS request, event parsing, structured output schema, stop-reason handling, response validation.
 3. The AI worker thread: cancellation flag, retries for transient errors, events to the core thread, bounded shutdown (UI-5, UI-11, UI-12, TEST-28).
 4. Model changes: `Chat` belongs to the session, `Message` gets a timeline entry and status, `AiResponse` gets `ShellSuggestion`. Repositories for chats, messages and responses.
 5. Conversation lifecycle: continue, new conversation, clear messages, responses and associated message timeline entries (CONV-4, TEST-2). Phase 7 extends clear to context submission records (D-14).
-6. Activity indicator (the thinking line under inline assistance, Phase 2), and sanitized rendering of AI text (AIR-4). Response scrolling (UI-3) belongs to the legacy Chat preview.
+6. Activity indicator (the thinking line, Phase 2), and sanitized rendering of AI text (AIR-4).
 
 Dependencies: libcurl and nlohmann/json, decided for `ben-ai` (ARCHITECTURE, "C++ libraries").
 
 ### Phase 4 — Suggestions on the command line (reprioritized 2026-12-13)
 
-Goal: SUG-1 to SUG-9 and CMD-1 to CMD-7, under inline assistance (D-23).
+Goal: SUG-1 to SUG-9 and CMD-1 to CMD-7 (CMD-5 deferred), under inline assistance (D-23).
 
-1. Done in the legacy Chat preview, and reused: structured `choices`, at most three, enforced in Ben (AIR-1), each checked as a `CommandLine`.
+1. From Phase 2: the validated reply, at most three commands, each checked as a `CommandLine` (AIR-5, AIR-6).
 2. The acknowledged `place` request: the integration script's handler and `LineAccess`, with the expected line, the expiry and single-use request numbers, tested against real bash in every keymap and connected to no key (SUG-9, TEST-39). Its primitives were probed under D-21.
-3. Placing the first suggestion when a reply arrives; the status when none can be placed (SUG-1, SUG-7, SUG-8).
+3. Placing the first suggestion when a reply arrives; the status when none can be placed, with an `unable` reply's reason (SUG-1, SUG-7, SUG-8).
 4. The indicator and its hint, cycling with Alt+Up and Alt+Down, and Enter removing the indicator before Bash runs the line (SUG-2 to SUG-6, TEST-38).
-5. Rejected recommendations: explain why, and offer a script instead (CMD-6).
-6. Link the next execution to the suggestion when its text matches exactly.
+5. Rejected recommendations: say why when none can be placed (CMD-6).
+6. Deferred with HIST: link the next execution to the suggestion when its text matches exactly.
 
 The chooser, whole-command view and paging of the legacy Chat preview stay as they are. The D-21 plan (a reviewed-state chooser, `Ctrl+E` and Enter executing) is withdrawn: D-23 superseded it.
 
 ### Phase 5 — Execution capture and history
+
+**Deferred 2026-12-13 (D-32).** Kept as planned work, outside the current scope, until D-30 decides whether and how it returns under D-32.
 
 Goal: HIST-1 to HIST-10. Can run in parallel with Phases 2 to 4. It depends only on Phase 1.
 
@@ -164,6 +169,8 @@ Goal: HIST-1 to HIST-10. Can run in parallel with Phases 2 to 4. It depends only
 5. `HistoryLimits` defaults and eviction (HIST-4, TEST-5). Execution and output linking tests (TEST-4).
 
 ### Phase 6 — Text editing core
+
+**Deferred 2026-12-13 (D-32).** Kept as planned work, outside the current scope, until D-30 decides whether and how it returns under D-32.
 
 Goal: the shared, rendering-free text buffer. Independent of Phases 2 to 5.
 
@@ -176,6 +183,8 @@ Dependencies to discuss: grapheme segmentation and display width (utf8proc, alre
 
 ### Phase 7 — Context authorization and contextual troubleshooting
 
+**Deferred 2026-12-13 (D-32).** Kept as planned work, outside the current scope, until D-30 decides whether and how it returns under D-32.
+
 Goal: CTX, AUTH, CHAT-6, CHAT-7, CHAT-9 and CHAT-10. Needs Phases 3, 5 and 6.
 
 1. The `authorization` module typestates, with unit tests, `static_assert` checks and build tests that must fail to compile (TEST-10 to TEST-15, TEST-25).
@@ -187,6 +196,8 @@ Goal: CTX, AUTH, CHAT-6, CHAT-7, CHAT-9 and CHAT-10. Needs Phases 3, 5 and 6.
 7. Selecting executions from the chat (CHAT-9).
 
 ### Phase 8 — Script recommendations
+
+**Deferred 2026-12-13 (D-32).** Kept as planned work, outside the current scope, until D-30 decides whether and how it returns under D-32.
 
 Goal: SCR and TMP. Needs Phases 4 and 6.
 
@@ -225,9 +236,9 @@ The Chat milestone (rows 16 to 18) is Complete (approved 2026-12-10). Ben and th
 
 Ben Setup is Complete (approved 2026-12-11, checklist row 25): the settings file in `$XDG_CONFIG_HOME/ben/settings.toml`, and the interactive first run (SET-1 to SET-9).
 
-Chat Component Checkpoint 1, conversation memory, is Complete (accepted 2026-12-13). Work on `Ctrl+Space` and the separate Chat interface stopped on 2026-12-13 (D-23).
+Chat Component Checkpoint 1, conversation memory, is Complete (accepted 2026-12-13) and deferred with the Chat preview. Work on `Ctrl+Space` and the separate Chat interface stopped on 2026-12-13 (D-23, D-32).
 
-**Next:** inline assistance (D-23), in small checkpoints awaiting approval: key verification first (row 28, D-24), then asking, thinking, placement and cycling (rows 29 to 32). The end-to-end check in a real terminal (row 24) follows.
+**Next:** command generation on the Bash line (D-23), in small checkpoints awaiting approval: key verification first (row 28, D-24), then the fingerprint, the command-generation request and reply, requesting, thinking, placement and cycling (rows 29 to 34). The end-to-end check in a real terminal (row 24) follows.
 
 ## Decision Log
 
@@ -242,7 +253,7 @@ Chat Component Checkpoint 1, conversation memory, is Complete (accepted 2026-12-
 | — | Ben Setup runs on the first launch in a terminal when the provider, model or (except for `local`) key is missing; an unset provider counts as missing there, and still means Anthropic without a terminal. Nothing is saved before one test request works; then the settings file (changed values only), then the key (only a new one), with no rollback. Models are grouped by family (Fable, Mythos, Opus, Sonnet, Haiku, then others alphabetically), highest version first; an internal price table chooses the highlighted model, and prices are never shown (revised 2026-12-11). Anthropic is the only provider offered. | 2026-12-11 |
 | — | The model can be changed during a session with `Alt+M` (not `Ctrl+M`, which terminals send as Enter). Enter saves the highlighted model with no confirmation and no test request; replaced providers live until the session ends, so a question already sent finishes with its original model. `Alt+M` is bound in every keymap unless the user has bound `\em`, and starts a hold only when `ESC m` arrives in one read. | 2026-12-11 |
 | D-6 | Keep `ShellInteraction` as the session timeline. Entries are a `BashExecution` or a `Message`. | 2026-12-04 |
-| D-7 | Earlier AI responses may be resent as conversation history, and this is documented. Original captured context is never reattached without new authorization. | 2026-12-04 |
+| D-7 | Earlier AI responses may be resent as conversation history, and this is documented. Original captured context is never reattached without new authorization. Deferred 2026-12-13 (D-32): applies to the legacy Chat preview only; Alt+Enter requests are stateless. | 2026-12-04 |
 | D-8 | `Ctrl+R` redacts the selection or token immediately. Lines and blocks are selected with separate keys (`Ctrl+L`, `Ctrl+K`, `Shift` + movement). | 2026-12-04 |
 | D-10 | The unexecuted command line is captured context, and goes through the Context Editor. Revised 2026-12-13 by D-23: the line the user submits with Alt+Enter is sent as their question, authorized by that key for that one request. | 2026-12-04 |
 | D-14 | Clearing a conversation deletes its associated `ContextSubmission` records along with messages, responses and message timeline entries (CONV-4). Shell execution history follows HIST retention. | 2026-12-06 |
@@ -252,8 +263,12 @@ Chat Component Checkpoint 1, conversation memory, is Complete (accepted 2026-12-
 | D-19 | The proposed key map is the starting point, adjusted after use. | 2026-12-04 |
 | D-20 | Raw byte passthrough while the shell has focus. Ben recognizes its own keys only while bash is at its prompt, never while a program owns the terminal. Ben's own key decoding while its components have focus (library open). Extended 2026-12-13 by D-23: every key is discarded while a question asked with Alt+Enter is processing. | 2026-12-04 |
 | — | `ben-ai` library with no dependency on `ben-shell` or `ben-data`. Typestate authorization with restricted construction and duplication. Retries cannot bypass authorization. Sent context is exactly the reviewed text. `ShellSuggestion` replaces the recommendation fields. No AI tools, including provider-side tools. Unsafe command text is rejected. Secure private directories and file creation. Prompt-state tracking. Single PTY writer. Bash version detection. vi-mode bindings. `Chat` belongs to `Session`. Session token. | 2026-12-04 |
-| D-23 | **Inline assistance is Ben's primary interaction.** Alt+Enter at the Bash prompt sends the line as a question; Enter still submits to Bash. While the AI works, the question stays on the line, `Thinking, please wait...` animates beneath the prompt, and every key is discarded. The first suggestion that can be placed replaces the question, unexecuted, with `Suggestion 1 of <n>` beneath the prompt; Alt+Up and Alt+Down cycle, wrapping; Enter removes the indicator and Bash runs the line. Ben recognizes Alt+Enter itself and forwards a private sequence, so the chord never reaches Bash; Bash performs and acknowledges every replacement. Supersedes `Ctrl+Space` as the planned key and the separate Chat Component as the primary interface; the Chat preview is kept as legacy (D-29). Revises SH-4, SEC-6, CHAT-3, CHAT-10, CMD-1, CMD-7, UI-1, UI-4, UI-5, CFG-6 and D-10; withdraws CHAT-1; adds ASK and SUG. | 2026-12-13 |
-| D-21 | **Closed, superseded by D-23.** Ask from Bash was adopted in a revised form (Alt+Enter, not an opt-in, no Chat screen). Enter executing the reviewed command was rejected: Ben never submits a line. The probed `place` request and the line carried by the handshake are reused. | 2026-12-13 |
+| D-23 | **Inline assistance is Ben's primary interaction** (refined 2026-12-13). Alt+Enter at the Bash prompt sends the line, a plain-language request, for command generation only; Enter still submits to Bash. Each request is stateless: Ben's fixed instructions, the machine fingerprint (D-33) and the line, nothing else. While the AI works, the request stays on the line, `Thinking, please wait...` animates beneath the prompt, and every key is discarded. The reply (D-34) gives one to three ranked commands or a reason; the first command that can be placed replaces the request, unexecuted, with `Suggestion 1 of <n> · Alt+↑/↓ to cycle` beneath the prompt; Alt+Up and Alt+Down cycle, wrapping; Enter removes the indicator and Bash runs the line. Ben recognizes Alt+Enter itself and forwards a private sequence, so the chord never reaches Bash; Bash performs and acknowledges every replacement. Supersedes `Ctrl+Space` and the separate Chat Component. Revises SH-4, SEC-6, CHAT-3, CHAT-10, CMD-1, CMD-2, CMD-6, CMD-7, UI-1, UI-4, UI-5, CFG-6, AIR and D-10; withdraws CHAT-1 and ASK-9; adds ASK, FP and SUG. | 2026-12-13 |
+| D-32 | **Design principle: Ben is an intelligent Bash shell, not a conversational AI application wrapped around Bash.** Bash is the primary interface at all times; getting a command never needs a mode switch, a panel or a separate screen; dialogs and alternate-screen views are only for configuration. Conversation history, the Chat Component and general-purpose AI discussion are outside the current scope, and the Chat preview and conversation memory are kept in the code, not extended. Context troubleshooting, scripts and their editors are deferred until D-30 reconciles them with this principle. | 2026-12-13 |
+| D-33 | **Machine fingerprint.** Exactly: operating system, distribution and version (`os-release` `NAME` and `VERSION_ID`), kernel version, CPU architecture (all three from `uname(2)`), and the Bash version from the startup check. No CPU model, user name, host name, network details, environment, history, output or directory information. Collected once per session with no new subprocess, each value bounded and checked, `unknown` when unreadable, sent only with an Alt+Enter request. | 2026-12-13 |
+| D-34 | **Command-generation reply.** Structured outputs with `{ status: success \| unable, commands: [{ command, description }], reason }`: one to three commands, best first, or a reason. Ben validates the schema itself and rejects a reply that breaks it, including more than three commands; each command must pass `CommandLine`; neither check is taken as proof that a command is correct or safe; nothing is executed. Reuses `AnthropicProvider`. The legacy Chat preview keeps its own schema. | 2026-12-13 |
+| D-31 | **Closed 2026-12-13 (D-32).** Keys for a new conversation and for clearing it: moot, as Alt+Enter requests are stateless and conversations are deferred. | 2026-12-13 |
+| D-21 | **Closed, superseded by D-23.** Ask from Bash was adopted in a revised form (Alt+Enter, for command generation, not an opt-in, no Chat screen). Enter executing the reviewed command was rejected: Ben never submits a line. The probed `place` request and the line carried by the handshake are reused. | 2026-12-13 |
 | — | `Ctrl+Space` is no longer planned. A test-only prototype (2026-12-12) made it reliable by translating NUL into a private sequence, but the work stopped when D-23 changed the interaction. The translation technique carries over to Alt+Enter. | 2026-12-13 |
 
 ## Open Decisions
@@ -267,14 +282,15 @@ Chat Component Checkpoint 1, conversation memory, is Complete (accepted 2026-12-
 | D-11 | Show AI text as it streams, or only when complete. | Only when complete, at first. Streaming transport is already decided. | Phase 3 |
 | D-13 | Script interpreters other than bash. | Bash only, at first. | Phase 8 |
 | D-15 | Embedding vector encoding, several sessions per process. | Unchanged. | When needed |
-| D-24 | Do Alt+Enter, Alt+Up and Alt+Down arrive distinctly in Konsole, bash and readline, in every keymap, alone and after text, and is any taken first by the terminal, the desktop or an input method? Which encodings to accept (`ESC [ 1 ; 3 A` or `ESC ESC [ A`). | Test-only probe in Konsole and a PTY before any implementation; other terminals and macOS later. | Phase 2, step 1 |
-| D-25 | Where the reply's explanation, and a reply with no command, are shown under inline assistance. | Open. Options: a short status line beneath the prompt, a key that shows the full reply, or the legacy Chat preview. | Phase 4 |
-| D-26 | The key that cancels a question while it is processing (UI-11, ASK-8). | `Ctrl+C` or Esc, the question kept on the line. Every other key is discarded. | Phase 2, step 4 |
+| D-24 | Can Alt+Enter, Alt+Up and Alt+Down be reliably distinguished in standard terminals, in bash's three keymaps, alone, after text and split across reads? Is any taken first by a terminal, the desktop or an input method? Which encodings to accept (`ESC [ 1 ; 3 A` or `ESC ESC [ A`)? Above all: can Alt+Enter ever submit the line to Bash? | A test-only probe in a PTY and in the terminals available (xterm, VTE, Konsole, kitty, Alacritty, WezTerm, `tmux`, `screen` as practical), no terminal preferred, before any implementation. macOS later. | Phase 2, step 1 |
+| D-25 | Whether a suggestion's description is shown, and where: in the indicator row, on demand, or not at all. The reason of an `unable` reply is shown in the status row (SUG-7). | Not at first: the indicator stays `Suggestion <i> of <n> · Alt+↑/↓ to cycle`. Revisit after use. | Phase 4 |
+| D-26 | The key that cancels a request while it is processing (UI-11, ASK-8). | `Ctrl+C` or Esc, the request kept on the line. Every other key is discarded. | Phase 2, step 5 |
 | D-27 | What ends cycling after a suggestion is placed: editing the line, moving the cursor, output, a resize. Whether Alt+Up and Alt+Down replace a line the user has edited. Whether Alt+Enter works at a continuation prompt. | The first edit ends cycling and removes the indicator; Alt+Up and Alt+Down then go to Bash. No Alt+Enter at a continuation prompt, which bash does not report. | Phase 4 |
 | D-28 | A guard against a reflex Enter just after a suggestion is placed. | Consider discarding Enter, `Ctrl+J` and `Ctrl+O` for about 300 to 500 ms after placement. Weigh it against D-23's "Enter runs the line" and against surprise. | Phase 4 |
-| D-29 | What to retain of the legacy Chat preview: remove it, keep it as a place to read full replies (see D-25), or keep it for longer conversations. Whether it shares the session's conversation. | Decide after inline assistance is in use. | After Phase 4 |
-| D-30 | How contextual troubleshooting (CHAT-6 to CHAT-10, the Context Editor) is started under inline assistance. | Open. | Phase 7 |
-| D-31 | Keys for starting a new conversation and clearing it under inline assistance (CONV-3, CONV-4). | Open. | Phase 3 |
+| D-29 | Whether to remove the deferred Chat preview and its conversation memory from the code, or keep them for a possible later conversational feature, for example a dedicated Ben command (not designed now). | Keep them, unchanged and off by default, until command generation is in use; then decide. | After Phase 4 |
+| D-30 | Whether contextual troubleshooting (CHAT-6 to CHAT-10, CTX, RED, AUTH), scripts (SCR, TMP) and their full-screen editors return, and how, under D-32, which keeps alternate-screen views for configuration. | Open. | Before any of Phases 5 to 8 |
+| D-35 | Where command generation sits in `ben-ai`: a second `Provider` method (for example `generate_commands`) beside `reply`, with its own request and reply types, reusing the transport, streaming and stop, so the deferred chat path is left untouched; or replacing the chat request. | A second method and its own types; `LocalStandIn` returns fixed commands. Needs approval as an interface change. | Phase 2, step 3 |
+| D-36 | How the user inspects the exact fingerprint sent from their machine (FP-5). | A `ben fingerprint` command that prints the block exactly as sent, reading no settings and sending nothing. | Phase 2, step 2 |
 
 ## Risks and Limitations
 
@@ -284,6 +300,8 @@ Chat Component Checkpoint 1, conversation memory, is Complete (accepted 2026-12-
 | Trigger keys reaching a running program | Unwanted input to `vim` or another program. | Prompt state, single PTY writer (Phase 1). |
 | Enter pressed twice, or held, around asking | The placed command runs before review. | Under D-23, every key typed while a question is processing is discarded, never replayed, and placement needs no key (CMD-7, ASK-6, SUG-8). An Enter pressed after placement is the user's; a short guard is open (D-28). |
 | Alt+Enter reaching Bash as `ESC` and `CR` | In vi-insert, readline takes `ESC` as leaving insert mode and `CR` as accept-line, so the question would run as a command. | Ben recognizes the chord itself in one read and never forwards it; it forwards a private sequence instead. Separate reads are a person's Escape and Enter, forwarded as typed. Verified before use (D-24). |
+| The fingerprint revealing more than intended | Identifying details leave the machine. | Five fixed fields in a fixed type; the host name, user name and other `os-release` keys never read into it; values bounded and checked; documented for the user (FP, D-33). The kernel and distribution versions are sent, which the user is told. |
+| A malformed or hostile reply | Wrong or dangerous text offered as a command. | Schema validation in Ben, `CommandLine` on every command, nothing executed, the user reviews and decides (AIR-5 to AIR-7). |
 | Alt keys differing between terminals | A key does nothing, or a terminal takes it (full screen, input methods; Option on macOS). | Verification per terminal (D-24, ASK-10). Configurable keys (CFG-6). |
 | A replacement acting late or on the wrong line | A command placed over text the user typed, or into a program. | Bash performs and acknowledges each replacement only at its prompt, over the expected line, once, before expiry (SUG-9). Unacknowledged placements are reported, never retried. |
 | Instructions injected into shell output | The AI recommends something harmful. | Context is data, not instructions. No tools. Mandatory preview. Never executed. |
@@ -292,7 +310,7 @@ Chat Component Checkpoint 1, conversation memory, is Complete (accepted 2026-12-
 | Captured text placed in a plain user message by a code mistake | Unauthorized sending. | Dependency boundary. Tests with the recording provider (TEST-14). Code review. |
 | Request fails or is cancelled after transmission begins | The provider may have received context. | Keep an honest `ContextSubmission` record of possible disclosure (AUTH-12). |
 | An AI request outstanding when Ben exits | Exit could wait up to 120 s for the request's worker thread. | Settled in the Chat milestone: Ben calls `AnthropicProvider::stop()` before joining the worker, so a request ends within about a second. The local stand-in is not stopped and finishes its one-second pause. Stopping during a name lookup is untested, since it would need a real network. |
-| AI responses quoting earlier context | That text is sent again with later turns. | Documented (CONV-8). New conversation or clear removes it. |
+| AI responses quoting earlier context | That text is sent again with later turns. | Documented (CONV-8). New conversation or clear removes it. Deferred with conversations (D-32): Alt+Enter sends no earlier turns. |
 | Partial scroll regions on some terminals | Lines may miss the scrollback while the compact pane is open. | Prototype checklist. Overlay as fallback. |
 | Programs that reset the terminal | Compact pane disturbed. | Sequence watcher repairs it. |
 | Blocking HTTP reads | Slow cancellation. | Cooperative check between stream events. Immediate logical cancellation. |

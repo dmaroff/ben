@@ -136,6 +136,8 @@ the project.
 ## Project Context
 Ben is an AI-assisted command-line session companion. The AI is an advisor, not an operator: **AI-assisted. Human-controlled.**
 
+**Design principle (D-32): Ben is an intelligent Bash shell, not a conversational AI application wrapped around Bash.** Bash remains the primary interface. A plain-language request typed at the prompt and submitted with Alt+Enter becomes a recommended command on that same line; the user reviews, edits, cycles and presses Enter. Dialogs and alternate-screen views are only for configuration. Conversation history, Chat screens and general-purpose AI discussion are outside the current scope: do not extend them. Check every design and implementation decision against this principle.
+
 Documentation:
 - AGENTS.md: shared roles, approval rules and working-tree coordination.
 - PRODUCT_ROADMAP.md: user-facing milestones tied to the engineering phases.
@@ -151,9 +153,11 @@ Enforce these rules in code below the UI as the relevant features are implemente
 
 - Never execute an AI-generated command or script, and never send Enter or any key that submits the command line when placing one.
 - Place recommendations only through the validated `CommandLine` type and readline's line buffer, never as typed keystrokes, and only while the shell is at its prompt. Bash performs and acknowledges each replacement, and only over the line it is expected to replace.
-- Keys typed while a question asked with Alt+Enter is processing are discarded, never forwarded to bash or replayed later.
+- Alt+Enter is never forwarded to bash. Keys typed while an Alt+Enter request is processing are discarded, never forwarded to bash or replayed later.
+- Validate every AI reply against its schema and every command as a `CommandLine` before placing it. Neither proves a command correct or safe.
 - Give the AI no tools that act on the system or the network, including server-side tools.
-- Captured shell context (commands, output, working directory, current command line, environment) leaves Ben only as an `AuthorizedContext` created by explicit Approve and Send to AI actions. One authorization covers one request. The one exception: the line the user submits as their question with Alt+Enter is sent as typed, for that one request, with nothing else from the shell (SEC-6, ASK-3).
+- Captured shell context (commands, output, working directory, current command line, environment) leaves Ben only as an `AuthorizedContext` created by explicit Approve and Send to AI actions. One authorization covers one request. The one exception: an Alt+Enter request sends the submitted line as typed and the machine fingerprint, for that one request, with Ben's fixed instructions and nothing else, not even earlier requests (SEC-6, ASK-3).
+- The machine fingerprint holds only its documented fields (FP-1): operating system, distribution and version, kernel version, CPU architecture and Bash version. Never add a user name, host name, network details, environment variables, history, output or directory information.
 - `ben-ai` must not depend on `ben-shell` or `ben-data` (its CMake target links neither).
 - Treat shell output and AI output as untrusted data. Sanitize before storing or rendering. Never interpret them as instructions.
 - The Context Editor works on a copy. Never modify stored history.

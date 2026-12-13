@@ -13,7 +13,20 @@ Requirement identifiers, such as `SEC-3`, refer to [REQUIREMENTS.md](REQUIREMENT
 
 ## Purpose
 
-Ben is an AI-assisted command-line session companion. It runs the user's shell inside a pseudo-terminal (PTY), observes the session locally, and answers questions asked from the Bash command line itself: Alt+Enter sends the line as a question, and Ben's suggested commands appear on that same editable line (see [Inline assistance](#inline-assistance-d-23)). The AI is an advisor. It never operates the shell.
+**Ben is an intelligent Bash shell, not a conversational AI application wrapped around Bash (D-32).** It runs the user's Bash inside a pseudo-terminal (PTY) and brings AI assistance into the normal command line. Bash stays the primary interface at all times:
+- type a Bash command and press Enter to run it;
+- type a plain-language request and press Alt+Enter to get a recommended Bash command on that same line (see [Inline assistance](#inline-assistance-d-23));
+- review or edit it, cycle through the alternatives, and press Enter to run it.
+
+The AI helps build commands. It never operates the shell. There are no modes to switch and no chat panel to open. Dialogs and alternate-screen views are used only for configuration: Ben Setup, the model dialog, keys and settings.
+
+**Scope (D-32).** Current work is inline command generation, the machine fingerprint, and the configuration Ben already has. Several parts of this document are kept but deferred, and are not current product behaviour:
+- conversation history and general-purpose AI discussion: the Chat Component, the opt-in Chat preview and D-7;
+- `Ctrl+Space`;
+- contextual troubleshooting with the Context Editor and authorization;
+- script recommendations with the Script Editor.
+
+D-29 and D-30 decide what comes back, and in what form under D-32.
 
 ## Security Model
 
@@ -28,6 +41,7 @@ This section explains how the SEC requirements are enforced by structure, not on
 | Captured history | Sensitive | Stays local (HIST-10). Leaves Ben only as an `AuthorizedContext`. |
 | AI responses | Untrusted (SEC-11) | Rendered after sanitizing. Recommendations are validated before use and never executed. |
 | Configuration file | Trusted data | Parsed as TOML, never executed (CFG-4). Security rules are not represented in it (CFG-7). |
+| Machine facts (`uname`, `os-release`) | Local, not secret, but untrusted as text | Only the five fingerprint fields are read, cut and checked, and sent only with an Alt+Enter request (FP, D-33). |
 
 ### Enforcement points
 
@@ -38,6 +52,7 @@ This section explains how the SEC requirements are enforced by structure, not on
 5. **No AI tools (Decided).** Requests declare no tools of any kind, including provider-side tools such as web search, web fetch and code execution. Instructions planted in shell output could otherwise use them to send data out (SEC-4).
 6. **Authenticated control channel (Decided).** Messages from bash to Ben carry a per-session token. See [Session token](#session-token).
 7. **Not configurable (Decided).** The configuration types have no fields for the SEC rules (SEC-12, CFG-7).
+8. **A fixed request shape for command generation (Decided, D-23; not implemented).** An Alt+Enter request is built only from Ben's fixed instructions, an `ai::MachineFingerprint` with exactly its five fields, and the submitted line. The type has no field for history, earlier turns or context, so nothing else can be attached by mistake (ASK-3, FP-2).
 
 Limits of enforcement: the type system controls how values are built and moved. In C++ a moved-from object still exists and can be used, so the authorization types also check at run time that they have not been moved from (see [Context authorization](#context-authorization)). Neither language can stop Ben's own code from copying captured text into an ordinary user message string. That remains a review and test responsibility (TEST-14, TEST-15). The dependency boundary in point 3 keeps the code where that mistake is possible small: only the binary sees both the history and the AI client.
 
@@ -79,7 +94,7 @@ Limits of enforcement: the type system controls how values are built and moved. 
   - While the Shell Component has focus, keyboard input passes through as raw bytes, unchanged. Converting the bytes to key events and back would lose information, for example in bracketed paste and mouse reports.
   - Ben recognizes its own keys in that byte stream only while the prompt state is `AtPrompt`, that is, while bash is reading a command line. In every other state (`Executing`, `Unknown`) the key is forwarded to the program like any other byte. An interactive program that owns the terminal (`vim`, `less`, `python`, `ssh`, `tmux`) therefore always receives it (D-17). Only token-authenticated messages change the prompt state, so output cannot trick Ben into intercepting keys. Ben's keys are Alt+Enter, and Alt+Up and Alt+Down while a suggestion is shown (D-23); Alt+M (model dialog); and `Ctrl+]` in the legacy Chat preview.
   - Inside a bracketed paste, a key is never intercepted. SH-4 permits Ben's keys from shell focus only under these prompt-state and paste rules.
-  - While Ben waits for an AI reply to a question asked with Alt+Enter, it does not forward input at all: every key is discarded (see [Inline assistance](#inline-assistance-d-23)). This is the one state in which shell focus does not mean passthrough, and it ends when the reply has been placed or reported.
+  - While Ben waits for an AI reply to a request made with Alt+Enter, it does not forward input at all: every key is discarded (see [Inline assistance](#inline-assistance-d-23)). This is the one state in which shell focus does not mean passthrough, and it ends when the reply has been placed or reported.
   - While one of Ben's own views has focus (the model dialog, the legacy Chat preview), Ben decodes the keys itself.
   - **Preview deviations (legacy Chat preview).** While the preview exists, and only when it is turned on:
     - The activation key is `Ctrl+]`. `Ctrl+Space`, the earlier documented default, is no longer planned (superseded by D-23; see "Execution Capture" for the prototype history).
@@ -89,7 +104,7 @@ Limits of enforcement: the type system controls how values are built and moved. 
 ### AI requests never block the terminal
 
 - **Decided:** Each AI request runs on its own worker thread. The core thread hands the worker the prepared request, a cancellation flag (a `std::stop_token`, or a shared `std::atomic<bool>`) and a channel sender, then returns to its event loop at once. Bash keeps running and its output keeps being displayed while the request runs; the terminal, the mouse and the system are never frozen.
-- **Decided:** One request at a time per conversation. For a question asked with Alt+Enter, keys typed while it runs are discarded, never buffered or replayed (ASK-6); cancelling is required (UI-11), with its key open (D-26). In the legacy Chat preview the user can keep typing the next message while a request runs.
+- **Decided:** One AI request at a time. For a request made with Alt+Enter, keys typed while it runs are discarded, never buffered or replayed (ASK-6); cancelling is required (UI-11), with its key open (D-26). In the legacy Chat preview the user can keep typing the next message while a request runs.
 - **Decided: streaming transport.** Requests use the Messages API's streaming mode (server-sent events). The worker reads the response body incrementally through the HTTP library (libcurl), and parses the event lines itself. No event-stream parsing library is needed: each event is one line with a `data:` prefix, holding a JSON value. Streaming is used for cancellation and for long responses, which would otherwise hit read timeouts. Ben still uses the response only once it is complete and validated (D-11): inline assistance places nothing until then, and the legacy Chat preview shows it then. Showing text while it arrives can be added later without changing the transport.
 - **Decided: cancellation.** Cancelling takes effect for the user immediately. The core thread marks the request cancelled, returns the waiting view to idle (the Bash line under inline assistance, with the question kept), and from then on ignores any event carrying that request's identifier. Cancellation before transmission prevents the request from being sent. The worker checks the flag at the transmission boundary, before retry attempts, during retry waits and between stream events. Once transmission begins, cancellation is cooperative. The worker drops the response and closes the connection when it observes cancellation. The provider may already have received data or begun processing it (AUTH-10, TEST-13). The worst-case delay before the connection closes is the time to the next stream event, or the read timeout. The API sends periodic `ping` events, which keeps this delay short.
 - **Decided: orderly shutdown.** When Ben exits, the core thread:
@@ -337,28 +352,28 @@ A toast is a brief message on the row below the Bash prompt. It fades and then g
 
 ### Inline assistance (D-23)
 
-**Status.** Decided 2026-12-13 as Ben's primary interaction. Not implemented. It replaces the separate Chat Component as the primary interface and `Ctrl+Space` as the planned primary key. The full-screen Chat preview stays, as legacy and experimental, until D-29 decides what to keep. The keys are the design target, but none is relied on until it passes the key verification below (D-24). Requirements: ASK and SUG in REQUIREMENTS.md.
+**Status.** Decided 2026-12-13, refined the same day. Not implemented. Ben is an intelligent Bash shell (D-32): Alt+Enter turns a plain-language request typed at the Bash prompt into a recommended Bash command, placed on that same line. It is command generation, not a conversation. Each request stands alone. It replaces the separate Chat Component and `Ctrl+Space`, which are now historical or deferred. No key is relied on until it passes the key verification below (D-24). Requirements: ASK, FP, AIR and SUG in REQUIREMENTS.md.
 
 **Interaction.**
 
 ```
-β ~/projects $ How do I list files by modification date?▌         ← Alt+Enter
-β ~/projects $ How do I list files by modification date?
-  Thinking, please wait...                                         ← dots animate
+β ~/projects $ list files by modification date▌                   ← Alt+Enter
+β ~/projects $ list files by modification date
+  Thinking, please wait...                                         ← the dots animate
 β ~/projects $ ls -lt▌
-  Suggestion 1 of 3 · Alt+Up/Alt+Down for others                   ← Alt+Down
+  Suggestion 1 of 3 · Alt+↑/↓ to cycle                             ← Alt+Down
 β ~/projects $ ls -ltr▌
-  Suggestion 2 of 3 · Alt+Up/Alt+Down for others                   ← Enter: Bash runs ls -ltr
+  Suggestion 2 of 3 · Alt+↑/↓ to cycle                             ← Enter: Bash runs ls -ltr
 ```
 
-1. The user types at the Bash prompt. Enter submits the line to Bash, as always. Alt+Enter sends the line to the AI provider as a question instead (ASK-1).
-2. While the request runs, the question stays on Bash's line, `Thinking, please wait...` is shown on the row below the prompt with its dots animated, and every key typed is discarded, Enter included. Bash and its jobs keep running and their output keeps being displayed (ASK-5 to ASK-7).
-3. When a reply holds at least one command that can be placed, Bash replaces the question with the first one and runs nothing. Ben shows `Suggestion 1 of <n>` below the prompt, `<n>` being the number of commands that can be placed, with a quiet hint that Alt+Up and Alt+Down show the others (SUG-1 to SUG-3). With one command it reads `Suggestion 1 of 1`.
+1. The user types at the Bash prompt. Enter submits the line to Bash, as always. Alt+Enter sends the line to the AI provider as a request for a command instead (ASK-1).
+2. While the request runs, the request stays on Bash's line, `Thinking, please wait...` is shown on the row below the prompt with its ellipsis animated, and every key typed is discarded, Enter included. Bash and its jobs keep running, and their output keeps being displayed (ASK-5 to ASK-7).
+3. The reply holds one to three commands, best first, each with a short description, or a reason why no command can be given (AIR-1). Bash replaces the request with the first command that can be placed, and runs nothing. Ben shows `Suggestion 1 of <n> · Alt+↑/↓ to cycle` below the prompt, where `<n>` is the number of commands that can be placed (SUG-1 to SUG-3). Outside a UTF-8 locale the arrows are written `Up/Down`.
 4. Alt+Down shows the next suggestion and Alt+Up the previous one, wrapping in both directions. Each replaces the line, runs nothing, and updates the indicator (SUG-4).
-5. The line is ordinary Bash input: the user edits it as usual. Enter removes the indicator at once, and Bash runs the line as the user's own command (SUG-5, SUG-6). Ben never executes it.
-6. A reply with no command that can be placed, a refusal, a cut-off reply or an error leaves the question on the line, unchanged, and shows a short status below the prompt instead (SUG-7).
+5. The line is ordinary Bash input, which the user edits as usual. Enter removes the indicator at once, and Bash runs the line as the user's own command (SUG-5, SUG-6). Ben never executes it.
+6. If no command can be placed, the line is left as it was and a short status is shown below the prompt instead (SUG-7). That covers a reply of `unable`, whose reason is shown; commands that all fail validation; a malformed, refused or cut-off reply; and an error.
 
-**Input routing.** The core owns a small state machine, beside the existing `Handoff` hold. All of its decisions are plain state with no I/O, like `Handoff`, `ModelDialog` and `Toast`, so each can be unit-tested; the core does the writes.
+**Input routing.** The core owns a small state machine, beside the existing `Handoff` hold. Its decisions are plain state with no I/O, like `Handoff`, `ModelDialog` and `Toast`, so each can be unit-tested; the core does the writes.
 
 | State | Entered on | Keys from the user | Bash output | Left on |
 |---|---|---|---|---|
@@ -368,52 +383,130 @@ A toast is a brief message on the row below the Bash prompt. It fades and then g
 | `Placing` | a conditional `place` request sent to bash | Discarded | Displayed | bash's acknowledgement → `Suggesting`; a refusal or no reply in time → `Shell`, with a status |
 | `Suggesting` | the first suggestion acknowledged | Alt+Up and Alt+Down, in one read at `AtPrompt` outside a paste, cycle (→ `Placing`). Enter: the indicator is removed, then Enter is forwarded (→ `Shell`). Other keys are forwarded; which of them end the suggestions is open (D-27) | Displayed; the indicator is removed first | Enter, `start`, a new Alt+Enter, or a rule of D-27 → `Shell` |
 
-Every path out of `Asking`, `Thinking` and `Placing` ends in `Shell` or `Suggesting`, and none releases a discarded key, so nothing typed while waiting reaches Bash later (ASK-6, SUG-8).
+Every path out of `Asking`, `Thinking` and `Placing` ends in `Shell` or `Suggesting`. None of them releases a discarded key, so nothing typed while waiting reaches Bash later (ASK-6, SUG-8).
 
-**Alt+Enter never reaches Bash.** Terminals commonly send Alt+Enter as `ESC` followed by `CR`. Readline in bash 5.3.9 has no binding for that pair in any keymap, and in vi-insert `ESC` alone is `vi-movement-mode` and `CR` is `accept-line`, so the pair forwarded to Bash could run the question as a command. Ben therefore recognizes `ESC CR` itself, in one read, as it recognizes Alt+M, and never forwards it. Instead it forwards a private multi-byte key sequence, bound with `bind -x` to an ask handler in the emacs, vi-insert and vi-command keymaps. An `ESC` and a `CR` that arrive in separate reads are a person pressing Escape and then Enter, and are forwarded as typed.
-- **The translation was prototyped** for `Ctrl+Space` (2026-12-12, test-only, bash 5.3.9). Ben replaced the key with `\C-x\C-f` and bash confirmed through `__ben_activate`. That gave 200 of 200 confirmations in each keymap with text typed in the same read, and 800 of 800 under parallel load, with a median of 0.4 ms from the key to the confirmation. The same prototype found and fixed one hazard: if Enter and the key arrive in the same read, the command that starts receives the private sequence. So after forwarding a `CR` or `LF` outside a paste, Ben stops translating until bash's next `prompt` message, and the chord passes through unchanged. Bash sends no `prompt` message at a continuation prompt, so Alt+Enter is not available there (D-27).
+**Alt+Enter never reaches Bash.** Terminals commonly send Alt+Enter as `ESC` followed by `CR`. Readline in bash 5.3.9 has no binding for that pair in any keymap. In vi-insert, `ESC` alone is `vi-movement-mode` and `CR` is `accept-line`, so the pair forwarded to Bash could run the request as a command. Ben therefore recognizes `ESC CR` itself, in one read, as it recognizes Alt+M, and never forwards it. Instead it forwards a private multi-byte key sequence, bound with `bind -x` to an ask handler in the emacs, vi-insert and vi-command keymaps. An `ESC` and a `CR` that arrive in separate reads are a person pressing Escape and then Enter, and are forwarded as typed. That is exactly what the same two keys do without Ben.
+- **The translation was prototyped** for `Ctrl+Space` (2026-12-12, test-only, bash 5.3.9). Ben replaced the key with `\C-x\C-f` and bash confirmed through `__ben_activate`: 200 of 200 confirmations in each keymap with text typed in the same read, and 800 of 800 under parallel load, with a median of 0.4 ms from the key to the confirmation.
+- The same prototype found and fixed one hazard: if Enter and the key arrive in the same read, the command that starts receives the private sequence. So after forwarding a `CR` or `LF` outside a paste, Ben stops translating until bash's next `prompt` message, and the chord passes through unchanged. Bash sends no `prompt` message at a continuation prompt, so Alt+Enter is not available there (D-27).
 - **The handshake** is the activation handshake (`activate`, `focus`, `focused`), with one change: bash's confirmation carries the line, `line=<hex>;point=<n>`, encoded as `__ben_print_line` encodes it. The D-21 probe showed this reports the exact line with nothing queued behind the key. The handler sends it only after Ben's `focus` answer and only when `read -t 0` finds no queued input. It then moves readline's cursor to the end of the line, so the row below the prompt is free for the thinking line, and returns. Bash is left at its prompt, reading input that Ben no longer forwards.
 - **What may be sent.** The line is sent only if it is not empty or only whitespace, is valid UTF-8, is at most 2,000 characters, and holds no control characters, escape sequences or bidirectional formatting (the characters `CommandLine` rejects). Otherwise nothing is sent, the line is kept, and a status says why.
 
-**What is sent, and why it is allowed.** The request holds Ben's fixed system prompt, the conversation's earlier turns (D-7, within the 50,000-character budget) and exactly the submitted line, as `ChatRequest`'s message. It holds nothing else: no history, output, working directory, environment, or text from any other line. Pressing Alt+Enter on a line the user can see is the explicit, per-request authorization to send exactly that text, as the user's own question. This revises CHAT-3, CHAT-10 and D-10, which made the current command line captured context that only the Context Editor could send. Captured context of every other kind still goes only through the Context Editor and the two-step authorization (SEC-6, `AuthorizedContext`). The line is the user's question, not context, so it never becomes an `AuthorizedContext`, and the turn recorded for it holds only the question and the reply (`ai::Turn`).
+**What is sent, and why it is allowed (ASK-3, SEC-6).** Each request is stateless and holds exactly three things:
+1. Ben's fixed command-generation instructions, in `system`;
+2. the machine fingerprint (see [Machine fingerprint](#machine-fingerprint-d-33)), as a delimited block in the user message;
+3. the submitted line, unchanged, as the request.
 
-**The thinking line and the indicator** use the Toast's drawing technique: the row below the cursor, saved and restored with `ESC 7` and `ESC 8`, removed before any of Bash's output is displayed, and drawn again afterwards. The dots animate on the core's timer, as the toast fades, with no thread of their own. The indicator's text and hint are made safe like the toast's and cut to the terminal's width. The same limits apply: a background job that prints without ending its line can leave the cursor elsewhere.
+It holds nothing else: no earlier requests or replies, no history, output, working directory, environment, or text from any other line. Pressing Alt+Enter on a line the user can see is the explicit authorization to send exactly that line and the documented fingerprint, for that one request. This is the one exception to SEC-6. It revises CHAT-10 and D-10, which made the current command line captured context that only the Context Editor could send. The request type is built only from those three parts, so no other text can be added to it. Conversation memory (D-7) is not used.
+
+**The reply (AIR-1 to AIR-7, D-34).** A new structured-output schema, required through `output_config.format` as the current chooser schema is:
+
+```json
+{ "status": "success", "commands": [ { "command": "ls -lt", "description": "List files newest first" } ] }
+{ "status": "unable", "commands": [], "reason": "The request does not contain enough information to generate a command." }
+```
+
+Ben validates every reply itself, because the content is untrusted and a schema guarantees neither correctness nor safety:
+- `status` is `success` or `unable`.
+- On `success`, `commands` holds one to three entries, best first, each with a non-empty `command` and a short `description`, and `reason` is absent.
+- On `unable`, `commands` is empty and `reason` is non-empty.
+- Anything else is refused whole as a malformed reply. That includes a fourth command: structured outputs cannot enforce `maxItems`, so Ben checks.
+- The stop reason is checked first, as now: `refusal` and `max_tokens` replies are reported, never parsed.
+- Each command is then checked as a `CommandLine` (SH-7). A command that fails is not offered and does not count in `<n>`.
+- Descriptions and the reason are shown only after the same sanitizing as all AI text, cut to the screen's width.
+
+**The thinking line and the indicator** use the Toast's drawing technique: the row below the cursor, saved and restored with `ESC 7` and `ESC 8`, removed before any of Bash's output is displayed, and drawn again afterwards. The ellipsis animates on the core's timer, as the toast fades, with no thread of its own. The same limits apply: a background job that prints without ending its line can leave the cursor elsewhere. Whether a suggestion's description is shown is open (D-25).
 
 **Placement: Bash performs and acknowledges it.** This is the central safety boundary. Ben never types a command and never edits a line that Bash has not confirmed. Placement uses the conditional `place` request designed and probed under D-21:
 - Ben writes `place <n> <expected line> <command> <expiry>` to the command pipe and sends the replace trigger key.
-- The handler checks the token; that request `<n>` has not been served (each number is served once, whatever the outcome); the expiry; that no input is queued; and that the line still equals the expected text. The expected text is the question when the first suggestion is placed, and the suggestion being replaced when cycling. Only then does it set `READLINE_LINE` and put the cursor at the end.
+- The handler checks the token; that request `<n>` has not been served (each number is served once, whatever the outcome); the expiry; that no input is queued; and that the line still equals the expected text. The expected text is the request when the first suggestion is placed, and the suggestion being replaced when cycling. Only then does it set `READLINE_LINE` and put the cursor at the end.
 - It always replies with the outcome and the line as it leaves it. Ben shows the indicator only after an acknowledgement that the command was placed.
-- Before sending, Ben requires `AtPrompt`, no `start` since the question was confirmed, no line request pending, and line requests not suspended.
+- Before sending, Ben requires `AtPrompt`, no `start` since the request was confirmed, no line request pending, and line requests not suspended.
 - No reply in time is reported as `Placement not confirmed`, nothing is retried, and line requests are suspended for the session, as they are today.
-- Every command is a validated `CommandLine` (SH-7). A choice that fails validation is not offered, and does not count in `<n>`.
 
 This answers the late-edit limitation of [Readline line access](#readline-line-access): a late trigger finds an expired request, a served number or a different line, and changes nothing.
 
-**Reused.** `AnthropicProvider` and `SessionProvider`, the worker thread and `stop()`; `ChatRequest` and `ai::Turn`, so conversation memory covers questions asked with Alt+Enter; the structured `choices` and `kMaxChoices`; `CommandLine`; `LineAccess` and the command pipe; the hold, `PasteTracker` and prompt state; the `Toast` drawing; and the integration script's token, handshake and keymaps. Whether the legacy Chat preview shares the same conversation is part of D-29.
+**Reused.**
+- `AnthropicProvider` with its transport, streaming, limits, errors and `stop()`; `SessionProvider` and the worker thread.
+- The structured-output machinery and the stop-reason handling; `CommandLine`.
+- `LineAccess` and the command pipe; the hold, `PasteTracker` and prompt state; the `Toast` drawing.
+- The integration script's token, handshake and keymaps.
 
-**Key verification (D-24), before any key is relied on.** The design assumes terminals send Alt+Enter as `ESC CR` and Alt+Up and Alt+Down as `ESC [ 1 ; 3 A` and `ESC [ 1 ; 3 B` (xterm's modifier encoding; some terminals send `ESC ESC [ A` instead). None of this is assumed until it is tested:
-- **Konsole first.** Use `cat -v` and a recorded PTY session to see what Konsole sends for each key, in one read or several, and whether Konsole, the desktop or an input method takes any of them first.
-- **Bash and readline.** A test-only PTY probe like the Ctrl+Space prototype: each sequence in emacs, vi-insert and vi-command, alone and with text in the same read; split across reads; inside a paste; while a program runs, where the key must pass through unchanged; and with the user's own bindings for the sequences, which must be kept.
-- **Later.** GNOME Terminal, xterm, kitty, Alacritty, WezTerm, and inside `tmux` and `screen`. Some terminals use Alt+Enter for full screen. On macOS, Alt combinations need "Use Option as Meta".
+What is new in `ben-ai`: a command-generation request and reply, a fixed system prompt, and the schema. How they sit beside the deferred chat request is D-35.
+
+**Key verification (D-24), before any key is relied on.** No particular terminal is the target: the aim is standard terminal behaviour. The design assumes Alt+Enter arrives as `ESC CR`, and Alt+Up and Alt+Down as `ESC [ 1 ; 3 A` and `ESC [ 1 ; 3 B` (xterm's modifier encoding; some terminals send `ESC ESC [ A`). Nothing of this is assumed until it is tested:
+- **Terminals.** For each terminal available, record what it sends for each key, in one read or several, with `cat -v` and a recorded PTY session. Note whether the terminal, the desktop or an input method takes the key first: some terminals use Alt+Enter for full screen. Candidates are xterm, GNOME Terminal (VTE), Konsole, kitty, Alacritty and WezTerm, and inside `tmux` and `screen`, as practical. macOS needs "Use Option as Meta" and comes later.
+- **Bash and readline.** A test-only PTY probe like the Ctrl+Space prototype, for each encoding found:
+  - in emacs, vi-insert and vi-command, alone and after text in the same read;
+  - split across reads;
+  - inside a paste;
+  - while a program runs, where the key must pass through unchanged;
+  - with the user's own bindings for the sequences, which must be kept.
+  - Above all: in no keymap, split or whole, may Alt+Enter submit the line to Bash.
 
 **Safety boundaries.**
 - Ben never executes a command and never sends Enter or another key that submits the line (SEC-1, SEC-3). Enter after placement is the user's.
-- A key typed while a question is pending is discarded, never forwarded later (ASK-6).
+- Alt+Enter is never forwarded to Bash, so the request cannot run as a command (ASK-2).
+- A key typed while a request is pending is discarded, never forwarded later (ASK-6).
 - Bash performs and acknowledges every replacement, only at its own prompt and only over the line it was expected to replace (SUG-9, SH-8).
-- Only the submitted line and earlier questions and replies are sent. No other shell context is sent (ASK-3).
-- AI output stays untrusted: commands are `CommandLine`s, and the indicator and status are sanitized (SEC-11).
+- Only the line, the documented fingerprint and fixed instructions are sent (ASK-3, FP).
+- AI output stays untrusted: the reply is validated against the schema, commands are `CommandLine`s, and descriptions, reasons and statuses are sanitized (SEC-11, AIR-4 to AIR-6).
 - The keys are recognized only at `AtPrompt` outside a paste, so a running program receives them unchanged (SH-4, D-17).
 
 **Tests (planned, with each checkpoint).**
-- Unit tests of the state machine: every transition; discarded keys never forwarded; a late reply, a late confirmation and a late acknowledgement ignored.
-- The translation and the Enter guard, in `Handoff`.
-- The `place` handler against real bash in all three keymaps: each refusal, the acknowledgement, and replayed and expired requests.
-- PTY runs of the core with a recording provider: the exact request holds only the line and earlier turns; Enter typed while thinking never runs anything; the line is replaced without running; cycling wraps; Enter removes the indicator before Bash's output; Alt+Enter while a program runs reaches the program.
+- **Unit tests.**
+  - The state machine: every transition; discarded keys never forwarded; a late reply, a late confirmation and a late acknowledgement ignored.
+  - The translation and the Enter guard, in `Handoff`.
+  - The reply parser against every schema violation.
+  - The fingerprint's fields and limits.
+- **The `place` handler against real bash** in all three keymaps: each refusal, the acknowledgement, and replayed and expired requests.
+- **PTY runs of the core with a recording provider:**
+  - the exact request holds only the instructions, the fingerprint and the line, the same on a second request;
+  - Enter typed while thinking never runs anything;
+  - the line is replaced without running, and cycling wraps;
+  - Enter removes the indicator before Bash's output;
+  - Alt+Enter while a program runs reaches the program.
+
+### Machine fingerprint (D-33)
+
+**Purpose.** The AI should write commands for the user's system: the right package manager, the right flags for GNU or BSD tools, the user's Bash features. A small, fixed fingerprint gives it that, and nothing more. It is sent only with an Alt+Enter request (ASK-3).
+
+**Fields, exactly** (FP-1). Each is a short string, or `unknown` when it cannot be read.
+
+| Field | Source on Linux | Example |
+|---|---|---|
+| Operating system | `uname(2)` `sysname`, shown as `Linux` (`Darwin` as `macOS`) | `Linux` |
+| Distribution and version | `/etc/os-release`, or `/usr/lib/os-release` if it is missing: `NAME` and `VERSION_ID` only | `Ubuntu 24.04` |
+| Kernel version | `uname(2)` `release` | `6.8.0-48-generic` |
+| CPU architecture | `uname(2)` `machine` | `x86_64` |
+| Bash version | `BASH_VERSION` from the bash version check Ben already runs at startup | `5.3.9(1)-release` |
+
+CPU model is **not** included: no command Ben generates depends on it, and the architecture covers instruction-set differences. It can be added later only with a stated reason (D-33).
+
+**Never collected or sent** (FP-2): the user name, the host name (`uname`'s `nodename` is never copied out of the structure the call fills), IP addresses or other network details, environment variables, command history, shell output, the working directory, directory contents, and any other `os-release` key.
+
+**Collection** (FP-3, FP-4).
+- One `uname(2)` call and one read of a small, fixed file, with no new subprocess. The Bash version comes from the startup check, which already runs bash once.
+- Collected once per Ben session, when the session starts, and reused for every request. None of the fields changes while a session runs, apart from a distribution upgrade or a reboot, after which Ben is restarted anyway.
+- `os-release` is parsed as data, never executed. Only the two keys are read, with their shell-style quoting removed.
+- Every value is cut to 64 characters and checked like `CommandLine` text; a value with characters `CommandLine` rejects becomes `unknown`. So the block has a bounded size and cannot carry escape sequences or line breaks.
+
+**Form.** A value type in `ben-ai`, `ai::MachineFingerprint`, with exactly the five fields and no free-form map, so nothing else can be added without changing the type; a `static_assert` on its size makes such a change visible in review, as for `ai::Turn`. `ben-ai` only formats it; collection lives in `ben-shell`, which already knows the Bash version, so `ben-ai` still depends on neither `ben-shell` nor `ben-data`. It is sent as a fixed, labelled block:
+
+```
+System:
+OS: Linux
+Distribution: Ubuntu 24.04
+Kernel: 6.8.0-48-generic
+Architecture: x86_64
+Bash: 5.3.9(1)-release
+```
+
+**Inspectable** (FP-5). The fields are documented here and in README.md, so the user knows what is sent. How the user sees the exact block for their own machine is open (D-36).
 
 ### Superseded: Ask from Bash and Enter executes (D-21)
 
 **Status: Superseded 2026-12-13 by D-23.** Its two proposals were settled as follows:
-- **Ask from Bash: adopted, in a revised form.** Alt+Enter, not `Ctrl+]`, sends the line. It is not an opt-in setting, and no Chat screen opens: the question stays on the Bash line.
+- **Ask from Bash: adopted, in a revised form.** Alt+Enter, not `Ctrl+]`, sends the line, as a request for a command, not a question in a conversation. It is not an opt-in setting, and no Chat screen opens: the request stays on the Bash line.
 - **Enter executes: rejected.** Ben never submits a line. Enter remains Bash's own key, pressed by the user on a command placed on the line.
 
 Its Readline primitives are kept: the line reported with the handshake, and the conditional, acknowledged `place` request with its probe results. The text below is kept as the record of that proposal and its probe. Its rules for Ben submitting the line do not apply.
@@ -516,7 +609,7 @@ Its Readline primitives are kept: the line reported with the handshake, and the 
     - **Only the submitted text is sent (CHAT-2, CHAT-3).** `ben::ai::ChatRequest` (implemented) has a single field, the message, so shell history, the command line, the working directory and the environment cannot be added. Earlier questions and replies are not sent either. No network, credentials or API calls are involved.
     - **Tests** run the core and bash in a PTY with a provider that records each request and holds its reply until released: while it waits, Chat shows the waiting line and takes typing, and Enter sends nothing more; after release the labelled reply appears; the provider received exactly one request holding exactly the submitted text, not the shell line; and the shell line and cursor are unchanged afterwards.
   - **A first Anthropic reply (preview step 4).** `ben::ai::AnthropicProvider` (`src/ben-ai/include/ben/anthropic.hpp`, implemented) answers, unless `provider = "local"` is saved in the settings file, which selects the stand-in for testing. The provider, model and key come from the settings checked at launch (see "Configuration"). Each `Provider` reports its `ReplySource`, so Chat's title names the provider and model before anything is submitted (`questions are sent to Anthropic (claude-haiku-5-5).`), the waiting line reads `Sending your question to Anthropic...`, and the reply is labelled `claude (Anthropic, <model>)`.
-    - **The request** is one streaming `POST` to `/v1/messages` with `x-api-key`, `anthropic-version: 2026-10-21` and a body of `model`, `max_tokens`, `stream: true`, `system` and `messages`: the conversation's earlier turns, then one user message holding exactly the submitted text (see [Conversation history and retransmission](#conversation-history-and-retransmission-d-7-decided)). `system` is Ben's fixed prompt (`kSystemPrompt` in `ben-ai`), the same for every request and not a setting. There is no shell context or `tools` field (CHAT-2, CHAT-3, SEC-4). Fake-transport tests check the whole body, with and without earlier turns, the prompt word for word, and the question unchanged. The event stream is read line by line: `text_delta` text is collected, thinking and `ping` events are skipped, `error` events become an error, and the stop reason decides the result (`refusal` is reported as declined; `max_tokens` is reported as cut off, and none of the incomplete text is kept). Nothing is retried. The body is serialized with its keys in byte order and without spaces; text that is not UTF-8 is sent with replacement characters. Event and reply JSON is refused when it starts with a byte order mark or nests arrays and objects more than 127 deep.
+    - **The request** is one streaming `POST` to `/v1/messages` with `x-api-key`, `anthropic-version: 2026-10-21` and a body of `model`, `max_tokens`, `stream: true`, `system` and `messages`: the conversation's earlier turns, then one user message holding exactly the submitted text (see [Conversation history and retransmission](#conversation-history-and-retransmission-d-7-deferred)). `system` is Ben's fixed prompt (`kSystemPrompt` in `ben-ai`), the same for every request and not a setting. There is no shell context or `tools` field (CHAT-2, CHAT-3, SEC-4). Fake-transport tests check the whole body, with and without earlier turns, the prompt word for word, and the question unchanged. The event stream is read line by line: `text_delta` text is collected, thinking and `ping` events are skipped, `error` events become an error, and the stop reason decides the result (`refusal` is reported as declined; `max_tokens` is reported as cut off, and none of the incomplete text is kept). Nothing is retried. The body is serialized with its keys in byte order and without spaces; text that is not UTF-8 is sent with replacement characters. Event and reply JSON is refused when it starts with a byte order mark or nests arrays and objects more than 127 deep.
     - **Credentials.** The key comes from the OS credential store (see "Configuration"). With Anthropic selected, bash does not inherit `ANTHROPIC_API_KEY` from Ben's environment. `ApiKey`'s printed form (`ApiKey(hidden)`, implemented) hides it, and it is replaced by `[API key]` in every error message. The provider still refuses to send without a key (`ANTHROPIC_API_KEY is not set; nothing was sent`), although a launch requires one.
     - **Limits (D-12, decided 2026-12-09).** The model saved as `default-model` (letters, digits, `-`, `.` and `_` only, since it is shown; there is no built-in default); replies of at most 2,048 tokens; 10 s to connect, 60 s without data, and 120 s for the whole request. libcurl enforces the connect and overall limits (`CURLOPT_CONNECTTIMEOUT_MS`, `CURLOPT_TIMEOUT_MS`). The 60 s limit is a per-read limit, not a minimum speed: the transfer's progress callback ends it once nothing has been sent or received for 60 s. libcurl calls it about once a second while idle, so the limit can be reached up to about a second late. The stream reader also checks the overall deadline on every piece of data and before every line, so neither keep-alive events nor a line that never ends keep a request open; whichever check sees the deadline first reports it (`Anthropic took too long to reply`, or `the reply from Anthropic was interrupted: timeout: global`). Stream lines are limited to 1 MiB, with their line feed, and reply text to 256 KiB. An error response is read up to 1 MiB. API messages are cut to 200 characters.
     - **Errors** are shown as `ben: no reply (…)`: a rejected key (401, 403), rate limiting or overload (429, 5xx), a refused request with the API's short message (other statuses), a connection failure, an error event, a refusal, or a stream that ended early. Connection failures name their cause in fixed words: `timeout: connect`, `timeout: per read`, `timeout: global`, `host not found`, `Peer disconnected` (during the body; `io: Peer disconnected` before any response), or an operating system error as `io: <description> (os error <number>)`. Other failures, such as a malformed response or a TLS error, use libcurl's description.
@@ -562,19 +655,22 @@ Its Readline primitives are kept: the line reported with the handshake, and the 
 ### AI Integration
 
 - **Decided:** AI assistance is deliberate. Ben calls the AI only when the user sends a message. Ben never calls the AI on its own.
-- **Decided (revised 2026-12-13 by D-23):** Opening any of Ben's views sends nothing. Alt+Enter sends exactly the line the user submits, as their question, for that one request (ASK-3); that explicit key is the authorization for that text. Every other kind of captured context goes only through the Context Editor and the two-step authorization: the working directory, history, output, environment, and the command line when it is not submitted with Alt+Enter (CHAT-3, CHAT-10, D-10 as revised). This replaces the earlier statements that switching to the AI pane would pass the current command line and recent context.
+- **Decided (revised 2026-12-13 by D-23):** Opening any of Ben's views sends nothing. Alt+Enter sends exactly the line the user submits and the documented machine fingerprint, for that one request, with Ben's fixed instructions (ASK-3, FP). That explicit key is the authorization for that text. Nothing else leaves Ben with it: not the working directory, history, output, environment, or earlier requests and replies. Any other captured context would go only through the Context Editor and the two-step authorization, which is deferred (D-30; CHAT-10, D-10 as revised). This replaces the earlier statements that switching to the AI pane would pass the current command line and recent context.
 - **Decided:** The provider is Anthropic's Messages API, called over HTTPS, using streaming (see [AI requests never block the terminal](#ai-requests-never-block-the-terminal)). There is no official C++ SDK, so `ben-ai` builds requests and reads responses itself, with libcurl and nlohmann/json (both decided 2026-12-09).
 - **Decided:** No tools are declared, including provider-side tools (SEC-4).
-- **Decided: command chooser.** Replies come back through structured outputs: a JSON schema in `output_config.format` requires `{ explanation, choices }`, where `choices` is a possibly empty list of `{ label, command }` (AIR-1 revised, AIR-3). This replaces the earlier proposal of one `suggestion` per response. Ben checks the stop reason: a reply that stopped for `max_tokens` or `refusal` is reported as such and never parsed. Ben still validates the result, because the content is untrusted: at most three choices (`kMaxChoices`, implemented in `ben-ai`), and each command is checked as a `CommandLine` before it can be placed. The cap is enforced in Ben, both when a reply is parsed and when Chat shows it, because structured outputs do not support `maxItems`. The model is asked through the schema's field descriptions, not the system prompt, which is unchanged: `choices` asks for up to three commands, the best fit first, and fewer or none when appropriate; `label` asks an alternative to say what makes it useful compared with the first. A configurable cap is a follow-up (`max-command-choices`, ROADMAP Phase 9). Scripts as choices (AIR-2, CMD-5) are not covered yet.
-  - **Placement (Decided, D-23, not implemented):** the first command that can be placed replaces the question on the Bash line, and Alt+Up and Alt+Down show the others; see [Inline assistance](#inline-assistance-d-23). Ben never executes one: the D-21 proposal that Enter in the chooser executes was rejected ([Superseded: Ask from Bash and Enter executes](#superseded-ask-from-bash-and-enter-executes-d-21)). `Ctrl+P` is not an acceptance key: Ben does not bind or intercept it, so in the shell it keeps whatever it does in Bash and other programs.
+- **Decided for Alt+Enter (D-34, not implemented):** the command-generation schema `{ status, commands: [{ command, description }], reason }`, its validation and its own fixed system prompt. See [Inline assistance](#inline-assistance-d-23). The two items below describe the legacy Chat preview's schema and prompt, which stay as they are while that preview is deferred.
+- **Decided: command chooser (legacy Chat preview).** Replies come back through structured outputs: a JSON schema in `output_config.format` requires `{ explanation, choices }`, where `choices` is a possibly empty list of `{ label, command }` (AIR-1 revised, AIR-3). This replaces the earlier proposal of one `suggestion` per response. Ben checks the stop reason: a reply that stopped for `max_tokens` or `refusal` is reported as such and never parsed. Ben still validates the result, because the content is untrusted: at most three choices (`kMaxChoices`, implemented in `ben-ai`), and each command is checked as a `CommandLine` before it can be placed. The cap is enforced in Ben, both when a reply is parsed and when Chat shows it, because structured outputs do not support `maxItems`. The model is asked through the schema's field descriptions, not the system prompt, which is unchanged: `choices` asks for up to three commands, the best fit first, and fewer or none when appropriate; `label` asks an alternative to say what makes it useful compared with the first. A configurable cap is a follow-up (`max-command-choices`, ROADMAP Phase 9). Scripts as choices (AIR-2, CMD-5) are not covered yet.
+  - **Placement (Decided, D-23, not implemented):** the first command that can be placed replaces the request on the Bash line, and Alt+Up and Alt+Down show the others; see [Inline assistance](#inline-assistance-d-23). Ben never executes one: the D-21 proposal that Enter in the chooser executes was rejected ([Superseded: Ask from Bash and Enter executes](#superseded-ask-from-bash-and-enter-executes-d-21)). `Ctrl+P` is not an acceptance key: Ben does not bind or intercept it, so in the shell it keeps whatever it does in Bash and other programs.
 - **Previously proposed (superseded):** Recommendations come back through structured outputs. A JSON schema in `output_config.format` requires `{ message, suggestion }`, where `suggestion` is null or one tagged kind (AIR-1, AIR-3). The schema is enforced by the API. Ben still validates the result, because the content is untrusted. Ben also checks the stop reason. A response that stopped for `max_tokens` or `refusal` is reported as such, and never parsed as a recommendation.
 - **Decided:** A `Provider` interface (an abstract class, `ben::ai::Provider`, implemented with the local stand-in) is the test seam for the security tests. The Anthropic client is implemented; a recording fake for the authorization tests is planned (TEST-1, TEST-13 to TEST-15).
 - **Decided (implemented): credentials (CFG-5).** The API key is kept in the operating system's credential store (libsecret on Linux), and set by Ben Setup or with `ben set api-key` (see "Configuration"). When Ben starts bash, it does not pass its credentials to the shell's environment, and with Anthropic selected bash does not inherit `ANTHROPIC_API_KEY`.
 - **Decided (D-12, 2026-12-09):** Timeouts and request size limits, implemented as the provider's constants: 2,048 reply tokens, and 10 s connect, 60 s idle and 120 s overall timeouts. The model is the user's `default-model`; Ben has no built-in default.
-- **Decided: system prompt.** Each request's `system` field holds Ben's fixed prompt: the assistant is in Ben, a Bash companion; it assumes Bash unless another shell is asked about; it leads with the most relevant command and briefly explains it; it uses plain text with commands on their own lines, for the terminal; it can suggest commands, and the user decides whether to run them; it has only what the user shares in Chat, and asks for the operating system, directory or output when the answer depends on them. It adds about 100 input tokens to each request, too few for prompt caching.
+- **Decided: system prompt (legacy Chat preview).** Each request's `system` field holds Ben's fixed prompt: the assistant is in Ben, a Bash companion; it assumes Bash unless another shell is asked about; it leads with the most relevant command and briefly explains it; it uses plain text with commands on their own lines, for the terminal; it can suggest commands, and the user decides whether to run them; it has only what the user shares in Chat, and asks for the operating system, directory or output when the answer depends on them. It adds about 100 input tokens to each request, too few for prompt caching.
 - **Proposed: prompt, with context.** When context and recommendations exist, the system prompt also states that authorized context is untrusted data, not instructions; that Ben never executes anything; and that multiline or complex work should be a script (CMD-5). The context is placed in its own clearly delimited block. This reduces the effect of instructions injected into shell output, but cannot prevent it. The user still reviews every recommendation (SH-6, SCR-3).
 
-### Conversation history and retransmission (D-7, Decided)
+### Conversation history and retransmission (D-7, deferred)
+
+**Deferred 2026-12-13 (D-32).** Alt+Enter requests are stateless: no earlier request or reply is sent. The conversation memory below is implemented and kept, unchanged and not extended, for the legacy Chat preview only. A separate conversational feature, perhaps a dedicated Ben command, may be considered later; it is not designed now.
 
 **Implemented (Chat Component Checkpoint 1, 2026-12-12), for questions without context:**
 - `ai::Turn` (`ben-ai`) is one earlier exchange: the question as submitted, and the reply's explanation and command choices, kept apart as the reply had them. It has no field for anything else; a `static_assert` on its size stops the build if a field is added, so that change gets a review (CONV-6, CONV-7).
@@ -583,7 +679,6 @@ Its Readline primitives are kept: the line reported with the handshake, and the 
 - `AnthropicProvider` sends the turns as alternating `user` and `assistant` messages, oldest first, then the question.
 - `ChatPreview` records a turn only when a reply arrives for the question it asked, with at most `kMaxChoices` choices; an error, a refusal or a cut-off reply adds none. It drops turns that can no longer be sent, so memory stays bounded. The turns live in memory for the session: closing and reopening Chat and changing the model with Alt+M keep them. Nothing is written to disk.
 - The core builds each request from the submitted text and `ChatPreview::history()`. Neither can hold captured shell context: Chat's input takes only what the user types or pastes into it, and replies come from the provider.
-- **Under inline assistance (D-23, planned):** the conversation moves out of `ChatPreview` into the core's session state, so questions asked with Alt+Enter share it. The submitted line becomes the question of its turn; the reply's explanation and choices are kept as now, including the choices the user did not place, so a follow-up can refer to them. Nothing else from the shell enters a turn.
 - Tests: the reply text, the character count, the budget's edges, the exact request bytes with turns, Chat's recording (failed replies, choices, model change, budget), the core sending each turn across closing and reopening Chat and across a model change, and a pseudo-terminal run with the local stand-in, which reports how many earlier questions it received.
 
 An outgoing request is built from:
@@ -597,7 +692,7 @@ Rules:
 
 - **Captured context is never reattached.** The type for earlier turns has no field for context. Context sent with an earlier message is not part of later requests. If the user wants the AI to see it again, they select it, review it and authorize it again (CONV-6).
 - **AI replies are resent as conversation history.** An earlier reply may quote or paraphrase context the user authorized earlier, for example "line 3 of the output shows `permission denied`". That reply text is sent again as part of the conversation, without a new authorization. This is deliberate and documented. That information was already authorized for this provider, and the reply is what the conversation is about. The Context Editor's help text and README.md tell the user this.
-- **The user's own messages are the user's.** Text the user types into the legacy Chat preview, including anything they paste, is sent as typed, and so is the line the user submits with Alt+Enter (D-23). Neither is captured context.
+- **The user's own messages are the user's.** Text the user types into the legacy Chat preview, including anything they paste, is sent as typed, and so is the line the user submits with Alt+Enter (D-23), which is never resent. Neither is captured context.
 - To remove earlier replies from future requests, the user starts a new conversation (CONV-3) or clears it (CONV-4). Clearing also deletes the conversation’s messages, responses and associated `ContextSubmission` records from local storage (D-14).
 
 ### Context authorization
@@ -676,8 +771,9 @@ Rules:
 
 - **Decided (D-18):** Ben actions, including Approve and Send to AI, use keys shown in the status line. Confirmations are in-terminal prompts answered with the keyboard.
 - **Decided:** Ben never runs an AI-suggested command. A suggestion is written into the shell's input line for the user to review and edit. The user decides whether to press Enter.
-- **Decided (D-23):** The primary interface is the Bash command line itself: Alt+Enter asks, the thinking line and the suggestion indicator appear on the row below the prompt, and suggestions are placed on the editable line. See [Inline assistance](#inline-assistance-d-23).
-- **Legacy (was Proposed):** A Chat Component that appears on demand below the shell, or as the current full-screen overlay, with a key moving focus between it and the shell. The overlay exists as the legacy Chat preview; the compact pane and the presentation work below wait for D-29.
+- **Decided (D-23, D-32):** The primary interface is the Bash command line itself: Alt+Enter asks for a command, the thinking line and the suggestion indicator appear on the row below the prompt, and suggestions are placed on the editable line. See [Inline assistance](#inline-assistance-d-23).
+- **Decided (D-32):** Dialogs and alternate-screen views are only for configuration: Ben Setup, the model dialog, and settings such as the API key. Getting a command never opens one.
+- **Deferred (was Proposed):** A Chat Component that appears on demand below the shell, or as the current full-screen overlay, with a key moving focus between it and the shell. The overlay exists as the legacy Chat preview; the compact pane and the presentation work below wait for D-29.
 - **Open (unchanged, deferred):** Inline suggestions while typing, without Alt+Enter.
 
 ### Terminal presentation
@@ -741,7 +837,7 @@ This section describes the Chat Component's presentations. Since D-23 they serve
 | Key | Action |
 |---|---|
 | `Enter` | Bash runs the line, as always. With a suggestion shown, the indicator is removed first. |
-| `Alt+Enter` | Send the line to the AI as a question. It never reaches Bash. |
+| `Alt+Enter` | Send the line to the AI as a request for a command. It never reaches Bash. |
 | `Alt+Down` / `Alt+Up` | While a suggestion is shown: the next or previous suggestion, wrapping. Otherwise passed to Bash. |
 | `Alt+M` | The model dialog (implemented). |
 | Any key while thinking | Discarded, Enter included. The cancel key is open (D-26). |

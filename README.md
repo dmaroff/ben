@@ -2,37 +2,51 @@
 
 **AI-assisted. Human-controlled.**
 
-Ben is a cross-platform, AI-assisted command-line companion written in C++23. You keep using your own shell exactly as before. When you want help, you type your question at the Bash prompt and press Alt+Enter instead of Enter, and Ben puts a recommended command on that same line. You stay in charge of what runs.
+Ben is an intelligent Bash shell, written in C++23: Bash, taken a step further with AI built into the command line. It is not a chat application wrapped around Bash. You keep using Bash exactly as before. When you don't know the command, type what you want in plain words at the prompt and press Alt+Enter instead of Enter, and Ben puts a recommended Bash command on that same line, ready to review, edit and run. You stay in charge of what runs.
 
 Ben is not an autonomous agent. It never runs commands on its own.
 
 ## Philosophy
 
-- Ben observes.
-- Ben remembers locally.
-- Ben explains.
+- Bash comes first. There are no modes to switch and no chat panel to open.
 - Ben recommends.
-- Ben prepares.
+- Ben prepares the command on your line.
 - You decide.
 - You execute.
 
-The AI is an advisor, not an operator.
+The AI helps you build commands. It is an advisor, not an operator. Ben's own screens are only for configuration, such as choosing a model.
 
 ## What Ben Will Do
 
 > Ben is in early development. Most of what follows is planned. See [Status](#status).
 
 - **Your shell, unchanged.** Ben runs your shell (bash) inside a terminal session. Commands, aliases, `~/.bashrc`, and full-screen programs such as `vim` and `less` work as usual.
-- **Ask from your prompt.** Type a question where you would type a command, for example `β ~/projects $ How do I list files by modification date?`, and press `Alt+Enter`. Enter still runs the line in Bash as always.
-- **A moment to think.** Your question stays on the line while `Thinking, please wait...` shows beneath the prompt. Keys you type meanwhile, Enter included, are ignored, so nothing runs by accident. Bash keeps running, and you can cancel.
-- **The answer on your command line.** Ben replaces your question with the recommended command, where you can read it, edit it, run it with Enter, or delete it. `Suggestion 1 of 3` beneath the prompt tells you there are alternatives: `Alt+Down` and `Alt+Up` go through them. Ben never presses Enter for you, and never runs a command itself.
-- **A conversation.** Ben remembers your earlier questions and its answers during the session, so you can ask a follow-up. Nothing else from your shell session is included: only the line you sent.
-- **Scripts for bigger jobs.** When a task is too complex for one line, Ben shows a script. You can review and edit it. After you approve it, Ben saves it to a private folder and puts the command to run it on your command line. Running it is up to you.
-- **Troubleshooting with your history.** Ask "why did my last command fail?" Ben keeps a local, limited history of your commands and their output for the current session.
+- **Commands from plain words.** Type what you want where you would type a command, for example `β ~/projects $ list files by modification date`, and press `Alt+Enter`. Enter still runs the line in Bash as always.
+- **A moment to think.** Your request stays on the line while `Thinking, please wait...` shows beneath the prompt. Keys you type meanwhile, Enter included, are ignored, so nothing runs by accident. Bash keeps running, and you can cancel.
+- **The command on your line.** Ben replaces your request with the best command, for example `ls -lt`, where you can read it, edit it, run it with Enter, or delete it. Beneath the prompt, `Suggestion 1 of 3 · Alt+↑/↓ to cycle` tells you there are alternatives, ranked best first. Ben never presses Enter for you, and never runs a command itself.
+- **Commands that fit your system.** Ben tells the AI a few facts about your machine, such as your Linux distribution and Bash version, so it suggests commands that work there. See [Your Data Stays Yours](#your-data-stays-yours).
+- **One request at a time.** Each request stands on its own: Ben does not hold a conversation.
+
+Ben may later help with troubleshooting from your command history and with scripts for bigger jobs. Those ideas are deferred, and will have to fit the same principle: Bash comes first.
 
 ## Your Data Stays Yours
 
-When you press `Alt+Enter`, Ben sends the line you typed, as your question, together with your earlier questions and Ben's answers in this session. Nothing else from your shell goes with it.
+When you press `Alt+Enter`, Ben sends your configured AI provider exactly two things from your machine, with Ben's fixed instructions:
+
+1. **The line you typed**, as it is.
+2. **A small description of your system**, the same for every request in a session:
+
+   | Field | Example |
+   |---|---|
+   | Operating system | `Linux` |
+   | Distribution and version | `Ubuntu 24.04` |
+   | Kernel version | `6.8.0-48-generic` |
+   | CPU architecture | `x86_64` |
+   | Bash version | `5.3.9(1)-release` |
+
+Pressing `Alt+Enter` is your permission to send those two things, for that one request. Nothing else goes with them: not your user name, host name or IP address, not your environment variables, working directory or files, not your command history or output, and not your earlier requests or Ben's earlier answers. Ben reads the system description from the operating system itself, without running other programs.
+
+The rest of this section describes planned, deferred features.
 
 Ben never sends your command history or output to an AI provider unless you say so, for each request:
 
@@ -42,8 +56,6 @@ Ben never sends your command history or output to an AI provider unless you say 
 4. You choose **Send to AI**. If you changed nothing, Ben asks you to confirm that the text contains nothing private.
 
 Approval covers that one request only. Context you shared earlier is not sent again without your approval. These protections cannot be turned off in settings.
-
-The AI's earlier replies are part of the conversation, and are sent again with each new message. If a reply quoted something from context you shared, that quote goes too. To leave earlier replies behind, start a new conversation or clear it.
 
 Cancelling before transmission prevents Ben from sending the context. If transmission has started, the provider may already have received it. Clearing a conversation removes its messages, responses and context submission records from Ben’s local storage. Your local shell execution history has its own retention rules. Information you send is handled under the configured AI provider’s data policies.
 
@@ -59,11 +71,10 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 | Local session database | Implemented, not yet connected |
 | Local text embeddings | Implemented, not yet connected |
 | Command history and output capture | Planned |
-| Asking from the Bash prompt (`Alt+Enter`), suggestions placed on the command line, `Alt+Up` and `Alt+Down` | Planned: the next work. The keys are checked in Konsole first |
-| AI integration | Implemented: Anthropic, with conversation memory for the session |
-| Chat preview (legacy, experimental) | Off unless turned on: a separate screen that answers questions and shows up to three suggested commands, without placing them. Kept for now, while asking from the prompt is built. See [Trying the Chat preview](#trying-the-chat-preview) |
-| Command and script recommendations | Planned |
-| Context Editor and redaction | Planned |
+| Commands from plain words with `Alt+Enter`, placed on the command line, `Alt+Up` and `Alt+Down` to cycle | Planned: the next work. The keys are checked in several terminals first |
+| AI integration | Implemented: Anthropic, used by Ben Setup and the Chat preview |
+| Chat preview (deferred) | Ben's earlier, separate chat screen, off unless turned on. Kept in the code, but no longer the direction. See [The Chat preview (deferred)](#the-chat-preview-deferred) |
+| Command history, troubleshooting with it, scripts | Deferred |
 | Windows and macOS support | Planned |
 
 See [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) for product milestones and [ROADMAP.md](ROADMAP.md) for engineering tasks and open decisions.
@@ -130,16 +141,16 @@ The box is drawn on a screen of its own, so your shell's screen is hidden while 
 | Key | Where | What it does | Status |
 |---|---|---|---|
 | `Enter` | Bash prompt | Bash runs the line, as always | |
-| `Alt+Enter` | Bash prompt | Sends the line to the AI as a question; Bash never sees it | Planned |
+| `Alt+Enter` | Bash prompt | Sends the line to the AI as a request for a command; Bash never sees it | Planned |
 | `Alt+Down` / `Alt+Up` | While `Suggestion n of m` is shown | Next or previous suggestion, wrapping round | Planned |
 | `Alt+M` | Bash prompt | Shows or changes the AI model | Implemented |
-| `Ctrl+]` | Bash prompt, with `BEN_CHAT_PREVIEW=1` | Opens the legacy Chat preview | Legacy |
+| `Ctrl+]` | Bash prompt, with `BEN_CHAT_PREVIEW=1` | Opens the deferred Chat preview | Deferred |
 
-While a program is running, every one of these keys goes to the program. If you have bound one of the Alt keys yourself in bash, your binding is kept. The Alt keys are being checked in Konsole first; other terminals will follow, and macOS needs "Use Option as Meta".
+While a program is running, every one of these keys goes to the program. If you have bound one of the Alt keys yourself in bash, your binding is kept. The Alt keys will be checked in several terminals before Ben relies on them, and macOS will need "Use Option as Meta".
 
-## Trying the Chat preview
+## The Chat preview (deferred)
 
-The Chat preview is legacy and experimental: it was Ben's first way of asking questions, and stays available while asking from the prompt is built. It is off unless you start Ben with `BEN_CHAT_PREVIEW=1`:
+The Chat preview was Ben's first way of asking questions. Ben has since chosen a different direction, commands on the Bash line, and conversations are outside its current scope. The preview stays in the code for now, unchanged, and may be removed. It is off unless you start Ben with `BEN_CHAT_PREVIEW=1`:
 
 ```bash
 BEN_CHAT_PREVIEW=1 ben

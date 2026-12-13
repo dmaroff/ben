@@ -6,6 +6,12 @@ This document holds Ben's functional and security requirements. Each requirement
 - How the requirements are met: [ARCHITECTURE.md](ARCHITECTURE.md)
 - What is built, what is next, and open decisions: [ROADMAP.md](ROADMAP.md)
 
+## Design principle (D-32)
+
+**Ben is an intelligent Bash shell, not a conversational AI application wrapped around Bash.** Bash remains the primary interface at all times during normal shell operation. The user types a Bash command and presses Enter to run it, or types a plain-language request and presses Alt+Enter to get a recommended Bash command, then reviews or edits it, optionally cycles through the alternatives, and presses Enter to run it. The user never switches modes or opens a separate interface to get a command. Dialogs and alternate-screen views are used only for configuration, such as model selection, the API key and settings. Every requirement is read in this light.
+
+**Current scope.** ASK, FP, AIR, SUG and CMD (command generation on the Bash line), with SEC, SH, CFG, SET, UI and PLAT as they apply. **Deferred** (kept, not current behaviour, revisited under D-29 and D-30): CHAT and CONV (conversations and the Chat Component), CTX, RED and AUTH (contextual troubleshooting), SCR and TMP (scripts), and HIST, which has no consumer yet.
+
 Wording: **must** is mandatory. **Should** is expected unless a documented reason says otherwise. **May** is optional.
 
 ## Terms
@@ -13,10 +19,12 @@ Wording: **must** is mandatory. **Should** is expected unless a documented reaso
 | Term | Meaning |
 |---|---|
 | Shell Component | The user's underlying shell (currently bash) running inside Ben, plus Ben's handling of its input and output. |
-| Inline assistance | Ben's primary AI interaction: the user asks from the Bash command line with Alt+Enter, and suggested commands are placed on that line (ASK, SUG, D-23). |
+| Inline assistance | Ben's primary AI interaction: the user types a plain-language request at the Bash prompt and presses Alt+Enter, and up to three recommended commands are offered on that line (ASK, SUG, D-23). Each request stands alone. |
+| Request | The plain-language text the user submits with Alt+Enter. |
+| Machine fingerprint | The fixed, documented set of platform facts sent with each request: operating system, distribution and version, kernel version, CPU architecture and Bash version (FP, D-33). |
 | Suggestion | One command from an AI reply that can be placed on the command line, one of up to three (AIR-1). |
-| Chat Component | Ben's separate, full-screen conversational interface. Legacy and experimental since D-23: it exists as the opt-in Chat preview until D-29 decides what to retain. |
-| Conversation | A sequence of user messages and AI responses. It exists independently of any view in which it is shown. |
+| Chat Component | Ben's separate, full-screen conversational interface. Deferred since D-23 and D-32: it exists as the opt-in, legacy Chat preview until D-29 decides what to retain. |
+| Conversation | A sequence of user messages and AI responses. Deferred (D-32): Alt+Enter requests are not part of one. |
 | Execution | One command line that the user submitted to the shell, together with its captured metadata and output. |
 | Captured shell context | Anything Ben captured from the Shell Component: command text, the current unexecuted command line, working directories, timestamps, exit codes, output and environment. |
 | Original context | The captured shell context selected for one AI request, before review. |
@@ -36,7 +44,7 @@ These rules are enforced below the user interface. No setting, configuration fil
 | SEC-3 | Ben must never simulate pressing Enter, or send any other input that submits the shell's command line, as part of placing a recommendation. |
 | SEC-4 | The AI must not be given tools that can modify the user's filesystem or operating system, or that can make network requests on Ben's behalf. |
 | SEC-5 | Ben may manage its own infrastructure: configuration, session storage, IPC mechanisms and private temporary directories. |
-| SEC-6 | Captured shell context must never be sent to an AI provider without explicit user approval and authorization for that specific request (AUTH-1 to AUTH-12). The one exception is the command line the user submits as their question with Alt+Enter: that key authorizes sending exactly that line, for that one request, and nothing else (ASK-3). Revised 2026-12-13 (D-23). |
+| SEC-6 | Captured shell context must never be sent to an AI provider without explicit user approval and authorization for that specific request (AUTH-1 to AUTH-12). The one exception is an Alt+Enter request: that key authorizes sending exactly the current editable line and the machine fingerprint (FP-1), for that one request, and nothing else (ASK-3). Revised 2026-12-13 (D-23, D-33). |
 | SEC-7 | The user must be able to inspect and modify captured shell context before it is sent. |
 | SEC-8 | An approval applies to the exact outgoing context of one AI request. |
 | SEC-9 | Any modification to approved context invalidates the approval. |
@@ -76,22 +84,35 @@ These rules are enforced below the user interface. No setting, configuration fil
 | HIST-10 | Captured history stays on the local machine unless sent under SEC-6. |
 | HIST-11 | Editing or redacting context in the Context Editor never changes the stored history. |
 
-## ASK — Asking from the command line
+## ASK — Requesting a command from the command line
 
-Decided 2026-12-13 (D-23). Not implemented. The keys must pass verification before any is relied on (ASK-10, D-24).
+Decided 2026-12-13 (D-23), refined the same day: Alt+Enter is for command generation only, and each request stands alone. Not implemented. The keys must pass verification before any is relied on (ASK-10, D-24).
 
 | ID | Requirement |
 |---|---|
-| ASK-1 | The user asks a question by typing it at the Bash prompt and pressing Alt+Enter. Alt+Enter submits the current line to Ben's AI provider, not to Bash. Enter submits the line to Bash as always. |
-| ASK-2 | Alt+Enter never reaches Bash as a key that could submit the line, so a question can never run as a command. Ben acts on it only under SH-4, and only once Bash confirms that it is at its prompt with no input queued. A binding of the user's own for the key is kept, and asking is then unavailable. |
-| ASK-3 | A question sends exactly the submitted line, as the user's own text, with Ben's fixed instructions and the conversation's earlier turns (CONV-8). Pressing Alt+Enter is the explicit authorization to send that line for that one request. No other shell context is sent: no history, output, working directory, environment or other line (SEC-6). |
+| ASK-1 | The user requests a command by typing a plain-language request at the Bash prompt and pressing Alt+Enter. Alt+Enter submits the current line to Ben's AI provider, not to Bash, and asks for up to three recommended Bash commands. Enter submits the line to Bash as always. Alt+Enter does not start a conversation. |
+| ASK-2 | Alt+Enter never reaches Bash as a key that could submit the line, so a request can never run as a command, in any keymap. Ben acts on it only under SH-4, and only once Bash confirms that it is at its prompt with no input queued. A binding of the user's own for the key is kept, and requesting is then unavailable. |
+| ASK-3 | A request sends exactly three things: Ben's fixed command-generation instructions, the machine fingerprint (FP-1), and the submitted line as typed. Pressing Alt+Enter is the explicit authorization to send that line and the fingerprint, for that one request. Nothing else is sent: no earlier requests or replies, history, output, working directory, environment or other line (SEC-6). Both the line and the fingerprint go to the configured AI provider, and the user is told so (FP-5). |
 | ASK-4 | An empty line, or one Ben cannot send exactly (not valid UTF-8, too long, or holding control characters, escape sequences or bidirectional formatting), sends nothing. The line is kept, and Ben says why. |
-| ASK-5 | While the AI request is processing, the question stays visible on the Bash command line, and `Thinking, please wait...` is shown immediately beneath the prompt, its dots animated subtly (UI-5). |
+| ASK-5 | While the AI request is processing, the request stays visible on the Bash command line, and `Thinking, please wait...` is shown immediately beneath the prompt, its dots animated subtly (UI-5). |
 | ASK-6 | While the request is processing, Ben intercepts keyboard input, so no keystroke reaches Bash. Keys typed then, Enter included, are discarded, never buffered and never replayed later. |
 | ASK-7 | While the request is processing, Bash stays alive with its shell state intact, its output and its jobs' output are still displayed, and the terminal, the mouse and the operating system are never frozen. |
-| ASK-8 | The user can cancel a question while it is processing (UI-11). The question stays on the line. The key is open (D-26). |
-| ASK-9 | Questions asked with Alt+Enter belong to the session's conversation (CONV), so a follow-up can refer to earlier questions and replies. |
-| ASK-10 | Alt+Enter, Alt+Up and Alt+Down are verified with Konsole, bash and readline, in the emacs, vi-insert and vi-command keymaps, before Ben relies on them. Results for other terminals are documented as they are tested (D-24). |
+| ASK-8 | The user can cancel a request while it is processing (UI-11). The request stays on the line. The key is open (D-26). |
+| ASK-9 | **Withdrawn 2026-12-13 (D-23 refined, D-32).** Requests made with Alt+Enter belonged to the session's conversation. Each request is now stateless. |
+| ASK-10 | Before Ben relies on Alt+Enter, Alt+Up and Alt+Down, they are verified to be reliably distinguished in several terminal environments, with no particular terminal preferred, and in bash's emacs, vi-insert and vi-command keymaps. The verification shows above all that Alt+Enter cannot submit the request to Bash as a command, whole or split. Normal behaviour is kept for running programs, bracketed paste and the user's own key bindings. Results are documented per terminal (D-24). |
+
+## FP — Machine fingerprint
+
+Decided 2026-12-13 (D-33). Not implemented.
+
+| ID | Requirement |
+|---|---|
+| FP-1 | The machine fingerprint holds exactly these fields: the operating system (for example `Linux` or `macOS`); the Linux distribution and its version, where applicable; the kernel version; the CPU architecture; and the Bash version. The CPU model is not included unless a clear reason is documented first. |
+| FP-2 | Ben never collects or sends, as part of the fingerprint or with a request, the user name, the host name, IP addresses or other network details, environment variables, command history, shell output, the working directory, directory contents, or any other system information. |
+| FP-3 | The fingerprint is collected with standard operating-system facilities, without launching a subprocess for it. The Bash version comes from the version check Ben already runs at startup. |
+| FP-4 | The fingerprint is collected once per Ben session and reused for every request in that session. |
+| FP-5 | The fingerprint is small, predictable and inspectable. Its fields and their sources are documented for the user, each value is bounded in length and safe to display, and a value that cannot be read is sent as `unknown`. How the user sees their own fingerprint is open (D-36). |
+| FP-6 | The fingerprint is sent only with an Alt+Enter request (ASK-3). |
 
 ## SUG — Suggestions on the command line
 
@@ -101,17 +122,17 @@ Decided 2026-12-13 (D-23). Not implemented.
 |---|---|
 | SUG-1 | When the AI replies with at least one command that can be placed (SH-7), Ben selects the first and places it on Bash's editable command line in place of the question. It is not executed (SEC-1, SEC-3). |
 | SUG-2 | A small indicator immediately beneath the prompt reads `Suggestion <i> of <n>`, where `<n>` is the number of suggestions that can be placed, for example `Suggestion 1 of 3`, or `Suggestion 1 of 1` when there is one. |
-| SUG-3 | The indicator includes a subtle hint that Alt+Up and Alt+Down cycle through the alternatives. |
+| SUG-3 | The indicator includes a subtle hint that Alt+Up and Alt+Down cycle through the alternatives. The whole indicator reads, for example, `Suggestion 1 of 3 · Alt+↑/↓ to cycle`; outside a UTF-8 locale the arrows are written `Up/Down`. |
 | SUG-4 | Alt+Down shows the next suggestion and Alt+Up the previous one, wrapping continuously in both directions. Each selection replaces the editable command line without executing it, and updates the indicator. |
 | SUG-5 | Ordinary Bash command-line editing remains available after a suggestion is placed. Which keys end cycling is open (D-27). |
 | SUG-6 | Enter immediately removes the indicator, and Bash executes the displayed command normally, as the user's own command. Ben never executes a command on the user's behalf. |
-| SUG-7 | When no command can be placed (a reply with no command or none that is valid, a refusal, a cut-off reply or an error), the line is not replaced. Ben shows a clear, non-destructive status beneath the prompt. Where the reply's explanation is shown is open (D-25). |
+| SUG-7 | When no command can be placed, the line is not replaced, and Ben shows a clear, non-destructive status beneath the prompt. That covers a reply of `unable`, whose reason is shown; commands that all fail validation; a malformed, refused or cut-off reply; and an error. |
 | SUG-8 | Keys typed while the AI was processing are never replayed after a suggestion is placed (ASK-6). |
 | SUG-9 | Bash performs and acknowledges every replacement. It replaces the line only while at its own prompt, only if the line still equals the text Ben expects to replace, and only once for each request, before the request expires. Ben treats a suggestion as placed only on that acknowledgement. An unacknowledged placement is reported and never retried. Ben never injects a command into a running program and never overwrites an unrelated command line (SH-8). |
 
 ## CHAT — Questions and the Chat Component
 
-The CHAT identifiers predate inline assistance. CHAT-2 to CHAT-10 apply to questions however they are asked. CHAT-1 described the Chat Component, now legacy (D-23).
+**Deferred 2026-12-13 (D-32).** General-purpose questions, conversations and the Chat Component are outside the current scope. These requirements are kept for a possible later conversational feature and describe the legacy Chat preview; they do not apply to Alt+Enter, which generates commands only (ASK). CHAT-1 is withdrawn.
 
 | ID | Requirement |
 |---|---|
@@ -128,6 +149,8 @@ The CHAT identifiers predate inline assistance. CHAT-2 to CHAT-10 apply to quest
 
 ## CONV — Conversation lifecycle
 
+**Deferred 2026-12-13 (D-32).** Alt+Enter requests are stateless (ASK-3). Conversation memory is implemented for the legacy Chat preview only, and kept without being extended.
+
 | ID | Requirement |
 |---|---|
 | CONV-1 | Asking a question, showing or hiding any of Ben's views, and changing the model do not create or end a conversation. |
@@ -140,6 +163,8 @@ The CHAT identifiers predate inline assistance. CHAT-2 to CHAT-10 apply to quest
 | CONV-8 | Earlier AI responses are sent again as ordinary conversation history, even when they quote or describe context authorized earlier. This behaviour is documented for the user. Starting a new conversation or clearing it removes those responses from later requests. |
 
 ## CTX — Context Editor
+
+**Deferred 2026-12-13 (D-32).** Contextual troubleshooting is outside the current scope, and its full-screen editor must be reconciled with D-32 before it returns (D-30). The rules stand for that time.
 
 | ID | Requirement |
 |---|---|
@@ -154,6 +179,8 @@ The CHAT identifiers predate inline assistance. CHAT-2 to CHAT-10 apply to quest
 
 ## RED — Redaction
 
+**Deferred 2026-12-13 (D-32).** Contextual troubleshooting is outside the current scope, and its full-screen editor must be reconciled with D-32 before it returns (D-30). The rules stand for that time.
+
 | ID | Requirement |
 |---|---|
 | RED-1 | Redaction replaces the outgoing text itself. It never only hides text on screen. |
@@ -166,6 +193,8 @@ The CHAT identifiers predate inline assistance. CHAT-2 to CHAT-10 apply to quest
 | RED-8 | Keyboard shortcuts are provided for redaction, search, undo and redo. The proposed shortcuts are in [ARCHITECTURE.md](ARCHITECTURE.md#keyboard), with their known conflicts. |
 
 ## AUTH — Two-step context authorization
+
+**Deferred 2026-12-13 (D-32).** Contextual troubleshooting is outside the current scope, and its full-screen editor must be reconciled with D-32 before it returns (D-30). The rules stand for that time.
 
 | ID | Requirement |
 |---|---|
@@ -186,12 +215,17 @@ The CHAT identifiers predate inline assistance. CHAT-2 to CHAT-10 apply to quest
 
 ## AIR — AI responses
 
+Revised 2026-12-13 for command generation (D-34). The legacy Chat preview keeps its own reply format.
+
 | ID | Requirement |
 |---|---|
-| AIR-1 | A response contains conversational text and, optionally, a structured list of up to three command choices, the best fit first, each with a short label. |
-| AIR-2 | Ben distinguishes four kinds of response: conversational only, a single command, a compound command, and a script. |
-| AIR-3 | Recommendations come from a structured field in the AI's response. Ben never treats Markdown code blocks in conversational text as recommendations. |
+| AIR-1 | A reply to an Alt+Enter request is structured, never free conversational prose. It is either a success, with one to three commands ranked by their order, the best first, each with a short description; or `unable`, with no commands and a short reason why no command can be generated. |
+| AIR-2 | Ben distinguishes two kinds of reply, success and unable. A command may be single or compound (CMD-4). Script replies are deferred (D-30). |
+| AIR-3 | Commands come only from the structured `commands` field. Ben never takes a command from a description or a reason. |
 | AIR-4 | All AI content is untrusted. It is validated before use and rendered safely (SEC-11). |
+| AIR-5 | Ben validates every reply against the expected schema itself: the status, the number of commands, a non-empty command and description for each, and a reason exactly when the status is unable. A reply that breaks the schema, or stopped early or was refused, is rejected whole and offers nothing. |
+| AIR-6 | Each command is validated as a `CommandLine` (SH-7) before it may be placed on the Bash command line. A command that fails is not offered. Neither the schema nor this validation is taken to mean a command is correct or safe to run: that judgement is the user's. |
+| AIR-7 | A suggested command is never executed automatically (SEC-1). |
 
 ## CMD — Command recommendations
 
@@ -201,11 +235,13 @@ The CHAT identifiers predate inline assistance. CHAT-2 to CHAT-10 apply to quest
 | CMD-2 | Placing a recommendation puts the command on the shell's command line (SH-5), and nothing else. |
 | CMD-3 | Ben never executes the recommendation (SEC-1). |
 | CMD-4 | Compound commands may contain pipes, conditional operators and several programs. |
-| CMD-5 | Operations too complex to read as one line are recommended as scripts. Ben's instructions to the AI say so. |
-| CMD-6 | A recommendation that fails validation (SH-7), such as one containing a newline, cannot be placed. Ben explains why, and the user may ask for a script instead. |
+| CMD-5 | Operations too complex to read as one line are recommended as scripts. Ben's instructions to the AI say so. Deferred with SCR (D-32, D-30). |
+| CMD-6 | A recommendation that fails validation (SH-7), such as one containing a newline, cannot be placed, and Ben says why when none can be placed (SUG-7). |
 | CMD-7 | No key that places or cycles a recommendation is Enter, and Enter typed while a question is processing is discarded (ASK-6), so a repeated or held key cannot execute a command placed afterwards. Revised 2026-12-13 (D-23): the first suggestion is placed without a key. Whether a short guard also covers an Enter pressed just after placement is open (D-28). |
 
 ## SCR — Script recommendations
+
+**Deferred 2026-12-13 (D-32).** Script recommendations and their Script Editor are outside the current scope, pending D-30.
 
 | ID | Requirement |
 |---|---|
@@ -219,6 +255,8 @@ The CHAT identifiers predate inline assistance. CHAT-2 to CHAT-10 apply to quest
 | SCR-8 | The Context Editor and the Script Editor share text-editing code where practical. Their authorization rules stay separate. The Context Editor protects information leaving Ben. The Script Editor lets the user inspect instructions coming from the AI. |
 
 ## TMP — Temporary script storage
+
+**Deferred 2026-12-13 (D-32).** Script recommendations and their Script Editor are outside the current scope, pending D-30.
 
 | ID | Requirement |
 |---|---|
@@ -268,7 +306,7 @@ Ben Setup is the interactive first run. It is drawn on the terminal, below the c
 
 Ben actions are keyboard-only (D-18). The status line shows available keys. Confirmations are in-terminal prompts answered with the keyboard.
 
-UI-2, UI-3, UI-6, UI-7, UI-9 and UI-10 describe the Chat Component. Since D-23 they apply to the legacy Chat preview only, until D-29 decides what to retain.
+UI-2, UI-3, UI-6, UI-7, UI-9 and UI-10 describe the Chat Component. Since D-23 and D-32 they are deferred, and apply to the legacy Chat preview only, until D-29 decides what to retain. Alternate-screen views are only for configuration (D-32).
 
 | ID | Requirement |
 |---|---|
@@ -295,7 +333,7 @@ UI-2, UI-3, UI-6, UI-7, UI-9 and UI-10 describe the Chat Component. Since D-23 t
 
 ## TEST — Testing
 
-Security-sensitive behaviour is tested below the user interface wherever practical. Each item lists the requirements it covers.
+Security-sensitive behaviour is tested below the user interface wherever practical. Each item lists the requirements it covers. Tests of deferred groups (TEST-1 to TEST-15, TEST-18 to TEST-20, TEST-24 to TEST-27) apply when those groups return.
 
 | ID | Behaviour under test | Covers |
 |---|---|---|
@@ -334,8 +372,10 @@ Security-sensitive behaviour is tested below the user interface wherever practic
 | TEST-33 | The model list and the verification request through a fake transport: tests never contact Anthropic, and errors never contain the key. | SET-4, SET-6 |
 | TEST-34 | The prompt mark: `β` or `-B` by locale, right before the prompt and after its leading newlines; replaced, never repeated, when the user's hook rebuilds the prompt or the locale changes; readline counting it as the columns it takes; a style that is not SGR parameters ignored and never expanded; its variable not inherited by programs. The colour chosen for each kind of terminal. The `[appearance]` table read and checked, and `ben set` never writing inside it. | SH-11, CFG-9, CFG-8 |
 | TEST-35 | The model dialog: `Alt+M` starts a hold only as one read at the prompt, outside a paste, and only when bound; a user's own binding is kept in every keymap. On a pseudo-terminal with the real integration script: Esc, and E then Esc, change nothing and keep the line and cursor; Enter saves the highlighted model, returns to the shell with the line kept, and later questions use it; a failed save shows the reason and keeps the previous model; `Alt+M` while a program runs reaches the program. A question pending during a switch is answered by its original provider. The session's list and save go through a fake transport and a temporary settings file. The box is centred, re-centred after a resize, fits every terminal size without writing in the last column, and is ASCII outside UTF-8 locales. The toast: its shades, deadlines, replacement and removal; drawn below the prompt and leaving the screen and cursor as they were, on the last row too; removed before bash's output and the echo of keys typed right after Enter, which reach bash unchanged; not shown after Esc, a failed save, or with the cursor inside the line; removed on a resize; safe text cut to the width. | SET-10, SH-4, SEC-11 |
-| TEST-36 | Asking: Alt+Enter at the prompt sends exactly the line and the earlier turns, and nothing else, through a recording provider; it never reaches Bash, in emacs, vi-insert and vi-command; an empty or unsendable line sends nothing and is kept; while a program runs, or inside a paste, the key passes through unchanged; a user's own binding is kept. | ASK-1 to ASK-4, ASK-9, SH-4 |
-| TEST-37 | Thinking: the question stays on the line and the thinking line is drawn below it and removed before output; keys typed while waiting, Enter included, never reach Bash, now or after the reply; Bash's output is still displayed; cancelling keeps the question. | ASK-5 to ASK-8, SUG-8 |
+| TEST-36 | Requesting: Alt+Enter at the prompt sends exactly the instructions, the fingerprint and the line, and nothing else, through a recording provider, and a second request carries nothing of the first; Alt+Enter never reaches Bash or runs the line, in emacs, vi-insert and vi-command; an empty or unsendable line sends nothing and is kept; while a program runs, or inside a paste, the key passes through unchanged; a user's own binding is kept. | ASK-1 to ASK-4, SH-4, SEC-6 |
+| TEST-37 | Thinking: the request stays on the line and the thinking line is drawn below it and removed before output; keys typed while waiting, Enter included, never reach Bash, now or after the reply; Bash's output is still displayed; cancelling keeps the request. | ASK-5 to ASK-8, SUG-8 |
 | TEST-38 | Suggestions: the first placeable command replaces the question and nothing runs; the indicator counts only placeable commands; Alt+Up and Alt+Down wrap; Enter removes the indicator before Bash's output and Bash runs the line; no placeable command leaves the line unchanged with a status. | SUG-1 to SUG-7 |
 | TEST-39 | Acknowledged placement, against real bash: a replacement is refused for a different line, a wrong token, an expired or served request number, or queued input, each leaving the line as it was; an unacknowledged placement is reported and not retried; nothing is placed while a program runs. | SUG-9, SH-8, SEC-3 |
-| TEST-40 | Key verification: the bytes Konsole sends for Alt+Enter, Alt+Up and Alt+Down, and readline's handling of them in every keymap, alone, after text in the same read, split across reads and inside a paste, recorded before the keys are relied on. | ASK-10 |
+| TEST-40 | Key verification: the bytes each available terminal sends for Alt+Enter, Alt+Up and Alt+Down, and readline's handling of them in every keymap, alone, after text in the same read, split across reads and inside a paste, recorded before the keys are relied on; in no case does Alt+Enter submit the line to Bash. | ASK-10, ASK-2 |
+| TEST-41 | The fingerprint: exactly the five fields from `uname` and `os-release`, with `NAME` and `VERSION_ID` only; quoting removed; long or unsafe values cut or sent as `unknown`; a missing file giving `unknown`; no host name, user name or other field in the request; collected once per session; no subprocess started. | FP-1 to FP-6 |
+| TEST-42 | The reply: success with one to three commands, and unable with a reason, accepted; every schema violation (an unknown status, no commands or more than three on success, commands on unable, a missing reason or description, an empty command, extra fields where the schema forbids them) rejected whole; a refused or cut-off reply never parsed; a command failing `CommandLine` not offered and not counted. | AIR-1 to AIR-7, SUG-7 |
