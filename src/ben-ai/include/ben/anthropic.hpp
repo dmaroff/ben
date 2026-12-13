@@ -1,5 +1,14 @@
-// `AnthropicProvider`: answers a Chat question with Anthropic's Messages API
-// (ARCHITECTURE.md, "AI Integration").
+// `AnthropicProvider`: answers with Anthropic's Messages API (ARCHITECTURE.md, "AI
+// Integration"). It generates commands from the Bash line, and answers the deferred Chat
+// preview's questions.
+//
+// A command request (D-35) is one streaming request too, with the same transport, key
+// handling, limits, errors and `stop`. Its body holds the model, the reply limit, Ben's
+// fixed command-generation instructions, the command schema (D-34) and one user message of
+// two text blocks: the fingerprint's fixed block and the submitted line. Nothing else: no
+// earlier request or reply, no shell context and no tools (ASK-3, SEC-4). The reply is
+// checked against the schema whole; one that breaks it, or was refused or cut off, is an
+// error that offers nothing (AIR-5).
 //
 // One question is one streaming request. Its body holds the model, the reply limit, Ben's
 // fixed system prompt, the reply's JSON schema and the question, exactly as submitted: no
@@ -65,6 +74,7 @@ public:
 
     [[nodiscard]] ReplySource source() const override;
     [[nodiscard]] ReplyResult reply(ChatRequest request) const override;
+    [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request) const override;
 
     // Stops every request, for good: one in progress ends soon after, usually within a
     // second, while connecting or waiting for data, and any later one sends nothing. Each
@@ -73,6 +83,12 @@ public:
     void stop();
 
 private:
+    // Sends one Messages request with `body` and returns the reply's text, once the stream
+    // has ended normally, or why there is none.
+    [[nodiscard]] std::expected<std::string, ProviderError> exchange(std::string body) const;
+    // `message` with the key replaced by `[API key]`.
+    [[nodiscard]] std::string hide_key(std::string message) const;
+
     std::optional<ApiKey> api_key_;
     std::string model_;
     std::uint32_t max_tokens_;

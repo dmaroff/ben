@@ -29,6 +29,7 @@ add_executable(ben-ai-tests
     tests/anthropic_test.cpp
     tests/curl_transport_test.cpp
     tests/fingerprint_test.cpp
+    tests/command_generation_test.cpp
 )
 target_compile_options(ben-ai-tests PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>

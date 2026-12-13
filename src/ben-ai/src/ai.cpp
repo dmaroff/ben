@@ -236,4 +236,21 @@ ReplyResult LocalStandIn::reply(ChatRequest request) const
     };
 }
 
+CommandReplyResult LocalStandIn::generate_commands(CommandRequest /*request*/) const
+{
+    std::this_thread::sleep_for(delay);
+    // Two fixed commands, so the inline flow can be tried without the API.
+    return CommandReply{
+        .source = reply_source::LocalStandIn{},
+        .outcome =
+            command_reply::Success{
+                .commands =
+                    {
+                        {.command = "ls -la", .description = "List files, including hidden ones"},
+                        {.command = "pwd", .description = "Show the current directory"},
+                    },
+            },
+    };
+}
+
 } // namespace ben::ai

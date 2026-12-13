@@ -1,5 +1,6 @@
 #include "ben/anthropic.hpp"
 
+#include "fake_transport.hpp"
 #include "transport.hpp"
 
 #include <gtest/gtest.h>
@@ -38,166 +39,14 @@ using ben::ai::TransportError;
 using ben::ai::Turn;
 using nlohmann::json;
 using namespace std::chrono_literals;
+using namespace ben::ai::testing;
 
 static_assert(!std::is_copy_constructible_v<AnthropicProvider>);
 static_assert(std::is_base_of_v<ben::ai::Provider, AnthropicProvider>);
 
-// A made-up key. It never leaves the test process.
-constexpr std::string_view kKey = "sk-ant-test-secret";
-constexpr std::string_view kModel = "claude-haiku-5-5";
-
-// What the fake transport answers.
-struct FakeResponse
-{
-    // Set: no response came, for this reason.
-    std::optional<std::string> unreachable{};
-    int status = 200;
-    // The body, in the pieces it arrives in.
-    std::vector<std::string> pieces{};
-    // A pause before each piece after the first.
-    std::chrono::milliseconds pause{0};
-    // Set: the connection fails after the pieces, for this reason.
-    std::optional<std::string> interrupted{};
-    // Set: no response comes until the request is stopped.
-    bool until_stopped = false;
-};
-
-// The requests the fake transport was given. The test owns it; the transport only adds to it.
-struct Sent
-{
-    std::mutex lock;
-    std::vector<HttpRequest> requests;
-    // Whether the last request could be stopped.
-    bool stop_possible = false;
-};
-
-class FakeTransport final : public Transport
-{
-public:
-    FakeTransport(Sent& sent, FakeResponse response) : sent_(sent), response_(std::move(response))
-    {
-    }
-
-    [[nodiscard]] std::expected<int, TransportError> send(
-        const HttpRequest& request,
-        const BodySink& sink,
-        std::stop_token stop) const override
-    {
-        {
-            const std::scoped_lock guard(sent_.lock);
-            sent_.requests.push_back(request);
-            sent_.stop_possible = stop.stop_possible();
-        }
-        if (response_.until_stopped)
-        {
-            // Like a server that never answers: only a stop ends the wait.
-            std::mutex mutex;
-            std::condition_variable_any never;
-            std::unique_lock lock(mutex);
-            never.wait(
-                lock, stop,
-                []
-                {
-                    return false;
-                });
-            return std::unexpected(
-                TransportError{.status = std::nullopt, .message = std::string(ben::ai::kStoppedMessage)});
-        }
-        if (response_.unreachable)
-        {
-            return std::unexpected(TransportError{.status = std::nullopt, .message = *response_.unreachable});
-        }
-        bool first = true;
-        for (const std::string& piece : response_.pieces)
-        {
-            if (!first)
-            {
-                std::this_thread::sleep_for(response_.pause);
-            }
-            first = false;
-            if (!sink(response_.status, piece))
-            {
-                return response_.status;
-            }
-        }
-        if (response_.interrupted)
-        {
-            return std::unexpected(TransportError{.status = response_.status, .message = *response_.interrupted});
-        }
-        return response_.status;
-    }
-
-private:
-    Sent& sent_;
-    FakeResponse response_;
-};
-
-AnthropicProvider provider_with(
-    Sent& sent,
-    FakeResponse response,
-    std::optional<std::string_view> key = kKey,
-    std::chrono::milliseconds timeout = 120s)
-{
-    std::optional<ApiKey> api_key = key ? ApiKey::create(std::string(*key)) : std::nullopt;
-    return AnthropicProvider(
-        std::move(api_key), std::string(kModel), ben::ai::kDefaultMaxTokens,
-        std::make_unique<const FakeTransport>(sent, std::move(response)), timeout);
-}
-
-FakeResponse ok(std::string body)
-{
-    return FakeResponse{.pieces = {std::move(body)}};
-}
-
-// An event stream: each event as its `event:` and `data:` lines and a blank line.
-std::string stream(const std::vector<json>& events)
-{
-    std::string text;
-    for (const json& event : events)
-    {
-        text += "event: " + event["type"].get<std::string>() + "\ndata: " + event.dump() + "\n\n";
-    }
-    return text;
-}
-
-json text_event(std::string_view piece)
-{
-    return {{"type", "content_block_delta"}, {"index", 1}, {"delta", {{"type", "text_delta"}, {"text", piece}}}};
-}
-
-std::vector<json> stop_events(std::string_view reason)
-{
-    return {
-        {{"type", "message_delta"}, {"delta", {{"stop_reason", reason}}}},
-        {{"type", "message_stop"}},
-    };
-}
-
-// A stream whose text is `reply`, ending normally.
-std::string reply_stream(std::string_view reply)
-{
-    std::vector<json> events = {text_event(reply)};
-    for (json& event : stop_events("end_turn"))
-    {
-        events.push_back(std::move(event));
-    }
-    return stream(events);
-}
-
 ReplyResult ask(const AnthropicProvider& provider, std::string question = "hello")
 {
     return provider.reply(ChatRequest(std::move(question)));
-}
-
-// Fails if `message` shows the test key. The message itself is not printed, so a failure
-// cannot show the key either.
-testing::AssertionResult hides_key(const std::string& message)
-{
-    if (message.find(kKey) != std::string::npos)
-    {
-        return testing::AssertionFailure() << "the message shows the API key";
-    }
-    return testing::AssertionSuccess();
 }
 
 // The error message of `result`, or a note that there is none. Checked for the key first.

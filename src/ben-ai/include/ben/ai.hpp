@@ -1,7 +1,8 @@
 // Ben's side of the AI conversation (ARCHITECTURE.md, "AI Integration").
 //
-// For now this holds what the Chat preview needs: the request and reply types, the
-// `Provider` interface and `LocalStandIn`, a provider that answers locally.
+// This holds the `Provider` interface and `LocalStandIn`, a provider that answers locally,
+// with the types of its two kinds of request: command generation from the Bash line
+// (`CommandRequest`, D-35), and the deferred Chat preview's questions (`ChatRequest`).
 // `AnthropicProvider`, which sends the question to Anthropic's Messages API, is in
 // anthropic.hpp.
 //
@@ -10,6 +11,8 @@
 // `ben-ai` target links neither (AUTH-8).
 
 #pragma once
+
+#include "ben/fingerprint.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -192,6 +195,87 @@ struct Reply
 // dropped, whatever the model returns.
 inline constexpr std::size_t kMaxChoices = 3;
 
+// A request for commands, made with the AI shortcut: the Bash line exactly as the user
+// submitted it, and the machine fingerprint (ASK-3, FP-1). It has no field for anything
+// else, so no history, output, working directory, environment, earlier request or reply can
+// travel with it. Each request stands alone: nothing of an earlier one is kept or sent.
+// The provider adds only its fixed instructions.
+class CommandRequest
+{
+public:
+    CommandRequest(std::string line, MachineFingerprint fingerprint)
+        : line_(std::move(line)), fingerprint_(std::move(fingerprint))
+    {
+    }
+
+    // The submitted line, as typed.
+    [[nodiscard]] const std::string& line() const noexcept
+    {
+        return line_;
+    }
+
+    [[nodiscard]] const MachineFingerprint& fingerprint() const noexcept
+    {
+        return fingerprint_;
+    }
+
+    bool operator==(const CommandRequest&) const = default;
+
+private:
+    std::string line_;
+    MachineFingerprint fingerprint_;
+};
+
+// The most commands a command-generation reply may hold (AIR-1). A reply with more is
+// rejected whole, not cut.
+inline constexpr std::size_t kMaxCommandSuggestions = 3;
+
+// One recommended command and a short description of what it does. Both are untrusted
+// text: the command must still pass `CommandLine` before it may be placed (AIR-6), and the
+// description must be sanitized before it is shown.
+struct CommandSuggestion
+{
+    std::string command;
+    std::string description;
+
+    bool operator==(const CommandSuggestion&) const = default;
+};
+
+// The alternatives of `CommandOutcome` (AIR-1, AIR-2).
+namespace command_reply
+{
+
+// One to `kMaxCommandSuggestions` commands, the best first.
+struct Success
+{
+    std::vector<CommandSuggestion> commands;
+
+    bool operator==(const Success&) const = default;
+};
+
+// No command can be given, and why.
+struct Unable
+{
+    std::string reason;
+
+    bool operator==(const Unable&) const = default;
+};
+
+} // namespace command_reply
+
+// What a command-generation reply says: commands, or why there are none. The variant holds
+// exactly one, so a reply cannot carry both.
+using CommandOutcome = std::variant<command_reply::Success, command_reply::Unable>;
+
+// A command-generation reply that has passed the schema checks (AIR-5), and who gave it.
+struct CommandReply
+{
+    ReplySource source;
+    CommandOutcome outcome;
+
+    bool operator==(const CommandReply&) const = default;
+};
+
 // Why no reply came.
 struct ProviderError
 {
@@ -203,9 +287,13 @@ struct ProviderError
 // A reply, or why there is none.
 using ReplyResult = std::expected<Reply, ProviderError>;
 
-// Answers one request. `reply` may block, so callers run it on a worker thread, never on
-// the thread that owns the terminal. Implementations must be safe to call from several
-// threads at once.
+// A command-generation reply, or why there is none. A reply that breaks the schema, was
+// refused or was cut off is an error: it offers nothing.
+using CommandReplyResult = std::expected<CommandReply, ProviderError>;
+
+// Answers one request. `reply` and `generate_commands` may block, so callers run them on a
+// worker thread, never on the thread that owns the terminal. Implementations must be safe
+// to call from several threads at once.
 class Provider
 {
 public:
@@ -214,7 +302,12 @@ public:
     // Who answers this provider's requests, and so where a question goes.
     [[nodiscard]] virtual ReplySource source() const = 0;
 
+    // Answers a Chat question (the deferred Chat preview).
     [[nodiscard]] virtual ReplyResult reply(ChatRequest request) const = 0;
+
+    // Recommends commands for the request on the Bash line (D-35). Stateless: the request is
+    // all that is sent, with the provider's fixed instructions. Nothing is run or placed here.
+    [[nodiscard]] virtual CommandReplyResult generate_commands(CommandRequest request) const = 0;
 
 protected:
     Provider() = default;
@@ -222,9 +315,10 @@ protected:
     Provider& operator=(const Provider&) = default;
 };
 
-// Answers locally, after a short pause so the wait is visible: it repeats the question, and
-// says how many earlier questions the request carried.
-// It stands in for the real provider while the Chat preview is built.
+// Answers locally, after a short pause so the wait is visible. A question gets an answer
+// that repeats it and says how many earlier questions the request carried; a command
+// request gets two fixed commands. It stands in for the real provider for testing, and
+// sends nothing.
 class LocalStandIn final : public Provider
 {
 public:
@@ -235,6 +329,7 @@ public:
 
     [[nodiscard]] ReplySource source() const override;
     [[nodiscard]] ReplyResult reply(ChatRequest request) const override;
+    [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request) const override;
 
     std::chrono::milliseconds delay{std::chrono::seconds{1}};
 };

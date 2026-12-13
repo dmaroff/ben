@@ -365,6 +365,12 @@ public:
             .source = ai::reply_source::LocalStandIn{}, .text = "You asked: " + request.message(), .choices = {}};
     }
 
+    // Chat's tests never ask for commands.
+    [[nodiscard]] ai::CommandReplyResult generate_commands(ai::CommandRequest /*request*/) const override
+    {
+        return std::unexpected(ai::ProviderError{.message = "not used"});
+    }
+
     // Lets one waiting or future reply return.
     void release() const
     {
