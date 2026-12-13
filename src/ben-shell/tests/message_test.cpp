@@ -94,3 +94,38 @@ TEST(ParseDecimal, AcceptsDigitsWithAnOptionalPlus)
 }
 
 } // namespace
+
+namespace
+{
+
+using ben::shell::readline::parse_bash_version_message;
+
+// Authenticates `fields` with a fresh token, then parses them as a version report.
+std::optional<std::string> parse_version(std::string_view fields)
+{
+    const SessionToken token = SessionToken::generate().value();
+    const auto payload = token.authenticate("token=" + std::string(token.as_hex()) + ";" + std::string(fields));
+    EXPECT_TRUE(payload.has_value());
+    return parse_bash_version_message(*payload);
+}
+
+TEST(BashVersionMessage, GivesTheReportedVersion)
+{
+    EXPECT_EQ(parse_version("version=5.2.21(1)-release"), std::optional<std::string>("5.2.21(1)-release"));
+}
+
+TEST(BashVersionMessage, RejectsOtherMessagesAndAnEmptyVersion)
+{
+    for (const char* fields : {"version=", "version", "prompt", "start", "versions=5.2", "request=1;line=;point=0"})
+    {
+        EXPECT_EQ(parse_version(fields), std::nullopt) << fields;
+    }
+}
+
+TEST(BashVersionMessage, LeavesCheckingTheValueToTheFingerprint)
+{
+    // The parser only takes the value apart; `MachineFingerprint` decides what it may hold.
+    EXPECT_EQ(parse_version("version=5.2;x"), std::optional<std::string>("5.2;x"));
+}
+
+} // namespace

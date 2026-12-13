@@ -1,5 +1,7 @@
 #include "ben/shell/run.hpp"
 
+#include "ben/shell/fingerprint.hpp"
+
 #include "bash_startup.hpp"
 #include "bash_version.hpp"
 #include "event_loop.hpp"
@@ -228,6 +230,9 @@ std::expected<bool, std::string> relay(
             .events = events,
             .charset = dialog_charset(),
         });
+    // The platform facts, read once for the session (FP-4). Set before the core runs, so
+    // Bash's version report, which reaches the core through the event queue, completes it.
+    core.set_machine_fingerprint(ai::MachineFingerprint(collect_platform_facts()));
     const ProviderShutdown provider_shutdown(provider);
 
     std::jthread keyboard;

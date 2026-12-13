@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <csignal>
 #include <filesystem>
 #include <format>
@@ -20,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+#include "ben/fingerprint.hpp"
+#include "ben/shell/fingerprint.hpp"
 #include "test_store.hpp"
 
 extern char** environ;
@@ -124,6 +127,7 @@ TEST(Cli, EachInvocationIsRecognizedAndAnythingElseIsRefused)
 {
     EXPECT_EQ(parsed({}), Command(command::Launch{}));
     EXPECT_EQ(parsed({"--help"}), Command(command::Help{}));
+    EXPECT_EQ(parsed({"fingerprint"}), Command(command::Fingerprint{}));
     EXPECT_EQ(parsed({"get", "provider"}), Command(command::Get{.property = Property::Provider}));
     EXPECT_EQ(
         parsed({"set", "default-model"}),
@@ -144,6 +148,8 @@ TEST(Cli, EachInvocationIsRecognizedAndAnythingElseIsRefused)
         {{"get"}, "a property is needed. Properties: provider, default-model, api-key"},
         {{"set", "provider", "local", "extra"}, "unexpected arguments"},
         {{"--version"}, "unexpected arguments"},
+        {{"fingerprint", "extra"}, "unexpected arguments"},
+        {{"get", "fingerprint"}, "unknown property `fingerprint`. Properties: provider, default-model, api-key"},
     };
     for (const auto& [arguments, message] : refused)
     {
@@ -518,7 +524,7 @@ bool is_inside(const fs::path& path, const fs::path& directory)
 }
 
 // Why `ben` must not run with these arguments, this `HOME` and this `XDG_CONFIG_HOME`, if it
-// must not. Only `get` and `--help` never change anything; every other command, including a
+// must not. Only `get`, `fingerprint` and `--help` never change anything; every other command, including a
 // launch, must have a home directory inside the test's own directory, and a configuration
 // directory there too when one is given.
 std::optional<std::string> isolation_problem(
@@ -527,8 +533,8 @@ std::optional<std::string> isolation_problem(
     const std::optional<std::string>& home,
     const std::optional<std::string>& config_home = std::nullopt)
 {
-    const bool reads_only =
-        !arguments.empty() && (arguments[0] == "get" || arguments[0] == "--help" || arguments[0] == "-h");
+    const bool reads_only = !arguments.empty() && (arguments[0] == "get" || arguments[0] == "fingerprint" ||
+                                                   arguments[0] == "--help" || arguments[0] == "-h");
     if (reads_only)
     {
         return std::nullopt;
@@ -689,6 +695,27 @@ TEST(BenExecutable, HelpIsPrintedWithoutReadingTheSettings)
         EXPECT_EQ(run.output, kHelp);
         EXPECT_EQ(run.errors, "");
     }
+}
+
+TEST(BenExecutable, FingerprintPrintsTheSystemBlockWithoutReadingTheSettings)
+{
+    TestDir dir("exe-fingerprint");
+    // A broken settings file is never read for the fingerprint.
+    write(settings_in(dir.path()), "default-model = [\n");
+    const BenRun run = run_ben({"fingerprint"}, dir.path(), dir.path().string());
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(run.errors, "");
+
+    // Exactly the block a request would send: this machine's facts through the same formatter.
+    const std::string expected =
+        ben::ai::format_fingerprint(ben::ai::MachineFingerprint(ben::shell::collect_platform_facts()));
+    EXPECT_EQ(run.output, expected);
+    // No Bash is running, so its version is unknown; no other Bash is started to ask.
+    EXPECT_TRUE(run.output.ends_with("\nBash: unknown\n")) << run.output;
+    EXPECT_TRUE(run.output.starts_with("System:\nOS: ")) << run.output;
+    EXPECT_EQ(std::ranges::count(run.output, '\n'), 6);
+    // The settings file is left as it was.
+    EXPECT_EQ(read(settings_in(dir.path())), "default-model = [\n");
 }
 
 TEST(BenExecutable, ArgumentErrorsExitWithTheUsageStatus)

@@ -143,4 +143,15 @@ std::optional<BashLineMessage> parse_bash_line_message(const AuthenticatedPayloa
     };
 }
 
+std::optional<std::string> parse_bash_version_message(const AuthenticatedPayload& payload)
+{
+    constexpr std::string_view kVersion = "version=";
+    const std::string_view fields = payload.fields();
+    if (!fields.starts_with(kVersion) || fields.size() == kVersion.size())
+    {
+        return std::nullopt;
+    }
+    return std::string(fields.substr(kVersion.size()));
+}
+
 } // namespace ben::shell::readline

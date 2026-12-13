@@ -1,5 +1,8 @@
 #include "cli.hpp"
 
+#include "ben/fingerprint.hpp"
+#include "ben/shell/fingerprint.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <format>
@@ -129,6 +132,10 @@ std::expected<Command, std::string> parse(const std::vector<std::string>& argume
     {
         return command::Help{};
     }
+    if (count == 1 && first == "fingerprint")
+    {
+        return command::Fingerprint{};
+    }
     if (count == 1 && get_or_set)
     {
         return std::unexpected(std::format("a property is needed. Properties: {}", kPropertyNames));
@@ -252,6 +259,14 @@ int start_session(const ben::shell::ChatSettings& settings, const ShellStarter& 
     return 0;
 }
 
+int show_fingerprint(std::ostream& output)
+{
+    // The same formatter a request uses, so what is shown is what would be sent.
+    output << ben::ai::format_fingerprint(ben::ai::MachineFingerprint(ben::shell::collect_platform_facts()));
+    output.flush();
+    return output ? 0 : kExitError;
+}
+
 int get_api_key(const KeyStore& store, std::ostream& output, std::ostream& errors)
 {
     std::expected<std::optional<ben::ai::ApiKey>, StoreError> key = store.get();
@@ -337,6 +352,10 @@ int configure(
                 return {};
             },
             [](const command::Help&) -> Result
+            {
+                return {};
+            },
+            [](const command::Fingerprint&) -> Result
             {
                 return {};
             },

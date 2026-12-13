@@ -438,10 +438,20 @@ void expect_message(IntegratedBash& bash, std::string_view expected)
     EXPECT_EQ(bash.next_fields(5s), std::optional<std::string>(expected));
 }
 
+// Asserts that bash's next message is its version report, which comes first (FP-1). The
+// report itself is checked in version_report_test.cpp.
+void expect_version_report(IntegratedBash& bash)
+{
+    const std::optional<std::string> fields = bash.next_fields(5s);
+    ASSERT_TRUE(fields.has_value());
+    EXPECT_TRUE(fields->starts_with("version=")) << *fields;
+}
+
 // Starts bash with the activation key requested, and waits for its first prompt.
 std::unique_ptr<IntegratedBash> start_bash(const std::optional<std::string>& bashrc = std::nullopt)
 {
     auto bash = std::make_unique<IntegratedBash>(bashrc, ben::shell::testing::deliver_token, Activation::Requested);
+    expect_version_report(*bash);
     expect_message(*bash, "activation-available");
     expect_message(*bash, "model-activation-available");
     expect_message(*bash, "prompt");
@@ -558,6 +568,7 @@ TEST(ActivationWithBash, ABindingOfTheUsersOwnIsKept)
     // A binding in one keymap keeps the key unbound in all of them.
     IntegratedBash bash(
         "bind '\"\\C-]\": \"[user-macro]\"'\n", ben::shell::testing::deliver_token, Activation::Requested);
+    expect_version_report(bash);
     expect_message(bash, "model-activation-available");
     expect_message(bash, "prompt");
     bash.type(kKey);
@@ -569,6 +580,7 @@ TEST(ActivationWithBash, TheKeyIsBoundOnlyOnRequest)
 {
     {
         IntegratedBash bash(std::nullopt);
+        expect_version_report(bash);
         expect_message(bash, "model-activation-available");
         expect_message(bash, "prompt");
         bash.type(kKey);
@@ -583,6 +595,7 @@ TEST(ActivationWithBash, TheKeyIsBoundOnlyOnRequest)
 TEST(ActivationWithBash, AltMIsBoundWithoutTheChatPreviewAndReportedAtThePrompt)
 {
     IntegratedBash bash(std::nullopt);
+    expect_version_report(bash);
     expect_message(bash, "model-activation-available");
     expect_message(bash, "prompt");
     bash.type(kKeptLine);
@@ -598,6 +611,7 @@ TEST(ActivationWithBash, AltMIsBoundWithoutTheChatPreviewAndReportedAtThePrompt)
 TEST(ActivationWithBash, TheConfirmationSaysWhetherTheCursorIsAtTheEndOfTheLine)
 {
     IntegratedBash bash(std::nullopt);
+    expect_version_report(bash);
     expect_message(bash, "model-activation-available");
     expect_message(bash, "prompt");
     // Ctrl+B moves the cursor back a character: part of the line is after it.
@@ -622,6 +636,7 @@ TEST(ActivationWithBash, AltMIsBoundInEveryKeymap)
     for (const char* mode : {"set -o emacs", "set -o vi"})
     {
         IntegratedBash bash(std::string(mode) + "\n");
+        expect_version_report(bash);
         expect_message(bash, "model-activation-available");
         expect_message(bash, "prompt");
         bash.type("bind -m vi-insert -X; bind -m vi-command -X; bind -m emacs -X\r");
@@ -642,6 +657,7 @@ TEST(ActivationWithBash, AnAltMBindingOfTheUsersOwnIsKept)
 {
     // A binding in one keymap keeps Alt+M unbound in all of them.
     IntegratedBash bash("bind -m vi-command '\"\\em\": \"[user-alt-m]\"'\nbind '\"\\em\": \"[user-alt-m]\"'\n");
+    expect_version_report(bash);
     expect_message(bash, "prompt");
     bash.type("\x1bm");
     EXPECT_TRUE(bash.wait_for("[user-alt-m]")) << "the user's macro should still run";

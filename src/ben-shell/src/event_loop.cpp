@@ -191,6 +191,11 @@ void Core::set_model_session(ModelSession session)
     model_session_.emplace(std::move(session));
 }
 
+void Core::set_machine_fingerprint(ai::MachineFingerprint fingerprint)
+{
+    fingerprint_ = std::move(fingerprint);
+}
+
 std::expected<void, readline::LineError> Core::start_read(readline::Clock::duration timeout)
 {
     return line_access_.start_read(
@@ -721,6 +726,16 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         if (resolution)
         {
             return resolve(std::move(*resolution));
+        }
+    }
+    else if (const std::optional<std::string> version = readline::parse_bash_version_message(*authenticated))
+    {
+        // Bash reports its version once, before reading `~/.bashrc`. A second report, from
+        // whatever source, is ignored.
+        if (!bash_version_reported_)
+        {
+            bash_version_reported_ = true;
+            fingerprint_.set_bash_version(*version);
         }
     }
     else if (

@@ -12,9 +12,15 @@
 // Bytes for bash go through the core's `PtyWriter`, the only writer of the PTY (see
 // `pty_writer.hpp`).
 //
-// The core also owns the session token, `LineAccess` and the prompt state. It authenticates
-// each of Ben's messages once, then gives a prompt message to the prompt state, an activation
-// message to the activation key's `Handoff`, and anything else to `LineAccess`.
+// The core also owns the session token, `LineAccess`, the prompt state and the session's
+// machine fingerprint. It authenticates each of Ben's messages once, then gives a prompt
+// message to the prompt state, an activation message to the activation key's `Handoff`, the
+// Bash version report to the fingerprint, and anything else to `LineAccess`.
+//
+// The fingerprint's platform facts are collected once, when the session starts. Its Bash
+// version comes from the integration script's first authenticated `version=` report; a
+// report without the token, or any later one, changes nothing. Nothing sends the fingerprint
+// yet.
 //
 // Focus decides where typed bytes go. With shell focus they go through `Handoff`, which
 // forwards them to bash unchanged, except that after an activation key at the prompt it holds
@@ -43,6 +49,7 @@
 #pragma once
 
 #include "ben/ai.hpp"
+#include "ben/fingerprint.hpp"
 #include "ben/shell/chat_settings.hpp"
 #include "ben/shell/run.hpp"
 #include "chat_preview.hpp"
@@ -207,6 +214,11 @@ public:
     // Call before `run`.
     void set_model_session(ModelSession session);
 
+    // The session's machine fingerprint, with the platform facts collected when the session
+    // started. Without it, every fact is `unknown`. Its Bash version is replaced by the
+    // first report from bash. Call before `run`.
+    void set_machine_fingerprint(ai::MachineFingerprint fingerprint);
+
     // Asks bash for the current line. The reply, or the timeout, is handled by `run`. Not
     // used by the running application until the Chat Component needs it.
     [[nodiscard]] std::expected<void, readline::LineError> start_read(readline::Clock::duration timeout);
@@ -231,6 +243,12 @@ public:
     [[nodiscard]] const std::optional<LineOutcome>& outcome() const
     {
         return outcome_;
+    }
+
+    // The session's machine fingerprint, with the Bash version once bash has reported it.
+    [[nodiscard]] const ai::MachineFingerprint& machine_fingerprint() const
+    {
+        return fingerprint_;
     }
 
 private:
@@ -268,9 +286,9 @@ private:
     [[nodiscard]] std::expected<void, IoError> display(std::string_view output);
     // Writes all of `bytes` to the screen.
     [[nodiscard]] std::expected<void, IoError> write_screen(std::string_view bytes) const;
-    // Authenticates a payload once, then updates the prompt state, gives it to `Handoff`, or
-    // offers it to the pending line request. A payload without the token is discarded and
-    // changes nothing.
+    // Authenticates a payload once, then updates the prompt state, gives it to `Handoff`,
+    // takes the Bash version from it, or offers it to the pending line request. A payload
+    // without the token is discarded and changes nothing.
     [[nodiscard]] std::expected<void, IoError> handle_payload(const std::string& payload);
 
     PtyWriter pty_;
@@ -279,6 +297,10 @@ private:
     SessionToken token_;
     readline::LineAccess line_access_;
     readline::PromptState prompt_state_ = readline::PromptState::Unknown;
+    // The facts sent with a command-generation request (FP).
+    ai::MachineFingerprint fingerprint_;
+    // Whether bash has reported its version. Only the first report counts.
+    bool bash_version_reported_ = false;
     // Whether the user's input is inside a bracketed paste.
     readline::PasteTracker paste_;
     // The activation key: whether input is held for Chat, and what happens to it.

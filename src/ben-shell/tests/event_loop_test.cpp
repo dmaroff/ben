@@ -1214,3 +1214,110 @@ TEST(ChatWithBash, HeldInputStaysOutOfBashWhenBashDoesNotConfirm)
 }
 
 } // namespace
+
+namespace
+{
+
+// The machine fingerprint and Bash's version report (FP-1, FP-4).
+
+std::string version_report(const std::string& hex, std::string_view version)
+{
+    return std::format("token={};version={}", hex, version);
+}
+
+ai::MachineFingerprint platform_fingerprint()
+{
+    return ai::MachineFingerprint(
+        ai::MachineFacts{
+            .operating_system = "Linux",
+            .distribution = "Ubuntu 24.04",
+            .kernel = "6.8.0",
+            .architecture = "x86_64",
+        });
+}
+
+TEST(CoreFingerprint, TheBashVersionIsUnknownUntilBashReportsIt)
+{
+    Harness harness;
+    Core core = harness.core();
+    core.set_machine_fingerprint(platform_fingerprint());
+    EXPECT_EQ(core.machine_fingerprint(), platform_fingerprint());
+    EXPECT_EQ(core.machine_fingerprint().bash_version(), "unknown");
+
+    const std::string hex = harness.hex;
+    run(core, {output("$ ", {version_report(hex, "5.2.21(1)-release")}), event::OutputClosed{}});
+    EXPECT_EQ(core.machine_fingerprint().bash_version(), "5.2.21(1)-release");
+    // The platform facts are kept.
+    EXPECT_EQ(core.machine_fingerprint().distribution(), "Ubuntu 24.04");
+    // The report is a message, never shown.
+    EXPECT_EQ(drain(harness.screen), "$ ");
+}
+
+TEST(CoreFingerprint, AReportWithoutTheSessionTokenIsIgnored)
+{
+    Harness harness;
+    Core core = harness.core();
+    core.set_machine_fingerprint(platform_fingerprint());
+    const std::string forged(harness.hex.size(), '0');
+    run(core, {
+                  output("", {version_report(forged, "9.9-forged")}),
+                  output("", {"version=9.9-no-token"}),
+                  event::OutputClosed{},
+              });
+    EXPECT_EQ(core.machine_fingerprint().bash_version(), "unknown");
+}
+
+TEST(CoreFingerprint, OnlyTheFirstReportCounts)
+{
+    Harness harness;
+    Core core = harness.core();
+    const std::string hex = harness.hex;
+    run(core, {
+                  output("", {version_report(hex, "5.2.21(1)-release")}),
+                  // Later reports, even with the token, as a user's command could print one.
+                  output("", {version_report(hex, "9.9-second")}),
+                  output("", {version_report(hex, "bad value")}),
+                  event::OutputClosed{},
+              });
+    EXPECT_EQ(core.machine_fingerprint().bash_version(), "5.2.21(1)-release");
+}
+
+TEST(CoreFingerprint, AnInvalidFirstReportLeavesTheVersionUnknownForGood)
+{
+    Harness harness;
+    Core core = harness.core();
+    const std::string hex = harness.hex;
+    run(core, {
+                  output("", {version_report(hex, std::string(70, '5'))}),
+                  output("", {version_report(hex, "5.2.21(1)-release")}),
+                  event::OutputClosed{},
+              });
+    // Too long: cut to the limit by the fingerprint's own check.
+    EXPECT_EQ(core.machine_fingerprint().bash_version(), std::string(ai::kMaxFactLength, '5'));
+
+    Harness second;
+    Core other = second.core();
+    const std::string second_hex = second.hex;
+    run(other, {
+                   output("", {version_report(second_hex, "5.2\x7f")}),
+                   output("", {version_report(second_hex, "5.2.21(1)-release")}),
+                   event::OutputClosed{},
+               });
+    EXPECT_EQ(other.machine_fingerprint().bash_version(), "unknown");
+}
+
+TEST(CoreFingerprint, AnEmptyReportIsNotAReport)
+{
+    // `version=` with no value is not a version message, so a real one can still follow.
+    Harness harness;
+    Core core = harness.core();
+    const std::string hex = harness.hex;
+    run(core, {
+                  output("", {version_report(hex, "")}),
+                  output("", {version_report(hex, "5.3.0(1)-release")}),
+                  event::OutputClosed{},
+              });
+    EXPECT_EQ(core.machine_fingerprint().bash_version(), "5.3.0(1)-release");
+}
+
+} // namespace

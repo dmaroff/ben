@@ -1,9 +1,10 @@
-// Ben's command line: `ben`, `ben get <property>`, `ben set <property> [value]` and
-// `ben --help`. Private to the `ben` program.
+// Ben's command line: `ben`, `ben get <property>`, `ben set <property> [value]`,
+// `ben fingerprint` and `ben --help`. Private to the `ben` program.
 //
 // Only plain `ben` will start bash, and only once it is set up (CFG-1): with a setting
 // missing, it runs Ben Setup on a terminal (setup.hpp), or otherwise names what is missing.
-// The others work whatever the state of the settings, and `--help` never reads them.
+// The others work whatever the state of the settings, and `--help` and `fingerprint` never
+// read them.
 //
 // `provider` and `default-model` are kept in the settings file (config.hpp). `api-key` is
 // kept in the OS credential store (CFG-5): it is typed only at a prompt that does not show
@@ -44,6 +45,7 @@ inline constexpr std::string_view kHelp =
     "  ben set <property> [value]   Save a setting.\n"
     "  ben set <property>           Save a setting without a value, Ben asks for it (useful for sensitive "
     "information).\n"
+    "  ben fingerprint              Print the machine details sent with each AI request.\n"
     "  ben --help                   Show this help.\n"
     "\n"
     "Properties:\n"
@@ -83,6 +85,12 @@ struct Help
     bool operator==(const Help&) const = default;
 };
 
+// Print the machine fingerprint (D-36).
+struct Fingerprint
+{
+    bool operator==(const Fingerprint&) const = default;
+};
+
 struct Get
 {
     Property property;
@@ -112,8 +120,14 @@ struct SetApiKey
 
 } // namespace command
 
-using Command =
-    std::variant<command::Launch, command::Help, command::Get, command::Set, command::GetApiKey, command::SetApiKey>;
+using Command = std::variant<
+    command::Launch,
+    command::Help,
+    command::Fingerprint,
+    command::Get,
+    command::Set,
+    command::GetApiKey,
+    command::SetApiKey>;
 
 // Reads the arguments after the program's name. The error is the message to show.
 [[nodiscard]] std::expected<Command, std::string> parse(const std::vector<std::string>& arguments);
@@ -143,6 +157,11 @@ using ShellStarter = std::function<std::expected<void, std::string>(const ben::s
     const ben::shell::ChatSettings& settings,
     const ShellStarter& start_shell,
     std::ostream& errors);
+
+// `ben fingerprint`: prints this machine's fingerprint, formatted exactly as a request sends
+// it (FP-5, D-36). It reads no settings, starts no program and sends nothing. No Bash is
+// running to report its version, so the Bash version is `unknown`. Returns the exit status.
+[[nodiscard]] int show_fingerprint(std::ostream& output);
 
 // `ben get api-key`: whether a key is saved, and at most its last four characters, so the
 // user can tell which key it is. Never the whole key.

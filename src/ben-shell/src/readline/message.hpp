@@ -33,6 +33,12 @@ struct BashLineMessage
 // Returns nothing if they are malformed, including when the line is not valid UTF-8.
 [[nodiscard]] std::optional<BashLineMessage> parse_bash_line_message(const AuthenticatedPayload& payload);
 
+// The Bash version that the integration script reports once, when it starts:
+// `version=<value>` after the token, where the value is `$BASH_VERSION` of the Bash inside
+// Ben (FP-3). Returns the value, unchecked, or nothing if the fields are not a version
+// report or the value is empty. `ai::MachineFingerprint` checks the value.
+[[nodiscard]] std::optional<std::string> parse_bash_version_message(const AuthenticatedPayload& payload);
+
 // A decimal number with an optional leading `+`, such as `42` or `+42`, that fits in 64
 // bits. Returns nothing for anything else, including an empty string. Shared by the
 // message parsers.

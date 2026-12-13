@@ -46,6 +46,8 @@ When you press `Ctrl+Space`, Ben sends your configured AI provider exactly two t
 
 Pressing `Ctrl+Space` is your permission to send those two things, for that one request. Nothing else goes with them: not your user name, host name or IP address, not your environment variables, working directory or files, not your command history or output, and not your earlier requests or Ben's earlier answers. Ben reads the system description from the operating system itself, and the Bash version from the Bash running in your session, without running other programs.
 
+Run `ben fingerprint` to see the description exactly as it would be sent. It reads no settings and sends nothing. Outside a Ben session no Bash is running in it, so it shows `Bash: unknown`.
+
 The rest of this section describes planned, deferred features.
 
 Ben never sends your command history or output to an AI provider unless you say so, for each request:
@@ -65,6 +67,7 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 |---|---|
 | Ben Setup (first run) | Implemented: on the first launch in a terminal, choose the provider (Anthropic), enter your API key, choose a model from those your key may use, and test it before anything is saved. See [Getting started](#getting-started) |
 | Configuration (`~/.config/ben/settings.toml`) | Implemented: `ben --help`, and `ben get` and `ben set` for `provider`, `default-model` and `api-key` (kept in the OS credential store). Checked at launch |
+| Machine fingerprint | Implemented and inspectable with `ben fingerprint`; not sent anywhere yet, as requests with the AI shortcut are not implemented |
 | Changing the model while Ben runs | Implemented: `Alt+M` at the Bash prompt shows the current provider and model, and lets you choose another. See [Changing the model](#changing-the-model) |
 | Bash running inside Ben, with resizing and full-screen programs | Implemented: `ben` checks its settings, then starts Bash in a pseudo-terminal |
 | Reading and replacing the shell's command line | Implemented inside the shell session (authenticated with a per-session token); not used yet, because placing a command is off |

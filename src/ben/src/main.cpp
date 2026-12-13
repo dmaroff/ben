@@ -34,6 +34,11 @@ int main(int argc, char** argv)
         std::cout << ben::app::kHelp;
         return 0;
     }
+    if (std::holds_alternative<ben::app::command::Fingerprint>(*command))
+    {
+        // Reads no settings: it works whatever their state.
+        return ben::app::show_fingerprint(std::cout);
+    }
     if (std::holds_alternative<ben::app::command::Launch>(*command))
     {
         // Checked before anything else, so bash never starts without them (CFG-1). Missing

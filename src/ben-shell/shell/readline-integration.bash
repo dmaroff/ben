@@ -89,6 +89,19 @@ readonly __ben_session_token
 unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION BEN_HINT_SGR __ben_setup_error
 unset -f __ben_take_token
 
+# Reports this bash's version to Ben, once, for the machine fingerprint (FP-1). Sent before
+# ~/.bashrc runs, so the user's startup files cannot change it first. Sent only with a
+# token, and only if the version is a plain version string; otherwise Ben keeps `unknown`.
+__ben_send_version() {
+    local -
+    set +x
+    local LC_ALL=C pattern='^[[:alnum:]._()+-]{1,64}$'
+    (( ${#__ben_session_token} > 0 )) && [[ $BASH_VERSION =~ $pattern ]] || return 0
+    printf '\033]7777;token=%s;version=%s\007' "$__ben_session_token" "$BASH_VERSION"
+}
+__ben_send_version
+unset -f __ben_send_version
+
 if [ -r "$HOME/.bashrc" ]; then
     . "$HOME/.bashrc"
 fi

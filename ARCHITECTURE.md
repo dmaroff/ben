@@ -537,10 +537,16 @@ CPU model is **not** included: no command Ben generates depends on it, and the a
 - One `uname(2)` call and one read of a small, fixed file, with no new subprocess.
 - The Bash version is the one the user's commands actually run under: the integration script sends `$BASH_VERSION` once, when it starts, in a message carrying the session token (`version=<value>`), and Ben rejects any such message without the token, and any second one. It is not taken from the startup version check, which runs a separate `bash --norc --noprofile` that could differ from the Bash in the session. Until the message arrives, or if it never does, the field is `unknown`; a request is possible only after the first prompt, and the message is sent before it.
 - Collected once per Ben session, when the session starts, and reused for every request. None of the fields changes while a session runs, apart from a distribution upgrade or a reboot, after which Ben is restarted anyway.
-- `os-release` is parsed as data, never executed. Only the two keys are read, with their shell-style quoting removed.
-- Every value is cut to 64 characters and checked like `CommandLine` text; a value with characters `CommandLine` rejects becomes `unknown`. So the block has a bounded size and cannot carry escape sequences or line breaks.
+- `os-release` is parsed as data, never executed. Only the two keys are read, with their shell-style quoting removed; a malformed value (an unterminated quote, text after the closing quote, an unquoted space, quote, backslash, `$` or `` ` ``) leaves its key unread. Only a regular file of at most 64 KiB is read, opened without blocking; the fallback file is read only when the first does not exist.
+- Every value is checked the same way, whatever its source. Surrounding spaces and tabs are removed. A value holding any byte outside printable ASCII (0x20 to 0x7E), or nothing at all, becomes `unknown`. A longer value is cut to 64 characters. This is stricter than `CommandLine`, which allows UTF-8 and tabs: none of the five facts needs them. So the block has a bounded size and cannot carry escape sequences or line breaks.
+- The integration script sends the version only if it matches `^[[:alnum:]._()+-]{1,64}$`, and before `~/.bashrc` runs, so the user's startup files cannot change it first. Ben checks it again like every other value.
 
-**Form.** A value type in `ben-ai`, `ai::MachineFingerprint`, with exactly the five fields and no free-form map, so nothing else can be added without changing the type; a `static_assert` on its size makes such a change visible in review, as for `ai::Turn`. `ben-ai` only formats it; collection lives in `ben-shell`, which receives the Bash version from the integration script, so `ben-ai` still depends on neither `ben-shell` nor `ben-data`. It is sent as a fixed, labelled block:
+**Form.** Collection, validation and formatting are kept apart:
+- Collection, in `ben-shell` (`collect_platform_facts`), fills `ai::MachineFacts`: the raw, unchecked values, each possibly missing. The core receives the Bash version from the integration script.
+- Validation is `ai::MachineFingerprint`, a value type in `ben-ai` with exactly the five fields and no free-form map. Its constructor and `set_bash_version` check every value (`ai::fact_value`), so a fingerprint never holds an unchecked one.
+- Formatting is `ai::format_fingerprint`, which writes each field by name into the fixed block below. Unit tests check that the block holds exactly the five labelled fields in this order and nothing else, so a sixth field cannot appear without a test failing; the structure's size is not used as a check.
+
+`ben-ai` only validates and formats, so it still depends on neither `ben-shell` nor `ben-data`. The block:
 
 ```
 System:
@@ -551,7 +557,9 @@ Architecture: x86_64
 Bash: 5.3.9(1)-release
 ```
 
-**Inspectable** (FP-5). The fields are documented here and in README.md, so the user knows what is sent. `ben fingerprint` prints the exact block for the user's machine, reading no settings and sending nothing (D-36, approved, not implemented). Outside a session no Bash is running to report its version, so how that command shows the Bash version is still open.
+**Inspectable** (FP-5). The fields are documented here and in README.md, so the user knows what is sent. `ben fingerprint` prints the exact block for the user's machine, through the same `format_fingerprint` a request uses, reading no settings and sending nothing (D-36). Outside a session no Bash is running to report its version, and no Bash is started to ask, so that command shows `Bash: unknown`.
+
+**Status.** Collected, checked and formatted; the core keeps the session's fingerprint and records the Bash version from the first authenticated report. Not yet sent anywhere: the request that carries it is row 34 and the shortcut row 29 in ROADMAP.md.
 
 ### Superseded: Ask from Bash and Enter executes (D-21)
 

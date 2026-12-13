@@ -10,6 +10,7 @@ add_library(ben-shell STATIC
     src/bash_startup.cpp
     src/child_command.cpp
     src/event_loop.cpp
+    src/platform_facts.cpp
     src/pty_writer.cpp
     src/random_hex.cpp
     src/run.cpp
@@ -80,6 +81,8 @@ add_executable(ben-shell-tests
     tests/prompt_test.cpp
     tests/init_script_test.cpp
     tests/run_test.cpp
+    tests/platform_facts_test.cpp
+    tests/version_report_test.cpp
 )
 # The tests also cover the private parts, such as the message filter.
 target_include_directories(ben-shell-tests PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
