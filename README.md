@@ -2,7 +2,7 @@
 
 **AI-assisted. Human-controlled.**
 
-Ben is an intelligent Bash shell, written in C++23: Bash, taken a step further with AI built into the command line. It is not a chat application wrapped around Bash. You keep using Bash exactly as before. When you don't know the command, type what you want in plain words at the prompt and press Alt+Enter instead of Enter, and Ben puts a recommended Bash command on that same line, ready to review, edit and run. You stay in charge of what runs.
+Ben is an intelligent Bash shell, written in C++23: Bash, taken a step further with AI built into the command line. It is not a chat application wrapped around Bash. You keep using Bash exactly as before. When you don't know the command, type what you want in plain words at the prompt and press Ctrl+Space instead of Enter, and Ben puts a recommended Bash command on that same line, ready to review, edit and run. You stay in charge of what runs.
 
 Ben is not an autonomous agent. It never runs commands on its own.
 
@@ -21,7 +21,7 @@ The AI helps you build commands. It is an advisor, not an operator. Ben's own sc
 > Ben is in early development. Most of what follows is planned. See [Status](#status).
 
 - **Your shell, unchanged.** Ben runs your shell (bash) inside a terminal session. Commands, aliases, `~/.bashrc`, and full-screen programs such as `vim` and `less` work as usual.
-- **Commands from plain words.** Type what you want where you would type a command, for example `β ~/projects $ list files by modification date`, and press `Alt+Enter`. Enter still runs the line in Bash as always.
+- **Commands from plain words.** Type what you want where you would type a command, for example `β ~/projects $ list files by modification date`, and press `Ctrl+Space`. Enter still runs the line in Bash as always.
 - **A moment to think.** Your request stays on the line while `Thinking, please wait...` shows beneath the prompt. Keys you type meanwhile, Enter included, are ignored, so nothing runs by accident. Bash keeps running, and you can cancel.
 - **The command on your line.** Ben replaces your request with the best command, for example `ls -lt`, where you can read it, edit it, run it with Enter, or delete it. Beneath the prompt, `Suggestion 1 of 3 · Alt+↑/↓ to cycle` tells you there are alternatives, ranked best first. Ben never presses Enter for you, and never runs a command itself.
 - **Commands that fit your system.** Ben tells the AI a few facts about your machine, such as your Linux distribution and Bash version, so it suggests commands that work there. See [Your Data Stays Yours](#your-data-stays-yours).
@@ -31,7 +31,7 @@ Ben may later help with troubleshooting from your command history and with scrip
 
 ## Your Data Stays Yours
 
-When you press `Alt+Enter`, Ben sends your configured AI provider exactly two things from your machine, with Ben's fixed instructions:
+When you press `Ctrl+Space`, Ben sends your configured AI provider exactly two things from your machine, with Ben's fixed instructions:
 
 1. **The line you typed**, as it is.
 2. **A small description of your system**, the same for every request in a session:
@@ -44,7 +44,7 @@ When you press `Alt+Enter`, Ben sends your configured AI provider exactly two th
    | CPU architecture | `x86_64` |
    | Bash version | `5.3.9(1)-release` |
 
-Pressing `Alt+Enter` is your permission to send those two things, for that one request. Nothing else goes with them: not your user name, host name or IP address, not your environment variables, working directory or files, not your command history or output, and not your earlier requests or Ben's earlier answers. Ben reads the system description from the operating system itself, without running other programs.
+Pressing `Ctrl+Space` is your permission to send those two things, for that one request. Nothing else goes with them: not your user name, host name or IP address, not your environment variables, working directory or files, not your command history or output, and not your earlier requests or Ben's earlier answers. Ben reads the system description from the operating system itself, and the Bash version from the Bash running in your session, without running other programs.
 
 The rest of this section describes planned, deferred features.
 
@@ -71,7 +71,7 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 | Local session database | Implemented, not yet connected |
 | Local text embeddings | Implemented, not yet connected |
 | Command history and output capture | Planned |
-| Commands from plain words with `Alt+Enter`, placed on the command line, `Alt+Up` and `Alt+Down` to cycle | Planned: the next work. The keys are checked in several terminals first |
+| Commands from plain words with `Ctrl+Space`, placed on the command line, `Alt+Up` and `Alt+Down` to cycle | Planned: the next work. The keys have been checked in several terminals |
 | AI integration | Implemented: Anthropic, used by Ben Setup and the Chat preview |
 | Chat preview (deferred) | Ben's earlier, separate chat screen, off unless turned on. Kept in the code, but no longer the direction. See [The Chat preview (deferred)](#the-chat-preview-deferred) |
 | Command history, troubleshooting with it, scripts | Deferred |
@@ -141,12 +141,12 @@ The box is drawn on a screen of its own, so your shell's screen is hidden while 
 | Key | Where | What it does | Status |
 |---|---|---|---|
 | `Enter` | Bash prompt | Bash runs the line, as always | |
-| `Alt+Enter` | Bash prompt | Sends the line to the AI as a request for a command; Bash never sees it | Planned |
+| `Ctrl+Space` | Bash prompt | Sends the line to the AI as a request for a command; Bash never sees it | Planned |
 | `Alt+Down` / `Alt+Up` | While `Suggestion n of m` is shown | Next or previous suggestion, wrapping round | Planned |
 | `Alt+M` | Bash prompt | Shows or changes the AI model | Implemented |
 | `Ctrl+]` | Bash prompt, with `BEN_CHAT_PREVIEW=1` | Opens the deferred Chat preview | Deferred |
 
-While a program is running, every one of these keys goes to the program. If you have bound one of the Alt keys yourself in bash, your binding is kept. The Alt keys will be checked in several terminals before Ben relies on them, and macOS will need "Use Option as Meta".
+While a program is running, every one of these keys goes to the program. If you have bound one of them yourself in bash, your binding is kept, and Ben tells you that its feature is unavailable. Some input methods, `tmux` setups and macOS use `Ctrl+Space` themselves; if it does nothing, see the planned `ai-shortcut` setting in [ARCHITECTURE.md](ARCHITECTURE.md#configuration). On macOS, the Alt keys will need "Use Option as Meta".
 
 ## The Chat preview (deferred)
 
