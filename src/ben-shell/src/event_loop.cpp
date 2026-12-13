@@ -176,6 +176,7 @@ Core::~Core()
         static_cast<void>(write_screen(kLeaveScreen));
     }
     static_cast<void>(write_screen(toast_.dismiss()));
+    static_cast<void>(write_screen(thinking_.hide()));
     // `lister_` and `worker_`, declared last, are joined now, before the other members are
     // destroyed.
 }
@@ -189,6 +190,20 @@ void Core::set_assistant(Assistant assistant)
 void Core::set_ai_shortcut(AiShortcut shortcut)
 {
     handoff_.set_ai_shortcut(shortcut);
+}
+
+void Core::set_screen_size(std::function<WindowSize()> screen_size)
+{
+    screen_size_ = std::move(screen_size);
+}
+
+WindowSize Core::screen_size() const
+{
+    if (screen_size_)
+    {
+        return screen_size_();
+    }
+    return terminal_size().value_or(kFallbackSize);
 }
 
 void Core::set_model_session(ModelSession session)
@@ -221,7 +236,8 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         const std::optional<readline::Clock::time_point> model_escape =
             model_dialog_ ? model_dialog_->escape_deadline() : std::nullopt;
         const std::optional<readline::Clock::time_point> resize_check =
-            model_dialog_ || toast_.visible() ? std::optional(readline::Clock::now() + kResizeCheck) : std::nullopt;
+            model_dialog_ || toast_.visible() || pending_ask_ ? std::optional(readline::Clock::now() + kResizeCheck)
+                                                              : std::nullopt;
         Event event;
         const PopStatus status = events.pop(
             event,
@@ -314,7 +330,7 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 return closed;
             }
         }
-        if (model_dialog_ && terminal_size().value_or(kFallbackSize) != model_dialog_size_)
+        if (model_dialog_ && screen_size() != model_dialog_size_)
         {
             if (std::expected<void, IoError> drawn = draw_model_dialog(); !drawn)
             {
@@ -323,10 +339,22 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         }
         if (toast_.visible())
         {
-            const std::string faded = toast_.update(readline::Clock::now(), terminal_size().value_or(kFallbackSize));
+            const std::string faded = toast_.update(readline::Clock::now(), screen_size());
             if (std::expected<void, IoError> written = write_screen(faded); !written)
             {
                 return written;
+            }
+        }
+        if (pending_ask_)
+        {
+            // After a resize, at the new width. Readline redraws the line too, as output, which
+            // `display` follows with the thinking line again.
+            if (const WindowSize size = screen_size(); thinking_.size() != size)
+            {
+                if (std::expected<void, IoError> drawn = write_screen(thinking_.show(size)); !drawn)
+                {
+                    return drawn;
+                }
             }
         }
     }
@@ -364,10 +392,17 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
 {
     if (pending_ask_)
     {
-        // Discarded, Enter included: never forwarded, and never replayed (ASK-6). The paste
-        // state still follows the input, so a paste that ends meanwhile is not taken as one
-        // still going on.
+        // Discarded, Enter and Escape included: never forwarded, and never replayed (ASK-6).
+        // The paste state still follows the input, so a paste that ends meanwhile is not
+        // taken as one still going on.
         paste_.observe(bytes);
+        // Escape cancels, in every editing mode: a read that ends with it, outside a paste
+        // once the read is taken into account. Ending the read, it starts no key sequence,
+        // such as an arrow's.
+        if (!paste_.in_paste() && bytes.ends_with('\x1b'))
+        {
+            return cancel_ask();
+        }
         return {};
     }
     const bool at_prompt = prompt_state_ == readline::PromptState::AtPrompt;
@@ -399,7 +434,13 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
     }
     if (chat->target == readline::Target::Ask)
     {
-        // The bytes held after the shortcut are dropped (ASK-6).
+        // The bytes held after the shortcut are dropped (ASK-6). An Escape that ends them was
+        // pressed while bash confirmed: the request is cancelled before anything is sent.
+        if (chat->held.ends_with('\x1b'))
+        {
+            ask_outcome_ = ask_outcome::Cancelled{};
+            return {};
+        }
         return start_ask(*chat->line);
     }
     if (chat->target == readline::Target::ModelDialog)
@@ -443,14 +484,15 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
     try
     {
         ask_worker_ = std::jthread(
-            [&provider, &replies, id, request = ai::CommandRequest(line, fingerprint_)]() mutable
+            [&provider, &replies, id, request = ai::CommandRequest(line, fingerprint_)](std::stop_token stop) mutable
             {
                 ai::CommandReplyResult result =
                     std::unexpected(ai::ProviderError{.message = "the request ended unexpectedly"});
                 try
                 {
-                    // Only the line, unchanged, and the fingerprint (ASK-3).
-                    result = provider.generate_commands(std::move(request));
+                    // Only the line, unchanged, and the fingerprint (ASK-3). `stop` is the
+                    // worker's own, requested when the request is cancelled.
+                    result = provider.generate_commands(std::move(request), std::move(stop));
                 }
                 catch (...)
                 {
@@ -467,16 +509,41 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
         return write_screen(kBell);
     }
     pending_ask_ = id;
-    return {};
+    // Bash's handler has moved the cursor to the end of the line, and readline's redraw of
+    // the line, if not yet displayed, is followed by the thinking line again (`display`).
+    return write_screen(thinking_.show(screen_size()));
+}
+
+std::expected<void, IoError> Core::cancel_ask()
+{
+    // The worker cannot be joined now: its provider may take a while to return. It is asked
+    // to stop and set aside, and its reply will not match a pending request.
+    stopping_asks_.push_back(StoppingAsk{.id = *pending_ask_, .worker = std::move(ask_worker_)});
+    stopping_asks_.back().worker.request_stop();
+    pending_ask_.reset();
+    ask_outcome_ = ask_outcome::Cancelled{};
+    return write_screen(thinking_.hide());
 }
 
 std::expected<void, IoError> Core::handle_command_reply(event::CommandReply reply)
 {
     if (pending_ask_ != reply.id)
     {
+        // A cancelled request's reply, ignored. Its worker sent it last, so joining it here
+        // waits only for it to return.
+        std::erase_if(
+            stopping_asks_,
+            [&reply](const StoppingAsk& stopping)
+            {
+                return stopping.id == reply.id;
+            });
         return {};
     }
     pending_ask_.reset();
+    if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
+    {
+        return hidden;
+    }
     if (!reply.result)
     {
         ask_outcome_ = ask_outcome::Failed{.message = std::move(reply.result.error().message)};
@@ -563,7 +630,7 @@ std::expected<void, IoError> Core::handle_reply(event::Reply reply)
 
 std::expected<void, IoError> Core::draw_chat()
 {
-    const WindowSize size = terminal_size().value_or(kFallbackSize);
+    const WindowSize size = screen_size();
     return write_screen(chat_.render(size.columns, size.rows));
 }
 
@@ -708,7 +775,7 @@ std::expected<void, IoError> Core::handle_models(event::ModelsListed listed)
 
 std::expected<void, IoError> Core::draw_model_dialog()
 {
-    model_dialog_size_ = terminal_size().value_or(kFallbackSize);
+    model_dialog_size_ = screen_size();
     return write_screen(model_dialog_->render(model_dialog_size_.columns, model_dialog_size_.rows));
 }
 
@@ -738,7 +805,7 @@ std::expected<void, IoError> Core::show_toast(std::string_view message)
     {
         return {};
     }
-    return write_screen(toast_.show(message, terminal_size().value_or(kFallbackSize), readline::Clock::now()));
+    return write_screen(toast_.show(message, screen_size(), readline::Clock::now()));
 }
 
 std::expected<void, IoError> Core::display(std::string_view output)
@@ -747,13 +814,23 @@ std::expected<void, IoError> Core::display(std::string_view output)
     {
         return {};
     }
-    // The toast is drawn relative to the cursor, which the output is about to move.
-    if (std::expected<void, IoError> removed = write_screen(toast_.dismiss()); !removed)
+    // The toast and the thinking line are drawn relative to the cursor, which the output is
+    // about to move.
+    if (std::expected<void, IoError> removed = write_screen(toast_.dismiss() + thinking_.hide()); !removed)
     {
         return removed;
     }
     last_displayed_ = output.back();
-    return write_screen(output);
+    if (std::expected<void, IoError> written = write_screen(output); !written)
+    {
+        return written;
+    }
+    if (pending_ask_)
+    {
+        // Below where the output leaves the cursor: after readline's redraw, below the line.
+        return write_screen(thinking_.show(screen_size()));
+    }
+    return {};
 }
 
 std::expected<void, IoError> Core::write_screen(std::string_view bytes) const

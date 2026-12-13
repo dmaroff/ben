@@ -319,4 +319,62 @@ TEST(Toast, AppearsBelowThePromptAndLeavesTheScreenAndCursorAsTheyWere)
     }
 }
 
+TEST(ThinkingLine, IsDrawnSteadilyBelowTheCursorAndRemovedOnlyWhenDrawn)
+{
+    ThinkingLine line;
+    EXPECT_FALSE(line.visible());
+    EXPECT_EQ(line.hide(), "") << "nothing to remove";
+    EXPECT_EQ(line.show(kSize), drawn(250, "  Thinking, please wait..."));
+    EXPECT_TRUE(line.visible());
+    EXPECT_EQ(line.size(), kSize);
+    // Drawn again, as after output or a resize: removed first, so it is never drawn twice.
+    EXPECT_EQ(line.show(kSize), std::string(kRemoved) + drawn(250, "  Thinking, please wait..."));
+    EXPECT_EQ(line.hide(), kRemoved);
+    EXPECT_FALSE(line.visible());
+    EXPECT_EQ(line.size(), std::nullopt);
+    EXPECT_EQ(line.hide(), "");
+}
+
+TEST(ThinkingLine, IsCutToTheWidthAndNotDrawnWithoutARowForIt)
+{
+    ThinkingLine line;
+    EXPECT_EQ(line.show(WindowSize{.rows = 10, .columns = 12}), drawn(250, "  Thinking,")) << "before the last column";
+    EXPECT_EQ(line.show(WindowSize{.rows = 1, .columns = 80}), kRemoved) << "removed, and not drawn on one row";
+    EXPECT_FALSE(line.visible());
+    EXPECT_EQ(line.size(), (WindowSize{.rows = 1, .columns = 80})) << "the size asked for, drawn or not";
+    EXPECT_EQ(line.show(WindowSize{.rows = 10, .columns = 3}), "") << "no room for any of it";
+    EXPECT_EQ(line.show(kSize), drawn(250, "  Thinking, please wait..."));
+}
+
+TEST(ThinkingLine, AppearsBelowTheLineAndLeavesTheScreenAndCursorAsTheyWere)
+{
+    // In the middle of the screen, and on its last row, where the screen scrolls up a row.
+    for (const std::size_t prompt_row : {std::size_t{2}, std::size_t{4}})
+    {
+        Screen screen(5, 30);
+        screen.put(0, "earlier output");
+        screen.put(prompt_row, "β ~ $ largest files");
+        const std::size_t column = screen.cursor_column();
+        const std::size_t row = prompt_row == 4 ? 3 : prompt_row;
+
+        ThinkingLine line;
+        screen.write(line.show(WindowSize{.rows = 5, .columns = 30}));
+        EXPECT_EQ(screen.row(row), "β ~ $ largest files") << prompt_row;
+        EXPECT_EQ(screen.row(row + 1), "  Thinking, please wait...");
+        EXPECT_EQ(screen.cursor_row(), row);
+        EXPECT_EQ(screen.cursor_column(), column);
+
+        // After a resize to a narrower terminal, drawn again at the new width.
+        screen.write(line.show(WindowSize{.rows = 5, .columns = 12}));
+        EXPECT_EQ(screen.row(row + 1), "  Thinking,");
+        EXPECT_EQ(screen.cursor_row(), row);
+
+        screen.write(line.hide());
+        EXPECT_EQ(screen.row(row), "β ~ $ largest files");
+        EXPECT_EQ(screen.row(row + 1), "") << "nothing is left behind";
+        EXPECT_EQ(screen.cursor_row(), row);
+        EXPECT_EQ(screen.cursor_column(), column);
+    }
+}
+
 } // namespace

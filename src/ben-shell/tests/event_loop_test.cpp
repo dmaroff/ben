@@ -367,7 +367,8 @@ public:
     }
 
     // Chat's tests never ask for commands.
-    [[nodiscard]] ai::CommandReplyResult generate_commands(ai::CommandRequest /*request*/) const override
+    [[nodiscard]] ai::CommandReplyResult generate_commands(ai::CommandRequest /*request*/, std::stop_token /*stop*/)
+        const override
     {
         return std::unexpected(ai::ProviderError{.message = "not used"});
     }
@@ -467,6 +468,11 @@ public:
                         core.set_model_session(model_session(switched_to));
                     }
                     core.set_ai_shortcut(shortcut);
+                    core.set_screen_size(
+                        [this]
+                        {
+                            return size_.load();
+                        });
                     result_ = core.run(events_);
                     ask_outcome_ = core.ask_outcome();
                     ask_conflict_ = core.ask_conflict();
@@ -494,6 +500,12 @@ public:
     void type(std::string_view keys)
     {
         push(event::Input{.bytes = std::string(keys)});
+    }
+
+    // Changes the terminal's size, as the core reads it. 24 rows of 80 columns at first.
+    void resize(WindowSize size)
+    {
+        size_.store(size);
     }
 
     // A message from bash, with the session token.
@@ -639,6 +651,7 @@ private:
     std::optional<std::expected<void, IoError>> result_;
     std::optional<AskOutcome> ask_outcome_;
     bool ask_conflict_ = false;
+    std::atomic<WindowSize> size_ = WindowSize{.rows = 24, .columns = 80};
     std::atomic<bool> finished_ = false;
     // Declared last, so it is joined before the members it uses are destroyed.
     std::jthread thread_;
@@ -1354,11 +1367,20 @@ TEST(CoreFingerprint, AnEmptyReportIsNotAReport)
 constexpr std::string_view kBell = "\x07";
 
 // The AI shortcut (D-37). The provider records each command request and answers it with a
-// fixed result; while held, each request waits for `release`.
+// fixed result. While held, each request waits for `release`, or for its own stop, unless
+// `Stops::Ignored` makes it wait regardless, as a provider that cannot be interrupted would.
+// A request whose stop has been requested returns an error.
+enum class Stops
+{
+    Honoured,
+    Ignored,
+};
+
 class CommandProvider final : public ai::Provider
 {
 public:
-    explicit CommandProvider(ai::CommandReplyResult result, bool held = false) : result_(std::move(result)), held_(held)
+    explicit CommandProvider(ai::CommandReplyResult result, bool held = false, Stops stops = Stops::Honoured)
+        : result_(std::move(result)), held_(held), stops_(stops)
     {
     }
 
@@ -1373,25 +1395,59 @@ public:
         return std::unexpected(ai::ProviderError{.message = "not used"});
     }
 
-    [[nodiscard]] ai::CommandReplyResult generate_commands(ai::CommandRequest request) const override
+    [[nodiscard]] ai::CommandReplyResult generate_commands(ai::CommandRequest request, std::stop_token stop)
+        const override
     {
         std::unique_lock lock(mutex_);
         requests_.push_back(std::move(request));
         changed_.notify_all();
         if (held_)
         {
-            changed_.wait_for(
-                lock, support::kWaitLimit,
-                [this]
-                {
-                    return releases_ > 0;
-                });
+            const auto released = [this]
+            {
+                return releases_ > 0;
+            };
+            if (stops_ == Stops::Honoured)
+            {
+                changed_.wait_for(lock, stop, support::kWaitLimit, released);
+            }
+            else
+            {
+                changed_.wait_for(lock, support::kWaitLimit, released);
+            }
             if (releases_ > 0)
             {
                 --releases_;
             }
         }
+        ++returned_;
+        if (stop.stop_requested())
+        {
+            ++stopped_;
+        }
+        changed_.notify_all();
+        if (stop.stop_requested())
+        {
+            return std::unexpected(ai::ProviderError{.message = "the request was stopped"});
+        }
         return result_;
+    }
+
+    // Waits until `count` requests have returned, and returns how many of them had been asked to
+    // stop.
+    std::optional<int> wait_for_returns(int count) const
+    {
+        std::unique_lock lock(mutex_);
+        if (!changed_.wait_for(
+                lock, support::kWaitLimit,
+                [&]
+                {
+                    return returned_ >= count;
+                }))
+        {
+            return std::nullopt;
+        }
+        return stopped_;
     }
 
     // Lets one waiting or future request return.
@@ -1423,10 +1479,14 @@ public:
 private:
     ai::CommandReplyResult result_;
     bool held_;
+    Stops stops_;
     mutable std::mutex mutex_;
-    mutable std::condition_variable changed_;
+    // `_any`, to wait for a stop as well.
+    mutable std::condition_variable_any changed_;
     mutable std::vector<ai::CommandRequest> requests_;
     mutable int releases_ = 0;
+    mutable int returned_ = 0;
+    mutable int stopped_ = 0;
 };
 
 // A successful reply with `commands`, each a command and its description.
@@ -1617,6 +1677,301 @@ TEST(AskCore, AltEnterIsTheShortcutOnlyWhenConfigured)
     EXPECT_EQ(provider.requests().size(), 1U);
 }
 
+// What removing the thinking line writes (`ThinkingLine::hide`).
+constexpr std::string_view kThinkingRemoved = "\033D\033M\0337\033D\r\033[J\0338";
+
+// Plays bash through a confirmed AI shortcut for `line`, as activation `id`, and waits until
+// the provider has the request and the thinking line is shown.
+void ask_and_wait(LiveCore& core, const CommandProvider& provider, int id, std::string_view line)
+{
+    const std::size_t before = core.shown().size();
+    ask(core, id, std::string(line) + "\0"s, line);
+    ASSERT_TRUE(provider.wait_for_requests(static_cast<std::size_t>(id)));
+    ASSERT_TRUE(core.wait_for(kThinkingText, before)) << core.shown();
+}
+
+TEST(AskCore, TheThinkingLineIsShownWhilePendingAndRemovedWhenTheReplyComes)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true);
+    LiveCore core(&provider);
+    ask_and_wait(core, provider, 1, "show me the largest files");
+    const std::size_t shown_at = core.shown().rfind(kThinkingText);
+    provider.release();
+    ASSERT_TRUE(core.wait_for(kThinkingRemoved, shown_at)) << core.shown();
+    const std::string sent = sent_until_forwarded(core);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(core.shown().find(kThinkingText, shown_at + 1), std::string::npos) << "not drawn again";
+    EXPECT_EQ(core.shown().find(kBell), std::string::npos);
+    EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(core.ask_outcome().value()));
+    EXPECT_EQ(core.answers().find(" replace "), std::string::npos) << "the line is not touched";
+}
+
+TEST(AskCore, AnErrorOrATimeoutRemovesTheThinkingLineAndRingsTheBell)
+{
+    for (const char* message :
+         {"could not reach Anthropic: Could not resolve host", "no reply from Anthropic within 60 seconds"})
+    {
+        const CommandProvider provider(std::unexpected(ai::ProviderError{.message = message}), true);
+        LiveCore core(&provider);
+        ask_and_wait(core, provider, 1, "list files");
+        const std::size_t shown_at = core.shown().size();
+        provider.release();
+        ASSERT_TRUE(core.wait_for(kBell, shown_at)) << message;
+        core.push(event::OutputClosed{});
+        core.finish();
+        const std::size_t removed = core.shown().find(kThinkingRemoved, shown_at);
+        ASSERT_NE(removed, std::string::npos) << message;
+        EXPECT_LT(removed, core.shown().find(kBell, shown_at)) << "removed before the bell";
+        EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Failed{.message = message}));
+    }
+}
+
+TEST(AskCore, EscapeCancelsAtOnceStopsTheRequestAndKeysReachBashAgain)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true);
+    LiveCore core(&provider);
+    ask_and_wait(core, provider, 1, "show me the largest files");
+    const std::size_t shown_at = core.shown().size();
+    core.type("\x1b");
+    ASSERT_TRUE(core.wait_for(kThinkingRemoved, shown_at)) << core.shown();
+    EXPECT_EQ(provider.wait_for_returns(1), 1) << "the provider was asked to stop";
+    const std::string sent = core.sent_to_bash(50ms) + sent_until_forwarded(core);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(sent, "show me the largest files\x18\x06z") << ::testing::PrintToString(sent);
+    EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Cancelled{}));
+    EXPECT_EQ(core.shown().find(kBell), std::string::npos) << "a cancel rings no bell";
+    EXPECT_EQ(core.answers().find(" replace "), std::string::npos);
+}
+
+TEST(AskCore, ALateReplyAfterCancellingIsIgnored)
+{
+    // The provider cannot be interrupted: its reply comes after the cancel.
+    const CommandProvider provider(
+        commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true, Stops::Ignored);
+    LiveCore core(&provider);
+    ask_and_wait(core, provider, 1, "show me the largest files");
+    core.type("\x1b");
+    ASSERT_TRUE(core.wait_for(kThinkingRemoved));
+    const std::size_t cancelled_at = core.shown().size();
+    provider.release();
+    ASSERT_EQ(provider.wait_for_returns(1), 1);
+    // Typed after the late reply: forwarded as usual.
+    const std::string sent = sent_until_forwarded(core);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(sent.find('\x1b'), std::string::npos) << "Escape never reaches bash";
+    EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Cancelled{}));
+    EXPECT_EQ(core.shown().find(kThinkingText, cancelled_at), std::string::npos);
+    EXPECT_EQ(core.shown().find(kBell), std::string::npos);
+}
+
+TEST(AskCore, ANewRequestStartsAtOnceWhileACancelledOneIsStillEnding)
+{
+    const CommandProvider provider(
+        commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true, Stops::Ignored);
+    LiveCore core(&provider);
+    ask_and_wait(core, provider, 1, "show me the largest files");
+    core.type("\x1b");
+    ASSERT_TRUE(core.wait_for(kThinkingRemoved));
+    // The first request still waits in the provider. The second must not wait for it.
+    const auto started = std::chrono::steady_clock::now();
+    ask_and_wait(core, provider, 2, "show me the largest files");
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 2s) << "the core never waits for a cancelled request";
+    provider.release();
+    provider.release();
+    ASSERT_EQ(provider.wait_for_returns(2), 1) << "only the first was asked to stop";
+    const std::string sent = sent_until_forwarded(core);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.requests().size(), 2U);
+    // The second request's reply counts; the first's does not.
+    EXPECT_EQ(
+        core.ask_outcome(),
+        std::optional<AskOutcome>(ask_outcome::Suggested{.suggestions = {suggestion("ls -lS", "Largest first")}}));
+}
+
+TEST(AskCore, RepeatedCancellingLeavesTheShortcutWorkingAndRingsNoBell)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true);
+    LiveCore core(&provider);
+    for (int id = 1; id <= 3; ++id)
+    {
+        ask_and_wait(core, provider, id, "show me the largest files");
+        const std::size_t shown_at = core.shown().size();
+        core.type("\x1b");
+        ASSERT_TRUE(core.wait_for(kThinkingRemoved, shown_at)) << id;
+        ASSERT_EQ(provider.wait_for_returns(id), id);
+        // Escape again, with nothing pending: an ordinary key for bash.
+        core.type("\x1b");
+        EXPECT_EQ(core.sent_to_bash(), "show me the largest files\x18\x06\x1b") << id;
+    }
+    provider.release();
+    ask_and_wait(core, provider, 4, "show me the largest files");
+    ASSERT_EQ(provider.wait_for_returns(4), 3);
+    const std::string sent = sent_until_forwarded(core);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.requests().size(), 4U);
+    EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(core.ask_outcome().value()));
+    EXPECT_EQ(core.shown().find(kBell), std::string::npos);
+}
+
+TEST(AskCore, WhicheverOfEscapeAndTheReplyComesFirstDecides)
+{
+    const ai::CommandReplyResult reply = commands_reply({{.command = "ls -lS", .description = "Largest first"}});
+    for (const bool reply_first : {true, false})
+    {
+        // The provider's own reply is held back; the test queues one for the request instead.
+        const CommandProvider provider(reply, true);
+        LiveCore core(&provider);
+        ask_and_wait(core, provider, 1, "list files");
+        if (reply_first)
+        {
+            core.push(event::CommandReply{.id = 1, .result = reply});
+            core.type("\x1b");
+        }
+        else
+        {
+            core.type("\x1b");
+            core.push(event::CommandReply{.id = 1, .result = reply});
+        }
+        const std::string sent = core.sent_to_bash(50ms) + sent_until_forwarded(core);
+        provider.release();
+        core.push(event::OutputClosed{});
+        core.finish();
+        if (reply_first)
+        {
+            // The request is over; Escape is an ordinary key.
+            EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(core.ask_outcome().value()));
+            EXPECT_EQ(sent, "list files\x18\x06\x1bz") << ::testing::PrintToString(sent);
+        }
+        else
+        {
+            EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Cancelled{}));
+            EXPECT_EQ(sent, "list files\x18\x06z") << ::testing::PrintToString(sent);
+        }
+        EXPECT_EQ(core.answers().find(" replace "), std::string::npos);
+    }
+}
+
+TEST(AskCore, EscapeRacingARealReplyHasOneConsistentOutcome)
+{
+    // The reply comes at once, on the worker thread, while Escape follows the confirmation.
+    for (int round = 0; round < 25; ++round)
+    {
+        const CommandProvider provider(commands_reply({{.command = "ls -lS", .description = "Largest first"}}));
+        LiveCore core(&provider);
+        ask(core, 1, "list files\0"s, "list files");
+        core.type("\x1b");
+        const std::string sent = sent_until_forwarded(core);
+        core.push(event::OutputClosed{});
+        core.finish();
+        const AskOutcome outcome = core.ask_outcome().value();
+        // Either the reply came first and Escape reached bash, or Escape cancelled and the
+        // reply was ignored. Nothing else, and the line is never touched.
+        if (std::holds_alternative<ask_outcome::Cancelled>(outcome))
+        {
+            EXPECT_EQ(sent, "list files\x18\x06z") << round;
+        }
+        else
+        {
+            EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(outcome)) << round;
+            EXPECT_EQ(sent, "list files\x18\x06\x1bz") << round;
+        }
+        EXPECT_EQ(core.shown().find(kBell), std::string::npos) << round;
+        EXPECT_EQ(core.answers().find(" replace "), std::string::npos) << round;
+    }
+}
+
+TEST(AskCore, EscapeWhileBashConfirmsCancelsBeforeAnythingIsSent)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    LiveCore core(&provider);
+    // Escape is held with the keys after the shortcut, until bash confirms.
+    ask(core, 1, "list files\0\x1b"s, "list files");
+    const std::string sent = sent_until_forwarded(core);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(sent, "list files\x18\x06z") << ::testing::PrintToString(sent);
+    EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Cancelled{}));
+    EXPECT_TRUE(provider.requests().empty());
+    EXPECT_EQ(core.shown().find(kThinkingText), std::string::npos);
+}
+
+TEST(AskCore, KeySequencesAndPastesWhilePendingAreDiscardedWithoutCancelling)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    LiveCore core(&provider);
+    ask_and_wait(core, provider, 1, "list files");
+    // An arrow, Alt+F, and Escape inside a paste: none of them is a lone Escape.
+    core.type("\x1b[A");
+    core.type(
+        "\x1b"
+        "f");
+    core.type("\x1b[200~text\x1b");
+    core.type("more\x1b[201~");
+    EXPECT_EQ(core.sent_to_bash(300ms), "list files\x18\x06");
+    provider.release();
+    ASSERT_EQ(provider.wait_for_returns(1), 0) << "not cancelled";
+    const std::string sent = sent_until_forwarded(core);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(sent.find('\x1b'), std::string::npos) << ::testing::PrintToString(sent);
+    EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(core.ask_outcome().value()));
+}
+
+TEST(AskCore, BashOutputWhilePendingIsShownWithTheThinkingLineBelowIt)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    LiveCore core(&provider);
+    ask_and_wait(core, provider, 1, "list files");
+    const std::size_t before = core.shown().size();
+    core.push(output("\r\n[1]+  Done   sleep 1\r\n$ list files"));
+    ASSERT_TRUE(core.wait_for("Done   sleep 1", before));
+    ASSERT_TRUE(core.wait_for(kThinkingText, before)) << "drawn again after the output";
+    provider.release();
+    ASSERT_EQ(provider.wait_for_returns(1), 0);
+    core.push(event::OutputClosed{});
+    core.finish();
+    const std::string& shown = core.shown();
+    const std::size_t removed = shown.find(kThinkingRemoved, before);
+    const std::size_t output_at = shown.find("Done   sleep 1", before);
+    const std::size_t drawn_again = shown.find(kThinkingText, before);
+    EXPECT_LT(removed, output_at) << "removed before the output";
+    EXPECT_LT(output_at, drawn_again) << "drawn again after it";
+}
+
+TEST(AskCore, AResizeDrawsTheThinkingLineAgainAtTheNewWidth)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    LiveCore core(&provider);
+    ask_and_wait(core, provider, 1, "list files");
+    std::size_t before = core.shown().size();
+    core.resize(WindowSize{.rows = 24, .columns = 12});
+    // Removed, then drawn cut before the last column.
+    ASSERT_TRUE(core.wait_for(std::string(kThinkingRemoved) + "\033D\033M\0337\033D\r\033[2K", before)) << core.shown();
+    ASSERT_TRUE(core.wait_for("  Thinking,\033[39m", before)) << core.shown();
+    // A single row has no room for it: removed, and drawn again once there is room.
+    before = core.shown().size();
+    core.resize(WindowSize{.rows = 1, .columns = 80});
+    ASSERT_TRUE(core.wait_for(kThinkingRemoved, before));
+    before = core.shown().size();
+    core.resize(WindowSize{.rows = 24, .columns = 80});
+    ASSERT_TRUE(core.wait_for(std::string("  ") + std::string(kThinkingText), before));
+    provider.release();
+    ASSERT_EQ(provider.wait_for_returns(1), 0);
+    const std::size_t replied = core.shown().size();
+    ASSERT_TRUE(core.wait_for(kThinkingRemoved, replied));
+    // Once the request is over, a resize draws nothing.
+    core.resize(WindowSize{.rows = 24, .columns = 60});
+    const std::string sent = sent_until_forwarded(core);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(core.shown().find(kThinkingText, replied), std::string::npos);
+}
+
 // A core with bash, as `run` sets it up, with the AI shortcut configured and requests
 // answered by `provider`.
 class AskSession
@@ -1648,6 +2003,11 @@ public:
                     Core core(std::move(pty), screen_.write_end.get(), std::move(token), readline::LineAccess(fifo_));
                     core.set_assistant(Assistant{.provider = &provider, .replies = events_});
                     core.set_ai_shortcut(shortcut);
+                    core.set_screen_size(
+                        [this]
+                        {
+                            return size_.load();
+                        });
                     result_ = core.run(events_);
                     ask_outcome_ = core.ask_outcome();
                     ask_conflict_ = core.ask_conflict();
@@ -1677,6 +2037,14 @@ public:
     bool wait_for(std::string_view text, std::size_t from = 0)
     {
         return wait_on_screen(screen_, shown_, text, from);
+    }
+
+    // Resizes bash's terminal, which signals bash, and the size the core reads, as Ben's
+    // signal watcher and the terminal would.
+    void resize(WindowSize size)
+    {
+        size_.store(size);
+        session_->resize(size);
     }
 
     // Reads the screen for `duration`.
@@ -1738,6 +2106,7 @@ private:
     std::optional<std::expected<void, IoError>> result_;
     std::optional<AskOutcome> ask_outcome_;
     bool ask_conflict_ = false;
+    std::atomic<WindowSize> size_ = WindowSize{.rows = 24, .columns = 80};
     std::atomic<bool> finished_ = false;
     // Declared last, so both threads are joined before the members they use are destroyed.
     std::jthread output_;
@@ -1975,6 +2344,77 @@ TEST(AskWithBash, AltEnterSendsTheLineWhenConfiguredAndItsSafetyNetRunsNothing)
         EXPECT_EQ(provider.requests().size(), 1U);
         session.finish();
     }
+}
+
+TEST(AskWithBash, EscapeCancelsInEveryKeymapKeepsTheLineAndTheShortcutWorksAgain)
+{
+    struct Case
+    {
+        const char* name;
+        const char* bashrc;
+        std::string_view before_key;
+    };
+    const Case cases[] = {
+        {"emacs", "set -o emacs\n", ""},
+        {"vi-insert", "set -o vi\n", ""},
+        {"vi-command", "set -o vi\n", "\x1b"},
+    };
+    for (const Case& test : cases)
+    {
+        const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}), true);
+        AskSession session(provider, test.bashrc);
+        session.type(kAskedLine);
+        ASSERT_TRUE(session.wait_for(kAskedLine)) << test.name;
+        if (!test.before_key.empty())
+        {
+            session.type(test.before_key);
+            session.watch(800ms);
+        }
+        session.type("\0"s);
+        ASSERT_TRUE(provider.wait_for_requests(1)) << test.name << ": " << session.shown();
+        ASSERT_TRUE(session.wait_for(kThinkingText)) << test.name;
+        const std::size_t cancelled_at = session.shown().size();
+        session.type("\x1b");
+        ASSERT_TRUE(session.wait_for(kThinkingRemoved, cancelled_at)) << test.name;
+        EXPECT_EQ(provider.wait_for_returns(1), 1) << test.name;
+        session.watch(kRunWait);
+        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << test.name << ": nothing ran";
+
+        // The shortcut works again at once, on the same line.
+        session.type("\0"s);
+        ASSERT_TRUE(provider.wait_for_requests(2)) << test.name;
+        EXPECT_EQ(provider.requests().at(1).line(), kAskedLine) << test.name << ": the line is unchanged";
+        provider.release();
+        ASSERT_EQ(provider.wait_for_returns(2), 1) << test.name;
+        session.watch(kRunWait);
+        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << test.name;
+        // Still the user's line: Enter runs it.
+        EXPECT_TRUE(session.enter_until(kAskedLineRan)) << test.name << ": " << session.shown();
+        session.finish();
+        EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(session.ask_outcome().value())) << test.name;
+    }
+}
+
+TEST(AskWithBash, TheThinkingLineFollowsReadlinesRedrawAfterAResize)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}), true);
+    AskSession session(provider);
+    session.type(std::string(kAskedLine) + "\0"s);
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    ASSERT_TRUE(session.wait_for(kThinkingText));
+    const std::size_t before = session.shown().size();
+    session.resize(WindowSize{.rows = 24, .columns = 40});
+    // Readline redraws the line for the new width; the thinking line is drawn after it.
+    ASSERT_TRUE(session.wait_for(kAskedLine, before)) << session.shown().substr(before);
+    session.watch(300ms);
+    const std::string after = session.shown().substr(before);
+    EXPECT_GT(after.rfind(kThinkingText), after.rfind(kAskedLine)) << ::testing::PrintToString(after);
+    EXPECT_LT(after.rfind(kThinkingRemoved), after.rfind(kThinkingText));
+    provider.release();
+    ASSERT_EQ(provider.wait_for_returns(1), 0);
+    session.watch(kRunWait);
+    EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos);
+    EXPECT_TRUE(session.enter_until(kAskedLineRan)) << session.shown();
 }
 
 } // namespace

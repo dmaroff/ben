@@ -22,7 +22,7 @@ The AI helps you build commands. It is an advisor, not an operator. Ben's own sc
 
 - **Your shell, unchanged.** Ben runs your shell (bash) inside a terminal session. Commands, aliases, `~/.bashrc`, and full-screen programs such as `vim` and `less` work as usual.
 - **Commands from plain words.** Type what you want where you would type a command, for example `β ~/projects $ list files by modification date`, and press `Ctrl+Space`. Enter still runs the line in Bash as always.
-- **A moment to think.** Your request stays on the line while `Thinking, please wait...` shows beneath the prompt. Keys you type meanwhile, Enter included, are ignored, so nothing runs by accident. Bash keeps running, and you can cancel.
+- **A moment to think.** Your request stays on the line while `Thinking, please wait...` shows beneath the prompt. Keys you type meanwhile, Enter included, are ignored, so nothing runs by accident. Bash keeps running, and `Esc` cancels, leaving your request on the line.
 - **The command on your line.** Ben replaces your request with the best command, for example `ls -lt`, where you can read it, edit it, run it with Enter, or delete it. Beneath the prompt, `Suggestion 1 of 3 · Ctrl+↑/↓ to cycle` tells you there are alternatives, ranked best first. Up and Down still browse your Bash history, and coming back down shows your request again, not the suggestion. Ben never presses Enter for you, and never runs a command itself.
 - **Commands that fit your system.** Ben tells the AI a few facts about your machine, such as your Linux distribution and Bash version, so it suggests commands that work there. See [Your Data Stays Yours](#your-data-stays-yours).
 - **One request at a time.** Each request stands on its own: Ben does not hold a conversation.
@@ -74,7 +74,7 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 | Local session database | Implemented, not yet connected |
 | Local text embeddings | Implemented, not yet connected |
 | Command history and output capture | Planned |
-| Commands from plain words with `Ctrl+Space`, placed on the command line, `Ctrl+Up` and `Ctrl+Down` to cycle | In progress: `Ctrl+Space` (or `Alt+Enter`, if configured) sends the line and the fingerprint, and Ben checks the reply. Nothing is placed on the line yet, and there is no progress indicator; the bell rings when no command can be offered |
+| Commands from plain words with `Ctrl+Space`, placed on the command line, `Ctrl+Up` and `Ctrl+Down` to cycle | In progress: `Ctrl+Space` (or `Alt+Enter`, if configured) sends the line and the fingerprint, and Ben checks the reply. `Thinking, please wait...` shows beneath the prompt meanwhile, and `Esc` cancels. Nothing is placed on the line yet; the bell rings when no command can be offered |
 | AI integration | Implemented: Anthropic, used by Ben Setup and the Chat preview |
 | Chat preview (deferred) | Ben's earlier, separate chat screen, off unless turned on. Kept in the code, but no longer the direction. See [The Chat preview (deferred)](#the-chat-preview-deferred) |
 | Command history, troubleshooting with it, scripts | Deferred |
@@ -147,9 +147,10 @@ The box is drawn on a screen of its own, so your shell's screen is hidden while 
 |---|---|---|---|
 | `Enter` | Bash prompt | Bash runs the line, as always | |
 | `Ctrl+Space` | Bash prompt | Sends the line to the AI as a request for a command; Bash never sees it, and the line is never run | Partly implemented: the reply is checked but not yet placed |
-| `Ctrl+Down` / `Ctrl+Up` | While `Suggestion n of m` is shown | Next or previous suggestion, wrapping round. At other times they go to Bash | Planned |
+| `Ctrl+Down` / `Ctrl+Up` | While `Suggestion n of m` is shown | Next or previous suggestion, wrapping round, wherever the cursor is. Moving the cursor keeps the suggestions; editing the command makes it yours and ends them. At other times the keys go to Bash | Planned |
 | `Up` / `Down` | Bash prompt | Bash's history, as always. After a suggestion is placed, coming back down shows your request, not the suggestion | Planned |
-| `Esc` | While `Suggestion n of m` is shown, in emacs mode | Puts your request back. In vi mode, Esc keeps its usual meaning | Planned |
+| `Esc` | While `Thinking, please wait...` is shown | Cancels the request, in every editing mode, and leaves your request on the line | Implemented |
+| `Esc` | While `Suggestion n of m` is shown, in emacs mode | Puts your request back. In vi mode, Esc keeps its usual meaning, and `Down` puts your request back | Planned |
 | `Alt+M` | Bash prompt | Shows or changes the AI model | Implemented |
 | `Ctrl+]` | Bash prompt, with `BEN_CHAT_PREVIEW=1` | Opens the deferred Chat preview | Deferred |
 

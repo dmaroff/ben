@@ -74,7 +74,7 @@ public:
 
     [[nodiscard]] ReplySource source() const override;
     [[nodiscard]] ReplyResult reply(ChatRequest request) const override;
-    [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request) const override;
+    [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const override;
 
     // Stops every request, for good: one in progress ends soon after, usually within a
     // second, while connecting or waiting for data, and any later one sends nothing. Each
@@ -84,8 +84,9 @@ public:
 
 private:
     // Sends one Messages request with `body` and returns the reply's text, once the stream
-    // has ended normally, or why there is none.
-    [[nodiscard]] std::expected<std::string, ProviderError> exchange(std::string body) const;
+    // has ended normally, or why there is none. The transfer stops when `stop` does, or the
+    // provider's `stop`.
+    [[nodiscard]] std::expected<std::string, ProviderError> exchange(std::string body, std::stop_token stop = {}) const;
     // `message` with the key replaced by `[API key]`.
     [[nodiscard]] std::string hide_key(std::string message) const;
 

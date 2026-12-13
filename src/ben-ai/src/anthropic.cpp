@@ -998,14 +998,24 @@ void AnthropicProvider::stop()
     static_cast<void>(stop_source_.request_stop());
 }
 
-std::expected<std::string, ProviderError> AnthropicProvider::exchange(std::string body) const
+std::expected<std::string, ProviderError> AnthropicProvider::exchange(std::string body, std::stop_token stop) const
 {
     if (!api_key_)
     {
         return std::unexpected(ProviderError{.message = "ANTHROPIC_API_KEY is not set; nothing was sent"});
     }
-    // After `stop`, nothing is sent, whatever the transport would do.
-    if (stop_source_.stop_requested())
+    // The transfer stops when either the provider or this request is stopped. Each callback
+    // runs at once if its token is already stopped; both are removed, waiting for one that is
+    // running, before `transfer` goes.
+    std::stop_source transfer;
+    const auto stop_transfer = [&transfer]
+    {
+        static_cast<void>(transfer.request_stop());
+    };
+    const std::stop_callback on_provider_stop(stop_source_.get_token(), stop_transfer);
+    const std::stop_callback on_request_stop(std::move(stop), stop_transfer);
+    // Once stopped, nothing is sent, whatever the transport would do.
+    if (transfer.stop_requested())
     {
         return std::unexpected(ProviderError{.message = "could not reach Anthropic: " + std::string(kStoppedMessage)});
     }
@@ -1016,7 +1026,7 @@ std::expected<std::string, ProviderError> AnthropicProvider::exchange(std::strin
         {
             return reader.feed(status, piece);
         },
-        stop_source_.get_token());
+        transfer.get_token());
     TextResult text = reader.result(sent);
     if (!text)
     {
@@ -1056,14 +1066,15 @@ ReplyResult AnthropicProvider::reply(ChatRequest request) const
     };
 }
 
-CommandReplyResult AnthropicProvider::generate_commands(CommandRequest request) const
+CommandReplyResult AnthropicProvider::generate_commands(CommandRequest request, std::stop_token stop) const
 {
     // An empty text block is refused by the API, and there is nothing to ask.
     if (trim(request.line()).empty())
     {
         return std::unexpected(ProviderError{.message = "there is no request on the line; nothing was sent"});
     }
-    std::expected<std::string, ProviderError> text = exchange(command_body(model_, max_tokens_, request));
+    std::expected<std::string, ProviderError> text =
+        exchange(command_body(model_, max_tokens_, request), std::move(stop));
     if (!text)
     {
         return std::unexpected(std::move(text.error()));

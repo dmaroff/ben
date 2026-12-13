@@ -13,8 +13,13 @@
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
+#include <chrono>
+#include <cstddef>
+#include <mutex>
+#include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -56,9 +61,12 @@ MachineFingerprint fingerprint()
     return result;
 }
 
-CommandReplyResult generate(const AnthropicProvider& provider, std::string line = "list files by size")
+CommandReplyResult generate(
+    const AnthropicProvider& provider,
+    std::string line = "list files by size",
+    std::stop_token stop = {})
 {
-    return provider.generate_commands(CommandRequest(std::move(line), fingerprint()));
+    return provider.generate_commands(CommandRequest(std::move(line), fingerprint()), std::move(stop));
 }
 
 // The error message of `result`, checked for the key first.
@@ -187,7 +195,8 @@ TEST(CommandGeneration, TheFingerprintIsTheFormattersBlockEvenWithUnknownFacts)
 {
     Sent sent;
     const MachineFingerprint unknown;
-    ASSERT_TRUE(provider_with(sent, replying(kSuccess)).generate_commands(CommandRequest("ls", unknown)).has_value());
+    ASSERT_TRUE(
+        provider_with(sent, replying(kSuccess)).generate_commands(CommandRequest("ls", unknown), {}).has_value());
     const json body = json::parse(sent.requests.at(0).body);
     EXPECT_EQ(body["messages"][0]["content"][0]["text"], ben::ai::format_fingerprint(unknown));
 }
@@ -258,6 +267,51 @@ TEST(CommandGeneration, WithoutAKeyOrAfterStopNothingIsSent)
     stopped.stop();
     EXPECT_EQ(error_of(generate(stopped)), "could not reach Anthropic: the request was stopped");
     EXPECT_TRUE(sent.requests.empty());
+}
+
+TEST(CommandGeneration, ARequestsOwnStopEndsItAloneAndLaterRequestsAreStillSent)
+{
+    Sent sent;
+    const AnthropicProvider provider = provider_with(sent, FakeResponse{.until_stopped = true});
+    {
+        // Stopped before it starts: nothing is sent.
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        EXPECT_EQ(
+            error_of(generate(provider, "list files", cancelled.get_token())),
+            "could not reach Anthropic: the request was stopped");
+        EXPECT_TRUE(sent.requests.empty());
+    }
+    // Stopped while it waits for the server, twice: each stop ends only its own request, and
+    // the provider still sends the next one.
+    for (std::size_t round = 1; round <= 2; ++round)
+    {
+        std::stop_source cancel;
+        CommandReplyResult result;
+        std::jthread request(
+            [&]
+            {
+                result = generate(provider, "list files", cancel.get_token());
+            });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            {
+                const std::scoped_lock guard(sent.lock);
+                if (sent.requests.size() == round)
+                {
+                    break;
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        }
+        cancel.request_stop();
+        request.join();
+        EXPECT_EQ(error_of(result), "could not reach Anthropic: the request was stopped") << round;
+        const std::scoped_lock guard(sent.lock);
+        EXPECT_EQ(sent.requests.size(), round);
+        EXPECT_TRUE(sent.stop_possible);
+    }
 }
 
 // The reply
@@ -446,10 +500,29 @@ TEST(CommandGeneration, FailuresUseTheProvidersMessagesAndNeverShowTheKey)
 
 // The local stand-in
 
+TEST(CommandGeneration, TheLocalStandInStopsWaitingWhenItsRequestIsStopped)
+{
+    const LocalStandIn stand_in(std::chrono::seconds{30});
+    std::stop_source cancel;
+    CommandReplyResult result;
+    const auto started = std::chrono::steady_clock::now();
+    std::jthread request(
+        [&]
+        {
+            result = stand_in.generate_commands(CommandRequest("anything", MachineFingerprint()), cancel.get_token());
+        });
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+    cancel.request_stop();
+    request.join();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds{5});
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().message, "the request was stopped");
+}
+
 TEST(CommandGeneration, TheLocalStandInGivesFixedCommandsAndSendsNothing)
 {
     const LocalStandIn stand_in(std::chrono::milliseconds{0});
-    const CommandReplyResult result = stand_in.generate_commands(CommandRequest("anything", MachineFingerprint()));
+    const CommandReplyResult result = stand_in.generate_commands(CommandRequest("anything", MachineFingerprint()), {});
     ASSERT_TRUE(result.has_value());
     EXPECT_EQ(result->source, ben::ai::ReplySource(ben::ai::reply_source::LocalStandIn{}));
     EXPECT_EQ(

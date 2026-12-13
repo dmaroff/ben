@@ -19,6 +19,7 @@
 #include <expected>
 #include <iosfwd>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -311,7 +312,9 @@ public:
 
     // Recommends commands for the request on the Bash line (D-35). Stateless: the request is
     // all that is sent, with the provider's fixed instructions. Nothing is run or placed here.
-    [[nodiscard]] virtual CommandReplyResult generate_commands(CommandRequest request) const = 0;
+    // `stop` cancels this request alone: once it is requested, nothing more is sent, a wait in
+    // progress ends as soon as the implementation can end it, and an error is returned.
+    [[nodiscard]] virtual CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const = 0;
 
 protected:
     Provider() = default;
@@ -333,7 +336,8 @@ public:
 
     [[nodiscard]] ReplySource source() const override;
     [[nodiscard]] ReplyResult reply(ChatRequest request) const override;
-    [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request) const override;
+    // Waits for `delay`, or until `stop`, before answering.
+    [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const override;
 
     std::chrono::milliseconds delay{std::chrono::seconds{1}};
 };

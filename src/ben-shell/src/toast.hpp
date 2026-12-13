@@ -16,7 +16,13 @@
 // The toast fades in steps of foreground colour, from a light grey to a dark one, and is
 // removed when its lifetime ends. Only one is shown: a new one replaces it.
 //
-// `Toast` does no I/O: the core writes what it returns.
+// `ThinkingLine` draws `Thinking, please wait...` on the same row, the same way, while a
+// request made with the AI shortcut is pending (ASK-5). It is steady: it does not fade, and
+// it stays until the core hides it. As for the toast, the core hides it before anything else
+// is displayed, then draws it again below where the cursor is left; after a resize it draws
+// it again at the new width.
+//
+// Neither does any I/O: the core writes what they return.
 
 #pragma once
 
@@ -87,6 +93,37 @@ private:
     [[nodiscard]] std::string draw() const;
 
     std::optional<Shown> shown_;
+};
+
+// What the thinking line says.
+inline constexpr std::string_view kThinkingText = "Thinking, please wait...";
+
+class ThinkingLine
+{
+public:
+    // Draws the thinking line below the cursor, for a terminal of `size`, cut to its width,
+    // replacing it if it is drawn. On a terminal with fewer than two rows nothing is drawn.
+    // Returns what to write.
+    [[nodiscard]] std::string show(WindowSize size);
+
+    // Whether it is drawn.
+    [[nodiscard]] bool visible() const
+    {
+        return drawn_;
+    }
+
+    // The size of the last `show` since the line was last hidden, drawn or not.
+    [[nodiscard]] std::optional<WindowSize> size() const
+    {
+        return size_;
+    }
+
+    // Removes it. Returns what to write, empty when it is not drawn.
+    [[nodiscard]] std::string hide();
+
+private:
+    std::optional<WindowSize> size_;
+    bool drawn_ = false;
 };
 
 } // namespace ben::shell

@@ -1,9 +1,11 @@
 #include "ben/ai.hpp"
 
 #include <array>
+#include <condition_variable>
 #include <cstddef>
 #include <format>
 #include <initializer_list>
+#include <mutex>
 #include <ostream>
 #include <thread>
 
@@ -236,9 +238,23 @@ ReplyResult LocalStandIn::reply(ChatRequest request) const
     };
 }
 
-CommandReplyResult LocalStandIn::generate_commands(CommandRequest /*request*/) const
+CommandReplyResult LocalStandIn::generate_commands(CommandRequest /*request*/, std::stop_token stop) const
 {
-    std::this_thread::sleep_for(delay);
+    // Nothing notifies `wake`: the wait ends after `delay`, or at once when `stop` is
+    // requested, which `condition_variable_any` watches for.
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::unique_lock lock(mutex);
+    static_cast<void>(wake.wait_for(
+        lock, stop, delay,
+        []
+        {
+            return false;
+        }));
+    if (stop.stop_requested())
+    {
+        return std::unexpected(ProviderError{.message = "the request was stopped"});
+    }
     // Two fixed commands, so the inline flow can be tried without the API.
     return CommandReply{
         .source = reply_source::LocalStandIn{},

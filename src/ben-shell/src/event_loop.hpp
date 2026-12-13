@@ -40,10 +40,17 @@
 // The AI shortcut at the prompt (D-37) uses the same handoff. Bash's confirmation carries the
 // line, which the core checks (`check_request_line`) and, if it may be sent, sends with the
 // machine fingerprint to the provider's `generate_commands` on a worker thread of its own.
-// From the confirmation until the reply, every key typed is discarded, Enter included, never
-// forwarded or replayed (ASK-6). The line on bash's prompt is never changed: the reply's
-// placeable commands are kept as the ask's outcome, and nothing is placed yet. A line that
-// cannot be sent, an error, `unable`, or no command that passes `CommandLine` rings the bell.
+// From the confirmation until the reply, `Thinking, please wait...` is shown below the prompt
+// (`ThinkingLine`), and every key typed is discarded, Enter included, never forwarded or
+// replayed (ASK-6), except Escape, which cancels the request (ASK-8). The line on bash's
+// prompt is never changed: the reply's placeable commands are kept as the ask's outcome, and
+// nothing is placed yet. A line that cannot be sent, an error, `unable`, or no command that
+// passes `CommandLine` rings the bell.
+//
+// Cancelling is immediate and does not wait for the provider. The request's worker is asked
+// to stop, which ends its network transfer soon after where it can, and is set aside; its
+// reply, whenever it comes, is not for the pending request and is ignored, and the worker is
+// joined then. So a new request can start at once, while a cancelled one is still ending.
 //
 // A question submitted in Chat goes to the provider on a worker thread, which sends the reply
 // back as an event, so the core never waits for it. One question is answered at a time; a
@@ -209,6 +216,12 @@ struct Unable
     bool operator==(const Unable&) const = default;
 };
 
+// The user cancelled the request with Escape. Nothing that comes for it is used.
+struct Cancelled
+{
+    bool operator==(const Cancelled&) const = default;
+};
+
 // The commands of a successful reply that pass `CommandLine`, best first. Empty when none
 // passes.
 struct Suggested
@@ -221,7 +234,12 @@ struct Suggested
 } // namespace ask_outcome
 
 // How the last AI shortcut request ended.
-using AskOutcome = std::variant<ask_outcome::Refused, ask_outcome::Failed, ask_outcome::Unable, ask_outcome::Suggested>;
+using AskOutcome = std::variant<
+    ask_outcome::Refused,
+    ask_outcome::Failed,
+    ask_outcome::Unable,
+    ask_outcome::Cancelled,
+    ask_outcome::Suggested>;
 
 // What answers Chat's questions and the AI shortcut's requests: the provider, and the queue
 // its replies come back on. Both are borrowed, and must outlive the core, which joins its
@@ -274,6 +292,10 @@ public:
 
     // Which key is the AI shortcut (`ai-shortcut`). Ctrl+Space unless set. Call before `run`.
     void set_ai_shortcut(AiShortcut shortcut);
+
+    // Replaces how the core reads the terminal's size, which is otherwise `terminal_size`, or
+    // 24 rows of 80 columns when that fails. For tests. Call before `run`.
+    void set_screen_size(std::function<WindowSize()> screen_size);
 
     // Lets Alt+M show and change the model. Without it, a confirmed Alt+M rings the bell.
     // Call before `run`.
@@ -345,8 +367,14 @@ private:
     // Checks the line bash confirmed for the AI shortcut and, if it may be sent, sends it to
     // the provider on the ask worker. Otherwise rings the bell.
     [[nodiscard]] std::expected<void, IoError> start_ask(const std::string& line);
-    // Keeps the outcome of the pending request; rings the bell if there is nothing to place.
+    // Cancels the pending AI shortcut request at once: asks its worker to stop, sets it aside,
+    // and removes the thinking line. Keys reach bash again.
+    [[nodiscard]] std::expected<void, IoError> cancel_ask();
+    // Keeps the outcome of the pending request and removes the thinking line; rings the bell
+    // if there is nothing to place. A reply for a cancelled request only ends its worker.
     [[nodiscard]] std::expected<void, IoError> handle_command_reply(event::CommandReply reply);
+    // The terminal's size, as `set_screen_size` decides.
+    [[nodiscard]] WindowSize screen_size() const;
     // Sends the question just submitted in Chat, if any, to the provider on the worker.
     void send_question();
     // Shows the reply to the pending question. Chat keeps it while hidden.
@@ -371,7 +399,8 @@ private:
     [[nodiscard]] std::expected<void, IoError> show_toast(std::string_view message);
     // Leaves the alternate screen and displays the output kept while it was shown.
     [[nodiscard]] std::expected<void, IoError> leave_screen();
-    // Displays bash's output on the screen, after removing the toast.
+    // Displays bash's output on the screen, after removing the toast and the thinking line;
+    // the thinking line is drawn again after it while a request is pending.
     [[nodiscard]] std::expected<void, IoError> display(std::string_view output);
     // Writes all of `bytes` to the screen.
     [[nodiscard]] std::expected<void, IoError> write_screen(std::string_view bytes) const;
@@ -382,6 +411,8 @@ private:
 
     PtyWriter pty_;
     int screen_;
+    // Reads the terminal's size. Empty: `terminal_size`.
+    std::function<WindowSize()> screen_size_;
     // The secret shared with this session's bash. Lent to `LineAccess` for each request.
     SessionToken token_;
     readline::LineAccess line_access_;
@@ -413,6 +444,8 @@ private:
     bool model_dialog_at_line_end_ = false;
     // The toast below the prompt, while it is shown.
     Toast toast_;
+    // `Thinking, please wait...` below the prompt, while an AI shortcut request is pending.
+    ThinkingLine thinking_;
     // The listing the dialog waits for, and the number of the last one started.
     std::optional<std::uint64_t> pending_listing_;
     std::uint64_t last_listing_ = 0;
@@ -428,9 +461,20 @@ private:
     std::uint64_t last_ask_ = 0;
     std::optional<AskOutcome> ask_outcome_;
     bool ask_conflict_ = false;
-    // Answers the pending AI shortcut request. As for `worker_`, a new one is started only
-    // after the previous reply has arrived. Joined before the members above are destroyed.
+    // Answers the pending AI shortcut request. A new one replaces it only after the previous
+    // reply has arrived, or once the previous request has been cancelled and its worker moved
+    // to `stopping_asks_`, so the assignment never waits for a provider. Joined before the
+    // members above are destroyed.
     std::jthread ask_worker_;
+    // The workers of cancelled requests, each asked to stop, until their reply arrives and
+    // they are joined. Each sends its reply last, so the join waits only for it to return.
+    // Destroying the core asks any left to stop and joins them, as it does `ask_worker_`.
+    struct StoppingAsk
+    {
+        std::uint64_t id = 0;
+        std::jthread worker;
+    };
+    std::vector<StoppingAsk> stopping_asks_;
     // Answers the pending question. At most one runs: a question is sent only once the
     // previous reply has arrived, after which its worker has nothing left to do. Declared
     // last, so it is joined before anything else is destroyed.
