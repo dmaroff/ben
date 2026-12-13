@@ -13,8 +13,10 @@ Wording: **must** is mandatory. **Should** is expected unless a documented reaso
 | Term | Meaning |
 |---|---|
 | Shell Component | The user's underlying shell (currently bash) running inside Ben, plus Ben's handling of its input and output. |
-| Chat Component | Ben's conversational AI interface. |
-| Conversation | A sequence of user messages and AI responses. It exists independently of whether the Chat Component is visible. |
+| Inline assistance | Ben's primary AI interaction: the user asks from the Bash command line with Alt+Enter, and suggested commands are placed on that line (ASK, SUG, D-23). |
+| Suggestion | One command from an AI reply that can be placed on the command line, one of up to three (AIR-1). |
+| Chat Component | Ben's separate, full-screen conversational interface. Legacy and experimental since D-23: it exists as the opt-in Chat preview until D-29 decides what to retain. |
+| Conversation | A sequence of user messages and AI responses. It exists independently of any view in which it is shown. |
 | Execution | One command line that the user submitted to the shell, together with its captured metadata and output. |
 | Captured shell context | Anything Ben captured from the Shell Component: command text, the current unexecuted command line, working directories, timestamps, exit codes, output and environment. |
 | Original context | The captured shell context selected for one AI request, before review. |
@@ -34,7 +36,7 @@ These rules are enforced below the user interface. No setting, configuration fil
 | SEC-3 | Ben must never simulate pressing Enter, or send any other input that submits the shell's command line, as part of placing a recommendation. |
 | SEC-4 | The AI must not be given tools that can modify the user's filesystem or operating system, or that can make network requests on Ben's behalf. |
 | SEC-5 | Ben may manage its own infrastructure: configuration, session storage, IPC mechanisms and private temporary directories. |
-| SEC-6 | Captured shell context must never be sent to an AI provider without explicit user approval and authorization for that specific request (AUTH-1 to AUTH-12). |
+| SEC-6 | Captured shell context must never be sent to an AI provider without explicit user approval and authorization for that specific request (AUTH-1 to AUTH-12). The one exception is the command line the user submits as their question with Alt+Enter: that key authorizes sending exactly that line, for that one request, and nothing else (ASK-3). Revised 2026-12-13 (D-23). |
 | SEC-7 | The user must be able to inspect and modify captured shell context before it is sent. |
 | SEC-8 | An approval applies to the exact outgoing context of one AI request. |
 | SEC-9 | Any modification to approved context invalidates the approval. |
@@ -49,7 +51,7 @@ These rules are enforced below the user interface. No setting, configuration fil
 | SH-1 | The user can type and execute commands normally. |
 | SH-2 | The user can interact with command-line programs, including full-screen programs such as `vim` and `less`. |
 | SH-3 | The user sees command output as the shell produces it. |
-| SH-4 | With shell focus, the user can open the Chat Component only while bash is at its prompt and outside bracketed paste. In all other shell states the activation key passes through unchanged (D-17, D-20). |
+| SH-4 | With shell focus, Ben acts on its own keys (Alt+Enter, Alt+Up and Alt+Down while a suggestion is shown, Alt+M, and `Ctrl+]` in the legacy Chat preview) only while bash is at its prompt and outside bracketed paste. In all other shell states each key passes through unchanged (D-17, D-20). Revised 2026-12-13 (D-23); it covered only the Chat Component's key before. |
 | SH-5 | An accepted command recommendation is placed on the shell's editable command line, and is not executed. |
 | SH-6 | The user can inspect, modify, discard or execute a placed command, using the shell's normal line editing. |
 | SH-7 | Placing a command must not be able to execute anything, whatever its content. Command text that is empty or only whitespace, or contains newlines, carriage returns, other control characters, terminal escape sequences or bidirectional formatting characters, must be rejected, not cleaned up. The prohibited characters are listed precisely in ARCHITECTURE.md, and legitimate international text is allowed. This validation concerns safe placement only, not whether the command is safe to run. |
@@ -74,28 +76,63 @@ These rules are enforced below the user interface. No setting, configuration fil
 | HIST-10 | Captured history stays on the local machine unless sent under SEC-6. |
 | HIST-11 | Editing or redacting context in the Context Editor never changes the stored history. |
 
-## CHAT — Chat Component
+## ASK — Asking from the command line
+
+Decided 2026-12-13 (D-23). Not implemented. The keys must pass verification before any is relied on (ASK-10, D-24).
 
 | ID | Requirement |
 |---|---|
-| CHAT-1 | The user opens the Chat Component with a key at the shell prompt under SH-4. The default is `Ctrl+Space` (configurable under CFG-6). |
+| ASK-1 | The user asks a question by typing it at the Bash prompt and pressing Alt+Enter. Alt+Enter submits the current line to Ben's AI provider, not to Bash. Enter submits the line to Bash as always. |
+| ASK-2 | Alt+Enter never reaches Bash as a key that could submit the line, so a question can never run as a command. Ben acts on it only under SH-4, and only once Bash confirms that it is at its prompt with no input queued. A binding of the user's own for the key is kept, and asking is then unavailable. |
+| ASK-3 | A question sends exactly the submitted line, as the user's own text, with Ben's fixed instructions and the conversation's earlier turns (CONV-8). Pressing Alt+Enter is the explicit authorization to send that line for that one request. No other shell context is sent: no history, output, working directory, environment or other line (SEC-6). |
+| ASK-4 | An empty line, or one Ben cannot send exactly (not valid UTF-8, too long, or holding control characters, escape sequences or bidirectional formatting), sends nothing. The line is kept, and Ben says why. |
+| ASK-5 | While the AI request is processing, the question stays visible on the Bash command line, and `Thinking, please wait...` is shown immediately beneath the prompt, its dots animated subtly (UI-5). |
+| ASK-6 | While the request is processing, Ben intercepts keyboard input, so no keystroke reaches Bash. Keys typed then, Enter included, are discarded, never buffered and never replayed later. |
+| ASK-7 | While the request is processing, Bash stays alive with its shell state intact, its output and its jobs' output are still displayed, and the terminal, the mouse and the operating system are never frozen. |
+| ASK-8 | The user can cancel a question while it is processing (UI-11). The question stays on the line. The key is open (D-26). |
+| ASK-9 | Questions asked with Alt+Enter belong to the session's conversation (CONV), so a follow-up can refer to earlier questions and replies. |
+| ASK-10 | Alt+Enter, Alt+Up and Alt+Down are verified with Konsole, bash and readline, in the emacs, vi-insert and vi-command keymaps, before Ben relies on them. Results for other terminals are documented as they are tested (D-24). |
+
+## SUG — Suggestions on the command line
+
+Decided 2026-12-13 (D-23). Not implemented.
+
+| ID | Requirement |
+|---|---|
+| SUG-1 | When the AI replies with at least one command that can be placed (SH-7), Ben selects the first and places it on Bash's editable command line in place of the question. It is not executed (SEC-1, SEC-3). |
+| SUG-2 | A small indicator immediately beneath the prompt reads `Suggestion <i> of <n>`, where `<n>` is the number of suggestions that can be placed, for example `Suggestion 1 of 3`, or `Suggestion 1 of 1` when there is one. |
+| SUG-3 | The indicator includes a subtle hint that Alt+Up and Alt+Down cycle through the alternatives. |
+| SUG-4 | Alt+Down shows the next suggestion and Alt+Up the previous one, wrapping continuously in both directions. Each selection replaces the editable command line without executing it, and updates the indicator. |
+| SUG-5 | Ordinary Bash command-line editing remains available after a suggestion is placed. Which keys end cycling is open (D-27). |
+| SUG-6 | Enter immediately removes the indicator, and Bash executes the displayed command normally, as the user's own command. Ben never executes a command on the user's behalf. |
+| SUG-7 | When no command can be placed (a reply with no command or none that is valid, a refusal, a cut-off reply or an error), the line is not replaced. Ben shows a clear, non-destructive status beneath the prompt. Where the reply's explanation is shown is open (D-25). |
+| SUG-8 | Keys typed while the AI was processing are never replayed after a suggestion is placed (ASK-6). |
+| SUG-9 | Bash performs and acknowledges every replacement. It replaces the line only while at its own prompt, only if the line still equals the text Ben expects to replace, and only once for each request, before the request expires. Ben treats a suggestion as placed only on that acknowledgement. An unacknowledged placement is reported and never retried. Ben never injects a command into a running program and never overwrites an unrelated command line (SH-8). |
+
+## CHAT — Questions and the Chat Component
+
+The CHAT identifiers predate inline assistance. CHAT-2 to CHAT-10 apply to questions however they are asked. CHAT-1 described the Chat Component, now legacy (D-23).
+
+| ID | Requirement |
+|---|---|
+| CHAT-1 | **Withdrawn 2026-12-13 (superseded by ASK-1, D-23).** The user opened the Chat Component with a key at the shell prompt under SH-4, by default `Ctrl+Space`. The legacy Chat preview opens with `Ctrl+]` when turned on. |
 | CHAT-2 | **General questions.** The user can ask general questions with no shell history, and hold an ongoing conversation. |
-| CHAT-3 | General questions never automatically include shell history, environment variables, working directories, command output or the current command line. |
+| CHAT-3 | General questions never automatically include shell history, environment variables, working directories or command output. The current command line is sent only when the user submits it as the question with Alt+Enter (ASK-3). Revised 2026-12-13 (D-23). |
 | CHAT-4 | The AI may answer with conversational text only, without a recommendation. |
 | CHAT-5 | **Command generation.** The user can describe a task and ask for a command, including after a long conversation. The conversation keeps enough context for this. |
 | CHAT-6 | **Contextual troubleshooting.** The user can ask the AI about earlier commands and their output, for example "why did my last command fail?" or "review my last three commands". |
 | CHAT-7 | When a request needs captured shell context, Ben starts the Context Editor and authorization workflow (CTX, AUTH). |
 | CHAT-8 | The three scenarios happen within one conversation, without the user switching modes explicitly. |
 | CHAT-9 | The user chooses which executions are included in a troubleshooting request. Ben may propose a selection, such as the last execution, but the Context Editor shows exactly what will be sent. |
-| CHAT-10 | The current, unexecuted command line is captured shell context. It is sent only through the Context Editor and authorization workflow. |
+| CHAT-10 | The current, unexecuted command line is captured shell context. It is sent only through the Context Editor and authorization workflow, except as the question itself when the user submits it with Alt+Enter (ASK-3). Revised 2026-12-13 (D-23). |
 
 ## CONV — Conversation lifecycle
 
 | ID | Requirement |
 |---|---|
-| CONV-1 | Opening and closing the Chat Component does not create or end a conversation. |
-| CONV-2 | The user can start a conversation, return to the shell, run commands, reopen the Chat Component and continue the same conversation. |
-| CONV-3 | The user can explicitly start a new conversation. |
+| CONV-1 | Asking a question, showing or hiding any of Ben's views, and changing the model do not create or end a conversation. |
+| CONV-2 | The user can start a conversation, run commands, ask again and continue the same conversation, whether they ask with Alt+Enter or in the legacy Chat preview. |
+| CONV-3 | The user can explicitly start a new conversation. The key under inline assistance is open (D-31). |
 | CONV-4 | The user can clear the conversation history. Clearing removes the conversation's messages, responses, associated `ContextSubmission` records and their conversation timeline entries from Ben's storage (D-14). Original shell execution history remains subject to HIST retention. Cleared material is excluded from future requests. |
 | CONV-5 | A conversation can contain questions, explanations, command recommendations, script recommendations and authorized shell context. |
 | CONV-6 | Shell context sent in an earlier request is not sent again in a later request unless it is approved and authorized again for that request. |
@@ -160,13 +197,13 @@ These rules are enforced below the user interface. No setting, configuration fil
 
 | ID | Requirement |
 |---|---|
-| CMD-1 | The user can preview a single or compound command recommendation before accepting it. |
-| CMD-2 | Accepting places the command on the shell's command line (SH-5), and nothing else. |
+| CMD-1 | The user can review a single or compound command recommendation before running it. Under inline assistance the Bash command line is the preview: the command is placed there, whole, and not executed (SUG-1). Revised 2026-12-13 (D-23). |
+| CMD-2 | Placing a recommendation puts the command on the shell's command line (SH-5), and nothing else. |
 | CMD-3 | Ben never executes the recommendation (SEC-1). |
 | CMD-4 | Compound commands may contain pipes, conditional operators and several programs. |
 | CMD-5 | Operations too complex to read as one line are recommended as scripts. Ben's instructions to the AI say so. |
 | CMD-6 | A recommendation that fails validation (SH-7), such as one containing a newline, cannot be placed. Ben explains why, and the user may ask for a script instead. |
-| CMD-7 | The key that accepts a recommendation is not Enter, so a repeated or held key cannot execute the placed command. |
+| CMD-7 | No key that places or cycles a recommendation is Enter, and Enter typed while a question is processing is discarded (ASK-6), so a repeated or held key cannot execute a command placed afterwards. Revised 2026-12-13 (D-23): the first suggestion is placed without a key. Whether a short guard also covers an Enter pressed just after placement is open (D-28). |
 
 ## SCR — Script recommendations
 
@@ -205,7 +242,7 @@ These rules are enforced below the user interface. No setting, configuration fil
 | CFG-3 | Configurable categories may include history limits, the redaction pattern, editor display, key bindings, the AI provider, presentation sizes and whether scripts are enabled. |
 | CFG-4 | The configuration file is parsed as data. It is never executed. |
 | CFG-5 | API credentials are never stored as plain text in the configuration file. |
-| CFG-6 | Key bindings are configurable, including the key that opens the Chat Component. |
+| CFG-6 | Key bindings are configurable, including Alt+Enter and the keys that cycle suggestions, once their defaults are verified (ASK-10). |
 | CFG-7 | Mandatory approval, explicit authorization, the unmodified-context warning, and the ban on automatic execution are not configurable (SEC-12). Settings that would weaken them do not exist. |
 | CFG-8 | An invalid configuration file (not valid TOML, or holding an unknown setting or an invalid value) is reported clearly, naming the file. A normal launch then stops with a nonzero status, and `ben set` leaves the file unchanged. Ben never starts with weaker security. |
 | CFG-9 | The optional `[appearance]` table holds `hint_color`, the colour of Ben's prompt mark (SH-11), as `#` and six hexadecimal digits. The default is `#788A9B`. Another key in the table, or another value, makes the file invalid (CFG-8). `ben set` writes top-level settings only, and never inside a table. |
@@ -231,13 +268,15 @@ Ben Setup is the interactive first run. It is drawn on the terminal, below the c
 
 Ben actions are keyboard-only (D-18). The status line shows available keys. Confirmations are in-terminal prompts answered with the keyboard.
 
+UI-2, UI-3, UI-6, UI-7, UI-9 and UI-10 describe the Chat Component. Since D-23 they apply to the legacy Chat preview only, until D-29 decides what to retain.
+
 | ID | Requirement |
 |---|---|
-| UI-1 | The Chat Component is part of the terminal experience, not a separate application. |
+| UI-1 | Ben's assistance is part of the terminal experience, not a separate application. Under inline assistance it lives on the Bash command line and the row beneath the prompt. |
 | UI-2 | It has a compact default presentation and an expanded presentation for long conversations. |
 | UI-3 | Responses scroll. |
-| UI-4 | Recommendations are shown in a command or script preview. |
-| UI-5 | An activity indicator is shown while Ben waits for the AI. Waiting never blocks the Shell Component or the Chat Component. |
+| UI-4 | Command recommendations are shown on the Bash command line itself (SUG). Scripts are shown in the Script Editor (SCR-2). Revised 2026-12-13 (D-23). |
+| UI-5 | An activity indicator is shown while Ben waits for the AI: under inline assistance, the animated thinking line (ASK-5). Waiting never freezes Bash, its output or the terminal (ASK-7). |
 | UI-6 | The keyboard moves focus between the Shell Component, the Chat Component, and the preview or editors. |
 | UI-7 | Returning focus to the shell keeps the conversation. |
 | UI-8 | After a full-screen program exits, Ben restores the presentation that was active before it started. |
@@ -261,7 +300,7 @@ Security-sensitive behaviour is tested below the user interface wherever practic
 | ID | Behaviour under test | Covers |
 |---|---|---|
 | TEST-1 | General questions are sent with no shell context. | CHAT-2, CHAT-3 |
-| TEST-2 | A conversation continues after the Chat Component is hidden and reopened. Clearing deletes its messages, responses, message timeline entries and any context submissions, preserves shell history and excludes cleared material from later requests. | CONV-1, CONV-2, CONV-4 |
+| TEST-2 | A conversation continues across questions, with commands run between them, and after the legacy Chat Component is hidden and reopened. Clearing deletes its messages, responses, message timeline entries and any context submissions, preserves shell history and excludes cleared material from later requests. | CONV-1, CONV-2, CONV-4 |
 | TEST-3 | A command is generated after a long conversation, with the earlier turns included. | CHAT-5 |
 | TEST-4 | Captured output is linked to the right execution. | HIST-2, HIST-7 |
 | TEST-5 | History limits and output truncation are applied, including during capture. | HIST-4, HIST-6 |
@@ -281,7 +320,7 @@ Security-sensitive behaviour is tested below the user interface wherever practic
 | TEST-19 | Placing a script invocation never executes it. | SCR-6, SCR-7 |
 | TEST-20 | The private directory is created securely and cleaned up. | TMP-1 to TMP-9 |
 | TEST-21 | Unsupported platforms and shells behave as documented. | PLAT-2 |
-| TEST-22 | Line-editing keys are never sent while a program is running. With shell focus, the activation key opens Chat only at the prompt outside bracketed paste and passes through unchanged while executing, in the unknown state or within a paste. | SH-4, SH-8 |
+| TEST-22 | Line-editing keys are never sent while a program is running. With shell focus, Ben's keys act only at the prompt outside bracketed paste, and pass through unchanged while executing, in the unknown state or within a paste. | SH-4, SH-8 |
 | TEST-23 | Forged Ben messages in command output are rejected. The session token is absent from the environment and arguments of bash and external programs it launches, including under `set -a`. Bash subshells may retain the unexported variable. Its one-time file is deleted before `~/.bashrc` runs. A missing or invalid token file disables the integration. | SEC-10, SH-10 |
 | TEST-24 | A retried request sends a byte-identical body. Sending after a failure needs a new Send to AI action. | AUTH-13 |
 | TEST-25 | Authorization objects cannot be copied or built outside the workflow (compile-time checks: `static_assert` on type traits, and build tests that must fail to compile). | AUTH-14 |
@@ -295,3 +334,8 @@ Security-sensitive behaviour is tested below the user interface wherever practic
 | TEST-33 | The model list and the verification request through a fake transport: tests never contact Anthropic, and errors never contain the key. | SET-4, SET-6 |
 | TEST-34 | The prompt mark: `β` or `-B` by locale, right before the prompt and after its leading newlines; replaced, never repeated, when the user's hook rebuilds the prompt or the locale changes; readline counting it as the columns it takes; a style that is not SGR parameters ignored and never expanded; its variable not inherited by programs. The colour chosen for each kind of terminal. The `[appearance]` table read and checked, and `ben set` never writing inside it. | SH-11, CFG-9, CFG-8 |
 | TEST-35 | The model dialog: `Alt+M` starts a hold only as one read at the prompt, outside a paste, and only when bound; a user's own binding is kept in every keymap. On a pseudo-terminal with the real integration script: Esc, and E then Esc, change nothing and keep the line and cursor; Enter saves the highlighted model, returns to the shell with the line kept, and later questions use it; a failed save shows the reason and keeps the previous model; `Alt+M` while a program runs reaches the program. A question pending during a switch is answered by its original provider. The session's list and save go through a fake transport and a temporary settings file. The box is centred, re-centred after a resize, fits every terminal size without writing in the last column, and is ASCII outside UTF-8 locales. The toast: its shades, deadlines, replacement and removal; drawn below the prompt and leaving the screen and cursor as they were, on the last row too; removed before bash's output and the echo of keys typed right after Enter, which reach bash unchanged; not shown after Esc, a failed save, or with the cursor inside the line; removed on a resize; safe text cut to the width. | SET-10, SH-4, SEC-11 |
+| TEST-36 | Asking: Alt+Enter at the prompt sends exactly the line and the earlier turns, and nothing else, through a recording provider; it never reaches Bash, in emacs, vi-insert and vi-command; an empty or unsendable line sends nothing and is kept; while a program runs, or inside a paste, the key passes through unchanged; a user's own binding is kept. | ASK-1 to ASK-4, ASK-9, SH-4 |
+| TEST-37 | Thinking: the question stays on the line and the thinking line is drawn below it and removed before output; keys typed while waiting, Enter included, never reach Bash, now or after the reply; Bash's output is still displayed; cancelling keeps the question. | ASK-5 to ASK-8, SUG-8 |
+| TEST-38 | Suggestions: the first placeable command replaces the question and nothing runs; the indicator counts only placeable commands; Alt+Up and Alt+Down wrap; Enter removes the indicator before Bash's output and Bash runs the line; no placeable command leaves the line unchanged with a status. | SUG-1 to SUG-7 |
+| TEST-39 | Acknowledged placement, against real bash: a replacement is refused for a different line, a wrong token, an expired or served request number, or queued input, each leaving the line as it was; an unacknowledged placement is reported and not retried; nothing is placed while a program runs. | SUG-9, SH-8, SEC-3 |
+| TEST-40 | Key verification: the bytes Konsole sends for Alt+Enter, Alt+Up and Alt+Down, and readline's handling of them in every keymap, alone, after text in the same read, split across reads and inside a paste, recorded before the keys are relied on. | ASK-10 |

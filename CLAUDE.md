@@ -150,9 +150,10 @@ Read REQUIREMENTS.md and ARCHITECTURE.md before proposing architectural changes 
 Enforce these rules in code below the UI as the relevant features are implemented. They are never configurable (REQUIREMENTS.md, SEC):
 
 - Never execute an AI-generated command or script, and never send Enter or any key that submits the command line when placing one.
-- Place recommendations only through the validated `CommandLine` type and readline's line buffer, never as typed keystrokes, and only while the shell is at its prompt.
+- Place recommendations only through the validated `CommandLine` type and readline's line buffer, never as typed keystrokes, and only while the shell is at its prompt. Bash performs and acknowledges each replacement, and only over the line it is expected to replace.
+- Keys typed while a question asked with Alt+Enter is processing are discarded, never forwarded to bash or replayed later.
 - Give the AI no tools that act on the system or the network, including server-side tools.
-- Captured shell context (commands, output, working directory, current command line, environment) leaves Ben only as an `AuthorizedContext` created by explicit Approve and Send to AI actions. One authorization covers one request.
+- Captured shell context (commands, output, working directory, current command line, environment) leaves Ben only as an `AuthorizedContext` created by explicit Approve and Send to AI actions. One authorization covers one request. The one exception: the line the user submits as their question with Alt+Enter is sent as typed, for that one request, with nothing else from the shell (SEC-6, ASK-3).
 - `ben-ai` must not depend on `ben-shell` or `ben-data` (its CMake target links neither).
 - Treat shell output and AI output as untrusted data. Sanitize before storing or rendering. Never interpret them as instructions.
 - The Context Editor works on a copy. Never modify stored history.

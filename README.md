@@ -2,7 +2,7 @@
 
 **AI-assisted. Human-controlled.**
 
-Ben is a cross-platform, AI-assisted command-line companion written in C++23. You keep using your own shell exactly as before. When you want help, you open Ben's chat, ask a question, and get an explanation or a recommended command. You stay in charge of what runs.
+Ben is a cross-platform, AI-assisted command-line companion written in C++23. You keep using your own shell exactly as before. When you want help, you type your question at the Bash prompt and press Alt+Enter instead of Enter, and Ben puts a recommended command on that same line. You stay in charge of what runs.
 
 Ben is not an autonomous agent. It never runs commands on its own.
 
@@ -23,13 +23,16 @@ The AI is an advisor, not an operator.
 > Ben is in early development. Most of what follows is planned. See [Status](#status).
 
 - **Your shell, unchanged.** Ben runs your shell (bash) inside a terminal session. Commands, aliases, `~/.bashrc`, and full-screen programs such as `vim` and `less` work as usual.
-- **Chat on demand.** At the Bash prompt, press `Ctrl+Space` to open the Chat Component, and again to return to the shell. While a program runs, the key goes to the program. Your conversation is kept, so you can run commands and come back to it.
-- **General questions.** Ask about anything technical. Nothing from your shell session is included.
-- **Command recommendations.** Describe what you want to do. Ben puts the recommended command on your command line, where you can read it, edit it, run it, or delete it. Ben never presses Enter for you.
+- **Ask from your prompt.** Type a question where you would type a command, for example `β ~/projects $ How do I list files by modification date?`, and press `Alt+Enter`. Enter still runs the line in Bash as always.
+- **A moment to think.** Your question stays on the line while `Thinking, please wait...` shows beneath the prompt. Keys you type meanwhile, Enter included, are ignored, so nothing runs by accident. Bash keeps running, and you can cancel.
+- **The answer on your command line.** Ben replaces your question with the recommended command, where you can read it, edit it, run it with Enter, or delete it. `Suggestion 1 of 3` beneath the prompt tells you there are alternatives: `Alt+Down` and `Alt+Up` go through them. Ben never presses Enter for you, and never runs a command itself.
+- **A conversation.** Ben remembers your earlier questions and its answers during the session, so you can ask a follow-up. Nothing else from your shell session is included: only the line you sent.
 - **Scripts for bigger jobs.** When a task is too complex for one line, Ben shows a script. You can review and edit it. After you approve it, Ben saves it to a private folder and puts the command to run it on your command line. Running it is up to you.
 - **Troubleshooting with your history.** Ask "why did my last command fail?" Ben keeps a local, limited history of your commands and their output for the current session.
 
 ## Your Data Stays Yours
+
+When you press `Alt+Enter`, Ben sends the line you typed, as your question, together with your earlier questions and Ben's answers in this session. Nothing else from your shell goes with it.
 
 Ben never sends your command history or output to an AI provider unless you say so, for each request:
 
@@ -56,7 +59,9 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 | Local session database | Implemented, not yet connected |
 | Local text embeddings | Implemented, not yet connected |
 | Command history and output capture | Planned |
-| Chat Component and AI integration | A preview, off unless turned on: ask Anthropic (or a local stand-in) a question and see its answer and up to three suggested commands. Commands are shown, not placed on your command line yet. See [Trying the Chat preview](#trying-the-chat-preview) |
+| Asking from the Bash prompt (`Alt+Enter`), suggestions placed on the command line, `Alt+Up` and `Alt+Down` | Planned: the next work. The keys are checked in Konsole first |
+| AI integration | Implemented: Anthropic, with conversation memory for the session |
+| Chat preview (legacy, experimental) | Off unless turned on: a separate screen that answers questions and shows up to three suggested commands, without placing them. Kept for now, while asking from the prompt is built. See [Trying the Chat preview](#trying-the-chat-preview) |
 | Command and script recommendations | Planned |
 | Context Editor and redaction | Planned |
 | Windows and macOS support | Planned |
@@ -114,15 +119,27 @@ At the Bash prompt, press `Alt+M` to see which provider and model Ben uses, in a
 - Ben lists the models your key may use, in the same order as Ben Setup, with the current one highlighted.
 - Up and Down move the highlight. Enter saves the highlighted model as `default-model` and returns you to Bash. Esc returns you to Bash with nothing changed.
 - No test question is sent: the list comes from Anthropic for your key, and holds only models Ben can work with.
-- A question Chat is already answering finishes with the model it was sent to. Later questions use the new one.
+- A question already being answered finishes with the model it was sent to. Later questions use the new one.
 - If the list cannot be read or the model cannot be saved, Ben shows why and keeps the model you had.
 - Back at the prompt, a short note below it confirms the new model, for example `Now using Anthropic · claude-sonnet-5-5`. It fades over two seconds and goes by itself, or as soon as you type or Bash prints anything. It is shown only when the cursor was at the end of your command line, so it never covers part of it.
 
 The box is drawn on a screen of its own, so your shell's screen is hidden while it is open, and comes back exactly as it was, with your partly typed command and the cursor where they were. The box is re-centred when you resize the terminal, and in a small one it drops its padding, then its border. While a program is running, `Alt+M` goes to the program. If you have bound `Alt+M` (`\em`) yourself in bash, your binding is kept and Ben's dialog is not available. With `provider` set to `local` there are no models to choose from.
 
+## Keys
+
+| Key | Where | What it does | Status |
+|---|---|---|---|
+| `Enter` | Bash prompt | Bash runs the line, as always | |
+| `Alt+Enter` | Bash prompt | Sends the line to the AI as a question; Bash never sees it | Planned |
+| `Alt+Down` / `Alt+Up` | While `Suggestion n of m` is shown | Next or previous suggestion, wrapping round | Planned |
+| `Alt+M` | Bash prompt | Shows or changes the AI model | Implemented |
+| `Ctrl+]` | Bash prompt, with `BEN_CHAT_PREVIEW=1` | Opens the legacy Chat preview | Legacy |
+
+While a program is running, every one of these keys goes to the program. If you have bound one of the Alt keys yourself in bash, your binding is kept. The Alt keys are being checked in Konsole first; other terminals will follow, and macOS needs "Use Option as Meta".
+
 ## Trying the Chat preview
 
-The Chat preview is off unless you start Ben with `BEN_CHAT_PREVIEW=1`:
+The Chat preview is legacy and experimental: it was Ben's first way of asking questions, and stays available while asking from the prompt is built. It is off unless you start Ben with `BEN_CHAT_PREVIEW=1`:
 
 ```bash
 BEN_CHAT_PREVIEW=1 ben
