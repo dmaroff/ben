@@ -14,6 +14,8 @@
 #                           file). Ben removes it unless it asks for the key itself.
 #   BEN_HINT_SGR            the colour of Ben's prompt mark, as SGR parameters (digits and
 #                           ";"), or empty for none. Without it, there is no mark.
+#   BEN_AI_SHORTCUT         the AI shortcut: "ctrl-space" or "alt-enter". Anything else, or
+#                           nothing, binds no AI shortcut.
 # Everything else Ben defines in bash is named __ben_*.
 #
 # Ben writes one command per line to the pipe, then presses a key:
@@ -33,7 +35,7 @@
 # is not read; Ben removes it with the session directory.
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
     printf 'ben: shell integration disabled: bash %s is older than 4.4\n' "$BASH_VERSION" >&2
-    unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION BEN_HINT_SGR
+    unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION BEN_HINT_SGR BEN_AI_SHORTCUT
     if [ -r "$HOME/.bashrc" ]; then
         . "$HOME/.bashrc"
     fi
@@ -78,15 +80,17 @@ __ben_mark_wanted=${BEN_HINT_SGR+1}
 __ben_mark_style=${BEN_HINT_SGR-}
 # Only digits and ";" may reach PS1, where anything else could be expanded.
 [[ $__ben_mark_style =~ ^[0-9\;]*$ ]] || __ben_mark_style=
+__ben_ai_shortcut=${BEN_AI_SHORTCUT-}
+[[ $__ben_ai_shortcut == ctrl-space || $__ben_ai_shortcut == alt-enter ]] || __ben_ai_shortcut=
 # Not exported, even if automatic export (set -a) is on.
 export -n __ben_session_token __ben_command_fifo __ben_activation_requested \
-    __ben_mark_wanted __ben_mark_style
+    __ben_mark_wanted __ben_mark_style __ben_ai_shortcut
 if ! __ben_take_token; then
     printf 'ben: shell integration disabled: %s\n' "$__ben_setup_error" >&2
 fi
 # Read-only, so ~/.bashrc cannot change or unset it. Empty if setup failed.
 readonly __ben_session_token
-unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION BEN_HINT_SGR __ben_setup_error
+unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION BEN_HINT_SGR BEN_AI_SHORTCUT __ben_setup_error
 unset -f __ben_take_token
 
 # Reports this bash's version to Ben, once, for the machine fingerprint (FP-1). Sent before
@@ -135,22 +139,30 @@ __ben_is_authentic() {
     [ -n "$__ben_session_token" ] && [ "$1" = "$__ben_session_token" ]
 }
 
-# Sends Ben the current line and cursor, tagged with the token and the request number.
-# Sends nothing if the line is too long for a message.
+# Sets the caller's local variables hex, to the current line hex-encoded, and point, to the
+# cursor's byte offset in it. Fails if the line is too long for a message.
 #
 # READLINE_POINT counts characters in bash's locale (observed on bash 5.2.21 under
 # C.UTF-8), but the protocol counts bytes, because only bash knows its locale. So the
 # text before the cursor is taken in the active locale, and its length is then measured
 # under a function-local LC_ALL=C, where ${#var} counts bytes. Bash restores the locale
 # when the function returns.
-__ben_print_line() {
-    local hex prefix=${READLINE_LINE:0:READLINE_POINT}
+__ben_encode_line() {
+    local prefix=${READLINE_LINE:0:READLINE_POINT}
     local LC_ALL=C
     # -v: without it, od replaces repeated 16-byte rows with "*".
     hex=$(printf '%s' "$READLINE_LINE" | od -An -v -tx1 | tr -d ' \n')
-    (( ${#hex} <= 2 * __ben_max_line_bytes )) || return
+    point=${#prefix}
+    (( ${#hex} <= 2 * __ben_max_line_bytes ))
+}
+
+# Sends Ben the current line and cursor, tagged with the token and the request number.
+# Sends nothing if the line is too long for a message.
+__ben_print_line() {
+    local hex point
+    __ben_encode_line || return
     printf '\033]7777;token=%s;request=%s;line=%s;point=%s\007' \
-        "$__ben_session_token" "$1" "$hex" "${#prefix}"
+        "$__ben_session_token" "$1" "$hex" "$point"
 }
 
 __ben_send_line() {
@@ -247,29 +259,96 @@ __ben_start() {
 __ben_activations=0
 __ben_answer_timeout=0.5
 
+# Waits for Ben's answer to activation $1 and sets the caller's local variable answer to
+# `focus` or `decline`, or to nothing if no answer came in time. Other lines in the pipe
+# are skipped.
+__ben_await_answer() {
+    local token kind request rest
+    answer=
+    while read -r -t "$__ben_answer_timeout" -u "$__ben_command_fd" \
+        token kind request rest; do
+        if __ben_is_authentic "$token" && [[ $request == "$1" ]] &&
+            [[ $kind == focus || $kind == decline ]]; then
+            answer=$kind
+            return
+        fi
+    done
+}
+
 __ben_activate() {
     local -
     set +x
-    local id=$(( ++__ben_activations )) token kind request rest answer= result=declined end=
+    local id=$(( ++__ben_activations )) answer result=declined end=
     # Both count characters of the active locale.
     if (( READLINE_POINT >= ${#READLINE_LINE} )); then
         end=';at-end'
     fi
     printf '\033]7777;token=%s;activate;id=%s\007' "$__ben_session_token" "$id"
-    while read -r -t "$__ben_answer_timeout" -u "$__ben_command_fd" \
-        token kind request rest; do
-        if __ben_is_authentic "$token" && [[ $request == "$id" ]] &&
-            [[ $kind == focus || $kind == decline ]]; then
-            answer=$kind
-            break
-        fi
-    done
+    __ben_await_answer "$id"
     if [[ $answer == focus ]] && ! read -t 0; then
         result=focused
     else
         end=
     fi
     printf '\033]7777;token=%s;%s;id=%s%s\007' "$__ben_session_token" "$result" "$id" "$end"
+}
+
+# The AI shortcut's handler (D-37), bound to Ben's private sequence `\C-x\C-f`, which Ben
+# forwards in place of the key. The handshake is the activation key's, except that
+# `focused` carries the line, as a line message does: `focused;id=n;line=<hex>;point=<n>`,
+# where point is the cursor's byte offset. The handler then moves the cursor to the end of
+# the line, so the row below the prompt is free, and returns; the line itself is never
+# changed, and nothing is run. A line too long for a message is declined, and stays.
+#
+# The key itself is bound to the handler too, as a safety net: it reaches bash only when
+# Ben did not recognize it, and Ben then declines, as it holds nothing.
+__ben_ask() {
+    local -
+    set +x
+    local id=$(( ++__ben_activations )) answer hex point
+    printf '\033]7777;token=%s;activate;id=%s\007' "$__ben_session_token" "$id"
+    __ben_await_answer "$id"
+    if [[ $answer == focus ]] && ! read -t 0 && __ben_encode_line; then
+        READLINE_POINT=${#READLINE_LINE}
+        printf '\033]7777;token=%s;focused;id=%s;line=%s;point=%s\007' \
+            "$__ben_session_token" "$id" "$hex" "$point"
+    else
+        printf '\033]7777;token=%s;declined;id=%s\007' "$__ben_session_token" "$id"
+    fi
+}
+
+# Binds the AI shortcut and Ben's private sequence to the ask handler in every keymap, but
+# only if no keymap has a binding of the user's own for either; emacs's default `set-mark`
+# for Ctrl+Space is not one. Otherwise nothing is bound, the user's bindings stay, and the
+# script says so once and tells Ben. Once bound, tells Ben, which translates the key only
+# when it has been told.
+__ben_install_ask() {
+    local keymap bound key name
+    case $__ben_ai_shortcut in
+        ctrl-space) key='\C-@' name=Ctrl+Space ;;
+        alt-enter) key='\e\C-m' name=Alt+Enter ;;
+        *) return ;;
+    esac
+    for keymap in emacs vi-insert vi-command; do
+        bound=$( { bind -m "$keymap" -p; bind -m "$keymap" -s
+            bind -m "$keymap" -X; } 2>/dev/null | grep -F -e "\"$key\"" -e '"\C-x\C-f"')
+        if [[ -n $bound && $bound != '"\C-@": set-mark' ]]; then
+            printf '%s\n' "ben: the AI shortcut $name is unavailable: your Bash configuration" \
+                "binds $key or \\C-x\\C-f, which it needs. Your bindings are kept. The ai-shortcut" \
+                'setting can choose another key.' >&2
+            local -
+            set +x
+            printf '\033]7777;token=%s;ask-conflict\007' "$__ben_session_token"
+            return
+        fi
+    done
+    for keymap in emacs vi-insert vi-command; do
+        bind -m "$keymap" -x '"\C-x\C-f": __ben_ask'
+        bind -m "$keymap" -x "\"$key\": __ben_ask"
+    done
+    local -
+    set +x
+    printf '\033]7777;token=%s;ask-available\007' "$__ben_session_token"
 }
 
 # Binds the activation key in every keymap, but only if none has a binding of the user's
@@ -335,9 +414,10 @@ __ben_install_hooks() {
 # Ben's is for other programs.
 export -n __ben_max_line_bytes __ben_command_fd __ben_command_fifo __ben_activations \
     __ben_answer_timeout
-export -nf __ben_read_latest_command __ben_is_authentic __ben_print_line \
+export -nf __ben_read_latest_command __ben_is_authentic __ben_encode_line __ben_print_line \
     __ben_send_line __ben_replace_line __ben_prompt __ben_mark_prompt __ben_start \
-    __ben_install_hooks __ben_activate __ben_install_activation __ben_install_model_key
+    __ben_install_hooks __ben_await_answer __ben_activate __ben_install_activation \
+    __ben_install_model_key __ben_ask __ben_install_ask
 
 # Bound in every keymap: `bind -x` without `-m` binds only the current one, so users of vi
 # mode would lose the keys in command mode, or after switching modes.
@@ -353,6 +433,7 @@ if [ -n "${__ben_command_fd-}" ]; then
         __ben_install_activation
     fi
     __ben_install_model_key
+    __ben_install_ask
 fi
-unset -f __ben_install_hooks __ben_install_activation __ben_install_model_key
-unset __ben_activation_requested
+unset -f __ben_install_hooks __ben_install_activation __ben_install_model_key __ben_install_ask
+unset __ben_activation_requested __ben_ai_shortcut

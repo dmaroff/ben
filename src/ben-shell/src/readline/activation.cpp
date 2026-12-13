@@ -1,5 +1,7 @@
 #include "readline/activation.hpp"
 
+#include "readline/message.hpp"
+
 #include <charconv>
 #include <format>
 #include <utility>
@@ -33,6 +35,32 @@ std::optional<std::uint32_t> parse_id(std::string_view text)
     return id;
 }
 
+// The ask handler's confirmation after its number: `;line=<hex>;point=<n>`.
+std::optional<ActivationMessage> parse_ask_confirmation(std::uint32_t id, std::string_view rest)
+{
+    constexpr std::string_view kLine = ";line=";
+    constexpr std::string_view kPoint = ";point=";
+    if (!rest.starts_with(kLine))
+    {
+        return std::nullopt;
+    }
+    rest.remove_prefix(kLine.size());
+    const std::size_t point_start = rest.find(kPoint);
+    if (point_start == std::string_view::npos)
+    {
+        return std::nullopt;
+    }
+    std::optional<std::string> line = decode_hex_bytes(rest.substr(0, point_start));
+    const std::string_view point_text = rest.substr(point_start + kPoint.size());
+    // Digits only, so nothing can follow the number.
+    const std::optional<std::uint32_t> point = parse_id(point_text);
+    if (!line || !point || *point > line->size())
+    {
+        return std::nullopt;
+    }
+    return activation_message::Focused{.id = id, .at_line_end = false, .line = std::move(line), .point = *point};
+}
+
 } // namespace
 
 std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPayload& payload)
@@ -46,6 +74,14 @@ std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPay
     {
         return activation_message::ModelAvailable{};
     }
+    if (fields == "ask-available")
+    {
+        return activation_message::AskAvailable{};
+    }
+    if (fields == "ask-conflict")
+    {
+        return activation_message::AskConflict{};
+    }
     constexpr std::string_view kSeparator = ";id=";
     constexpr std::string_view kAtEnd = ";at-end";
     const std::size_t separator = fields.find(kSeparator);
@@ -54,24 +90,30 @@ std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPay
         return std::nullopt;
     }
     const std::string_view kind = fields.substr(0, separator);
-    std::string_view number = fields.substr(separator + kSeparator.size());
-    const bool at_end = kind == "focused" && number.ends_with(kAtEnd);
-    if (at_end)
-    {
-        number.remove_suffix(kAtEnd.size());
-    }
-    const std::optional<std::uint32_t> id = parse_id(number);
+    const std::string_view after_id = fields.substr(separator + kSeparator.size());
+    const std::size_t number_end = after_id.find(';');
+    const std::optional<std::uint32_t> id = parse_id(after_id.substr(0, number_end));
+    const std::string_view rest =
+        number_end == std::string_view::npos ? std::string_view() : after_id.substr(number_end);
     if (!id)
+    {
+        return std::nullopt;
+    }
+    if (kind == "focused")
+    {
+        if (rest.empty() || rest == kAtEnd)
+        {
+            return activation_message::Focused{.id = *id, .at_line_end = !rest.empty()};
+        }
+        return parse_ask_confirmation(*id, rest);
+    }
+    if (!rest.empty())
     {
         return std::nullopt;
     }
     if (kind == "activate")
     {
         return activation_message::Activate{.id = *id};
-    }
-    if (kind == "focused")
-    {
-        return activation_message::Focused{.id = *id, .at_line_end = at_end};
     }
     if (kind == "declined")
     {
@@ -94,7 +136,36 @@ InputDecision Handoff::input(std::string_view bytes, PasteTracker& paste, bool a
         paste.observe(std::string_view(&byte, 1));
         if (std::holds_alternative<Idle>(state_))
         {
+            if (at_prompt && ask_available_ && !after_enter_ && !paste.in_paste())
+            {
+                const bool ctrl_space = ai_shortcut_ == AiShortcut::CtrlSpace && byte == kCtrlSpace;
+                // `ESC CR` in this read, and not `ESC ESC CR`.
+                const bool alt_enter = ai_shortcut_ == AiShortcut::AltEnter && byte == '\x1b' &&
+                                       index + 1 < bytes.size() && bytes[index + 1] == '\r' &&
+                                       (index == 0 || bytes[index - 1] != '\x1b');
+                if (ctrl_space || alt_enter)
+                {
+                    if (alt_enter)
+                    {
+                        ++index;
+                        paste.observe(bytes.substr(index, 1));
+                    }
+                    // The shortcut itself never reaches bash (D-37).
+                    decision.forward += kAskSequence;
+                    state_ = Holding{
+                        .held = {},
+                        .deadline = now + kActivationTimeout,
+                        .target = Target::Ask,
+                        .answered = std::nullopt,
+                    };
+                    continue;
+                }
+            }
             decision.forward.push_back(byte);
+            if ((byte == '\r' || byte == '\n') && !paste.in_paste())
+            {
+                after_enter_ = true;
+            }
             if (!at_prompt || paste.in_paste())
             {
                 continue;
@@ -140,6 +211,10 @@ MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_p
     {
         model_available_ = true;
     }
+    else if (std::holds_alternative<activation_message::AskAvailable>(message))
+    {
+        ask_available_ = true;
+    }
     else if (const auto* activate = std::get_if<activation_message::Activate>(&message))
     {
         Holding* holding = std::get_if<Holding>(&state_);
@@ -164,7 +239,8 @@ MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_p
     {
         if (Holding* holding = std::get_if<Holding>(&state_))
         {
-            if (holding->answered != focused->id)
+            // Only the ask handler reports the line, and it always does.
+            if (holding->answered != focused->id || (holding->target == Target::Ask) != focused->line.has_value())
             {
                 decision.resolution = discard(DiscardReason::Ambiguous);
             }
@@ -177,8 +253,12 @@ MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_p
                 const Target target = holding->target;
                 std::string held = std::move(holding->held);
                 state_ = Idle{};
-                decision.resolution =
-                    resolution::Granted{.target = target, .held = std::move(held), .at_line_end = focused->at_line_end};
+                decision.resolution = resolution::Granted{
+                    .target = target,
+                    .held = std::move(held),
+                    .at_line_end = focused->at_line_end,
+                    .line = focused->line,
+                };
             }
         }
     }

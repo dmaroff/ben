@@ -39,6 +39,11 @@ struct BashLineMessage
 // report or the value is empty. `ai::MachineFingerprint` checks the value.
 [[nodiscard]] std::optional<std::string> parse_bash_version_message(const AuthenticatedPayload& payload);
 
+// The bytes a line's hex encoding holds, decoded as `parse_bash_line_message` decodes them,
+// but not checked as UTF-8: they may be anything bash's line held. Nothing if the text is
+// not an encoding.
+[[nodiscard]] std::optional<std::string> decode_hex_bytes(std::string_view hex);
+
 // A decimal number with an optional leading `+`, such as `42` or `+42`, that fits in 64
 // bits. Returns nothing for anything else, including an empty string. Shared by the
 // message parsers.

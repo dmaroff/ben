@@ -159,6 +159,19 @@ TEST(BashStartup, TheHintColourIsPassedAsAStyleAndAnInheritedOneIsReplaced)
     EXPECT_EQ(settings(ChatProvider::Local).hint_color, ben::shell::kDefaultHintColor);
 }
 
+TEST(BashStartup, TheAiShortcutIsPassedAndAnInheritedOneIsReplaced)
+{
+    ::setenv("BEN_AI_SHORTCUT", "alt-enter", 1);
+    ChatSettings alt_enter = settings(ChatProvider::Local);
+    alt_enter.ai_shortcut = ben::shell::AiShortcut::AltEnter;
+    const ChildCommand inherited =
+        ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", settings(ChatProvider::Local), false);
+    const ChildCommand configured = ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", alt_enter, false);
+    ::unsetenv("BEN_AI_SHORTCUT");
+    EXPECT_EQ(inherited.environment_value("BEN_AI_SHORTCUT"), "ctrl-space");
+    EXPECT_EQ(configured.environment_value("BEN_AI_SHORTCUT"), "alt-enter");
+}
+
 TEST(BashStartup, TheCompiledScriptIsTheScriptFile)
 {
     std::ifstream file(BEN_INTEGRATION_SCRIPT_FILE, std::ios::binary);

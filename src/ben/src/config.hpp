@@ -3,12 +3,17 @@
 // program.
 //
 // It is TOML, read only as data (CFG-4). Each setting is a top-level string named after
-// its property: `provider = "anthropic"`, `default-model = "claude-haiku-5-5"`. The
-// optional `[appearance]` table holds `hint_color = "#788A9B"`, the colour of Ben's prompt
-// mark, as `#` and six hexadecimal digits (CFG-9). A file
-// that is not valid TOML, or holds an unknown key, a value of the wrong type or an invalid
+// its property: `provider = "anthropic"`, `default-model = "claude-haiku-5-5"`,
+// `ai-shortcut = "Ctrl+Space"`. Whether a setting is required is the launch's concern
+// (cli.hpp, D-39); here every one may be missing. The optional `[appearance]` table holds
+// `hint_color = "#788A9B"`, the colour of Ben's prompt mark, as `#` and six hexadecimal
+// digits (CFG-9). A file that is not valid TOML, or holds an unknown key, a value of the wrong type or an invalid
 // value, is reported as an error, and `set` then leaves it untouched (CFG-8). API keys
 // never belong in it (CFG-5).
+//
+// A file that does not exist yet is created by the first `set`, with
+// `ai-shortcut = "Ctrl+Space"` written into it besides the value saved (D-39). An existing
+// file never gains a setting it was not asked to save.
 //
 // `set` changes only the text of one value and keeps the rest of the file as written:
 // comments, spacing and line endings. A new setting goes on the line after the last
@@ -51,9 +56,14 @@ enum class Property
     Provider,
     // The Anthropic model ID.
     DefaultModel,
+    // The key that sends the Bash line for command generation: `Ctrl+Space` or `Alt+Enter`.
+    AiShortcut,
 };
 
-inline constexpr std::array kAllProperties = {Property::Provider, Property::DefaultModel};
+inline constexpr std::array kAllProperties = {Property::Provider, Property::DefaultModel, Property::AiShortcut};
+
+// The value written into a new settings file for `ai-shortcut`.
+inline constexpr std::string_view kDefaultAiShortcut = "Ctrl+Space";
 
 // The property's name, on the command line and in the file.
 [[nodiscard]] std::string_view name(Property property);
@@ -62,6 +72,14 @@ inline constexpr std::array kAllProperties = {Property::Provider, Property::Defa
 
 // Why `value` cannot be saved, if it cannot.
 [[nodiscard]] std::expected<void, std::string> check(Property property, std::string_view value);
+
+// `value` as it is saved and shown. Only `ai-shortcut` has other spellings: its names are
+// compared without regard to case, with optional spaces around `+`, so `ctrl + space` is
+// `Ctrl+Space`. Nothing if the value is not valid (`check`).
+[[nodiscard]] std::optional<std::string> normalized(Property property, std::string_view value);
+
+// The AI shortcut a valid `ai-shortcut` value names.
+[[nodiscard]] std::optional<ben::shell::AiShortcut> ai_shortcut_from(std::string_view value);
 
 // The property names, for messages: `provider, default-model`.
 [[nodiscard]] std::string property_names();
@@ -159,8 +177,14 @@ class ConfigFile
 public:
     [[nodiscard]] static std::expected<ConfigFile, ConfigError> load(const std::filesystem::path& path);
 
-    // The saved value, if any. Valid until the next `set`.
+    // The saved value, if any, normalized. Valid until the next `set`.
     [[nodiscard]] std::optional<std::string_view> get(Property property) const;
+
+    // Whether the file existed when it was loaded, or has been saved since.
+    [[nodiscard]] bool exists() const
+    {
+        return exists_;
+    }
 
     // `[appearance] hint_color`, if the file sets it.
     [[nodiscard]] std::optional<ben::shell::Rgb> hint_color() const
@@ -168,7 +192,8 @@ public:
         return hint_color_;
     }
 
-    // Saves `value` for `property`, keeping the rest of the file.
+    // Saves `value`, normalized, for `property`, keeping the rest of the file. A file that
+    // does not exist yet also gets `ai-shortcut = "Ctrl+Space"`.
     [[nodiscard]] std::expected<void, ConfigError> set(Property property, std::string_view value);
 
 private:
@@ -195,6 +220,7 @@ private:
     // Indexed by `Property`.
     std::array<std::optional<Setting>, kAllProperties.size()> settings_;
     std::optional<ben::shell::Rgb> hint_color_;
+    bool exists_ = false;
 };
 
 } // namespace ben::app

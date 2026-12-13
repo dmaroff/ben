@@ -66,15 +66,15 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 | Feature | Status |
 |---|---|
 | Ben Setup (first run) | Implemented: on the first launch in a terminal, choose the provider (Anthropic), enter your API key, choose a model from those your key may use, and test it before anything is saved. See [Getting started](#getting-started) |
-| Configuration (`~/.config/ben/settings.toml`) | Implemented: `ben --help`, and `ben get` and `ben set` for `provider`, `default-model` and `api-key` (kept in the OS credential store). Checked at launch |
-| Machine fingerprint | Implemented and inspectable with `ben fingerprint`; not sent anywhere yet, as requests with the AI shortcut are not implemented |
+| Configuration (`~/.config/ben/settings.toml`) | Implemented: `ben --help`, and `ben get` and `ben set` for `provider`, `default-model`, `ai-shortcut` and `api-key` (kept in the OS credential store). Required settings are checked at launch |
+| Machine fingerprint | Implemented and inspectable with `ben fingerprint`; sent only with a request made with the AI shortcut |
 | Changing the model while Ben runs | Implemented: `Alt+M` at the Bash prompt shows the current provider and model, and lets you choose another. See [Changing the model](#changing-the-model) |
 | Bash running inside Ben, with resizing and full-screen programs | Implemented: `ben` checks its settings, then starts Bash in a pseudo-terminal |
 | Reading and replacing the shell's command line | Implemented inside the shell session (authenticated with a per-session token); not used yet, because placing a command is off |
 | Local session database | Implemented, not yet connected |
 | Local text embeddings | Implemented, not yet connected |
 | Command history and output capture | Planned |
-| Commands from plain words with `Ctrl+Space`, placed on the command line, `Alt+Up` and `Alt+Down` to cycle | Planned: the next work. The keys have been checked in several terminals |
+| Commands from plain words with `Ctrl+Space`, placed on the command line, `Alt+Up` and `Alt+Down` to cycle | In progress: `Ctrl+Space` (or `Alt+Enter`, if configured) sends the line and the fingerprint, and Ben checks the reply. Nothing is placed on the line yet, and there is no progress indicator; the bell rings when no command can be offered |
 | AI integration | Implemented: Anthropic, used by Ben Setup and the Chat preview |
 | Chat preview (deferred) | Ben's earlier, separate chat screen, off unless turned on. Kept in the code, but no longer the direction. See [The Chat preview (deferred)](#the-chat-preview-deferred) |
 | Command history, troubleshooting with it, scripts | Deferred |
@@ -115,9 +115,9 @@ Ben Setup needs a terminal. Without one, for example in a script, `ben` lists wh
 
 ## Settings
 
-`ben --help` lists Ben's commands. `ben get <property>` prints a saved setting, or `<Not Set>`, and `ben set <property> [value]` saves one in `$XDG_CONFIG_HOME/ben/settings.toml`, by default `~/.config/ben/settings.toml`, asking for the value if you leave it out. The file and its directories are created on the first save. The properties are `provider` (`anthropic`, or `local`, a stand-in for testing that needs no API key), `default-model` and `api-key`. `ben get api-key` never shows the key: it prints `<Not Set>`, or `<Set>` with the key's last four characters, such as `<Set> (ends in a7K2)`, so you can tell which key is saved.
+`ben --help` lists Ben's commands. `ben get <property>` prints a saved setting, or `<Not Set>`, and `ben set <property> [value]` saves one in `$XDG_CONFIG_HOME/ben/settings.toml`, by default `~/.config/ben/settings.toml`, asking for the value if you leave it out. The file and its directories are created on the first save. The properties are `provider` (`anthropic`, or `local`, a stand-in for testing that needs no API key), `default-model`, `ai-shortcut` (`Ctrl+Space` or `Alt+Enter`) and `api-key`. `ben get api-key` never shows the key: it prints `<Not Set>`, or `<Set>` with the key's last four characters, such as `<Set> (ends in a7K2)`, so you can tell which key is saved.
 
-**Required and optional settings (planned with the AI shortcut).** `provider`, `default-model` and `ai-shortcut` must be in `settings.toml`, and the API key in the credential store unless the provider is `local`. Ben does not start while one is missing or invalid, and nothing stands in for it: Ben names the setting and the command that fixes it, such as `ben set ai-shortcut Ctrl+Space`. New settings files get `ai-shortcut = "Ctrl+Space"` automatically; existing files are never changed for you. `ben --help`, `ben get`, `ben set` and `ben fingerprint` always work, so you can inspect and repair the file. The prompt mark's colour below is optional.
+**Required and optional settings.** `provider`, `default-model` and `ai-shortcut` must be in `settings.toml`, and the API key in the credential store unless the provider is `local`. Ben does not start while one is missing or invalid, and nothing stands in for it: Ben names the setting and the command that fixes it, such as `ben set ai-shortcut Ctrl+Space`. New settings files get `ai-shortcut = "Ctrl+Space"` automatically; existing files are never changed for you. `ben --help`, `ben get`, `ben set` and `ben fingerprint` always work, so you can inspect and repair the file. The prompt mark's colour below is optional.
 
 While Ben is running, a small `β` in front of your Bash prompt shows that the shell runs inside Ben. Where your locale cannot show `β`, Ben shows `-B` instead. Its colour can be changed in `settings.toml`:
 
@@ -146,12 +146,12 @@ The box is drawn on a screen of its own, so your shell's screen is hidden while 
 | Key | Where | What it does | Status |
 |---|---|---|---|
 | `Enter` | Bash prompt | Bash runs the line, as always | |
-| `Ctrl+Space` | Bash prompt | Sends the line to the AI as a request for a command; Bash never sees it | Planned |
+| `Ctrl+Space` | Bash prompt | Sends the line to the AI as a request for a command; Bash never sees it, and the line is never run | Partly implemented: the reply is checked but not yet placed |
 | `Alt+Down` / `Alt+Up` | While `Suggestion n of m` is shown | Next or previous suggestion, wrapping round | Planned |
 | `Alt+M` | Bash prompt | Shows or changes the AI model | Implemented |
 | `Ctrl+]` | Bash prompt, with `BEN_CHAT_PREVIEW=1` | Opens the deferred Chat preview | Deferred |
 
-While a program is running, every one of these keys goes to the program. If you have bound one of them yourself in bash, your binding is kept, and Ben tells you that its feature is unavailable. Some input methods, `tmux` setups and macOS use `Ctrl+Space` themselves; if it does nothing, see the planned `ai-shortcut` setting in [ARCHITECTURE.md](ARCHITECTURE.md#configuration). On macOS, the Alt keys will need "Use Option as Meta".
+While a program is running, every one of these keys goes to the program. If you have bound one of them yourself in bash, your binding is kept, and Ben tells you that its feature is unavailable. Some input methods, `tmux` setups and macOS use `Ctrl+Space` themselves; if it does nothing, run `ben set ai-shortcut Alt+Enter` to use `Alt+Enter` instead. On macOS, the Alt keys will need "Use Option as Meta".
 
 ## The Chat preview (deferred)
 

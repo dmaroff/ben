@@ -20,6 +20,7 @@ add_library(ben-shell STATIC
     src/signal_watcher.cpp
     src/stop_signal.cpp
     src/suggestions.cpp
+    src/request_line.cpp
     src/terminal.cpp
     src/readline/filter.cpp
     src/readline/activation.cpp
@@ -85,6 +86,7 @@ add_executable(ben-shell-tests
     tests/platform_facts_test.cpp
     tests/version_report_test.cpp
     tests/suggestions_test.cpp
+    tests/request_line_test.cpp
 )
 # The tests also cover the private parts, such as the message filter.
 target_include_directories(ben-shell-tests PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)

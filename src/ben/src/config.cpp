@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -63,15 +64,15 @@ private:
     int descriptor_;
 };
 
-// The whole file, or an empty text if it does not exist.
-std::expected<std::string, std::error_code> read_file(const std::filesystem::path& path)
+// The whole file, or nothing if it does not exist.
+std::expected<std::optional<std::string>, std::error_code> read_file(const std::filesystem::path& path)
 {
     Descriptor file(::open(path.c_str(), O_RDONLY | O_CLOEXEC));
     if (file.get() < 0)
     {
         if (errno == ENOENT)
         {
-            return std::string();
+            return std::nullopt;
         }
         return std::unexpected(last_error());
     }
@@ -94,6 +95,50 @@ std::expected<std::string, std::error_code> read_file(const std::filesystem::pat
         }
         text.append(buffer, static_cast<std::size_t>(count));
     }
+}
+
+// `text` in lower case, for the ASCII letters.
+std::string ascii_lower(std::string_view text)
+{
+    std::string lower(text);
+    for (char& character : lower)
+    {
+        if (character >= 'A' && character <= 'Z')
+        {
+            character = static_cast<char>(character - 'A' + 'a');
+        }
+    }
+    return lower;
+}
+
+// `Ctrl+Space` or `Alt+Enter`, spelled in any case, with any spaces next to the `+`.
+std::optional<ben::shell::AiShortcut> parse_ai_shortcut(std::string_view text)
+{
+    const std::size_t plus = text.find('+');
+    if (plus == std::string_view::npos)
+    {
+        return std::nullopt;
+    }
+    std::string_view modifier = text.substr(0, plus);
+    std::string_view key = text.substr(plus + 1);
+    while (modifier.ends_with(' '))
+    {
+        modifier.remove_suffix(1);
+    }
+    while (key.starts_with(' '))
+    {
+        key.remove_prefix(1);
+    }
+    const std::string combination = ascii_lower(modifier) + "+" + ascii_lower(key);
+    if (combination == "ctrl+space")
+    {
+        return ben::shell::AiShortcut::CtrlSpace;
+    }
+    if (combination == "alt+enter")
+    {
+        return ben::shell::AiShortcut::AltEnter;
+    }
+    return std::nullopt;
 }
 
 bool write_all(int descriptor, std::string_view text)
@@ -249,6 +294,8 @@ std::string_view name(Property property)
             return "provider";
         case Property::DefaultModel:
             return "default-model";
+        case Property::AiShortcut:
+            return "ai-shortcut";
     }
     std::unreachable();
 }
@@ -281,8 +328,34 @@ std::expected<void, std::string> check(Property property, std::string_view value
                 return {};
             }
             return std::unexpected("`default-model` may hold only letters, digits, `-`, `.` and `_`");
+        case Property::AiShortcut:
+            if (parse_ai_shortcut(value))
+            {
+                return {};
+            }
+            return std::unexpected("`ai-shortcut` must be `Ctrl+Space` or `Alt+Enter`");
     }
     std::unreachable();
+}
+
+std::optional<std::string> normalized(Property property, std::string_view value)
+{
+    if (!check(property, value))
+    {
+        return std::nullopt;
+    }
+    if (property != Property::AiShortcut)
+    {
+        return std::string(value);
+    }
+    std::ostringstream text;
+    text << *parse_ai_shortcut(value);
+    return text.str();
+}
+
+std::optional<ben::shell::AiShortcut> ai_shortcut_from(std::string_view value)
+{
+    return parse_ai_shortcut(value);
 }
 
 std::string property_names()
@@ -370,17 +443,26 @@ std::expected<std::filesystem::path, ConfigError> default_config_path()
 
 std::expected<ConfigFile, ConfigError> ConfigFile::load(const std::filesystem::path& path)
 {
-    std::expected<std::string, std::error_code> text = read_file(path);
+    std::expected<std::optional<std::string>, std::error_code> text = read_file(path);
     if (!text)
     {
         return std::unexpected(config_error::Io{.path = path, .error = text.error()});
     }
+    if (!*text)
+    {
+        return parse(path, std::string());
+    }
     // Checked before TOML: a file that is not UTF-8 is a read error, not a syntax error.
-    if (!ben::ai::is_valid_utf8(*text))
+    if (!ben::ai::is_valid_utf8(**text))
     {
         return std::unexpected(config_error::Encoding{.path = path});
     }
-    return parse(path, std::move(*text));
+    std::expected<ConfigFile, ConfigError> file = parse(path, std::move(**text));
+    if (file)
+    {
+        file->exists_ = true;
+    }
+    return file;
 }
 
 std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::path& path, std::string text)
@@ -457,7 +539,7 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::
             return invalid(valid.error());
         }
         file.settings_.at(std::to_underlying(*property)) = Setting{
-            .value = value->get(),
+            .value = *normalized(*property, value->get()),
             .begin = byte_offset(text, starts, value->source().begin),
             .end = byte_offset(text, starts, value->source().end),
         };
@@ -484,16 +566,26 @@ std::expected<void, ConfigError> ConfigFile::set(Property property, std::string_
         return std::unexpected(config_error::Value{.message = valid.error()});
     }
     // Checked again as a whole file, so a save can never write one that will not load.
-    std::expected<ConfigFile, ConfigError> updated = parse(path_, edited(property, value));
+    std::expected<ConfigFile, ConfigError> updated = parse(path_, edited(property, *normalized(property, value)));
     if (!updated)
     {
         return std::unexpected(updated.error());
+    }
+    // A new file always names the AI shortcut (D-39).
+    if (!exists_ && !updated->get(Property::AiShortcut))
+    {
+        updated = parse(path_, updated->edited(Property::AiShortcut, kDefaultAiShortcut));
+        if (!updated)
+        {
+            return std::unexpected(updated.error());
+        }
     }
     if (auto saved = save(updated->text_); !saved)
     {
         return saved;
     }
     *this = std::move(*updated);
+    exists_ = true;
     return {};
 }
 
@@ -522,7 +614,7 @@ std::string ConfigFile::edited(Property property, std::string_view value) const
         after_last = text.size();
     }
 
-    // Checked values hold only letters, digits and `-._`, so they need no escaping.
+    // Saved values hold only letters, digits and `-._+`, so they need no escaping.
     const std::string quoted = std::format("\"{}\"", value);
     if (const std::optional<Setting>& setting = settings_.at(std::to_underlying(property)))
     {

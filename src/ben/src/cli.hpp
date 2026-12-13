@@ -1,12 +1,14 @@
 // Ben's command line: `ben`, `ben get <property>`, `ben set <property> [value]`,
 // `ben fingerprint` and `ben --help`. Private to the `ben` program.
 //
-// Only plain `ben` will start bash, and only once it is set up (CFG-1): with a setting
-// missing, it runs Ben Setup on a terminal (setup.hpp), or otherwise names what is missing.
-// The others work whatever the state of the settings, and `--help` and `fingerprint` never
-// read them.
+// Only plain `ben` will start bash, and only once every required setting is in place and
+// valid (CFG-1, D-39): `provider`, `default-model`, `ai-shortcut`, and the API key unless the
+// provider is `local`. Nothing missing is taken to have a default. With a setting missing,
+// plain `ben` runs Ben Setup on a terminal (setup.hpp), or otherwise names what is missing;
+// an existing file without `ai-shortcut` is reported first, even on a terminal. The others
+// work whatever the state of the settings, and `--help` and `fingerprint` never read them.
 //
-// `provider` and `default-model` are kept in the settings file (config.hpp). `api-key` is
+// `provider`, `default-model` and `ai-shortcut` are kept in the settings file (config.hpp). `api-key` is
 // kept in the OS credential store (CFG-5): it is typed only at a prompt that does not show
 // it, never given on the command line, and `get` only says whether it is set.
 
@@ -42,33 +44,46 @@ inline constexpr std::string_view kHelp =
     "  ben                          Start a Bash session with Ben. The first time, Ben Setup\n"
     "                               asks for the provider, API key and model.\n"
     "  ben get <property>           Print a saved setting, or <Not Set>.\n"
-    "  ben set <property> [value]   Save a setting.\n"
-    "  ben set <property>           Save a setting without a value, Ben asks for it (useful for sensitive "
-    "information).\n"
+    "  ben set <property> [value]   Save a setting. Without a value, Ben asks for it (useful\n"
+    "                               for sensitive information).\n"
     "  ben fingerprint              Print the machine details sent with each AI request.\n"
     "  ben --help                   Show this help.\n"
     "\n"
-    "Properties:\n"
-    "  provider        Who answers in Chat: anthropic, or local (a stand-in for testing,\n"
-    "                  which needs no API key).\n"
-    "  default-model   The Anthropic model ID, for example claude-haiku-5-5.\n"
-    "  api-key         Your Anthropic API key, kept in the OS credential store, never in\n"
-    "                  the settings file. `ben set api-key` asks for it without showing\n"
-    "                  what you type. `ben get api-key` prints <Not Set>, or <Set> with\n"
-    "                  the key's last four characters, for example <Set> (ends in a7K2).\n"
+    "Required settings (Ben does not start while one is missing or invalid):\n"
+    "  provider        Who answers: anthropic, or local (a stand-in for testing, which\n"
+    "                  needs no API key). Set with `ben set provider anthropic`.\n"
+    "  default-model   The Anthropic model ID, for example claude-haiku-5-5. Set with\n"
+    "                  `ben set default-model <model-id>`.\n"
+    "  ai-shortcut     The key that turns the request on the Bash line into a command.\n"
+    "                  Set with `ben set ai-shortcut Ctrl+Space`.\n"
+    "  api-key         Your Anthropic API key (not needed for local), kept in the OS\n"
+    "                  credential store, never in the settings file. `ben set api-key`\n"
+    "                  asks for it without showing what you type. `ben get api-key`\n"
+    "                  prints <Not Set>, or <Set> with the key's last four characters,\n"
+    "                  for example <Set> (ends in a7K2).\n"
+    "\n"
+    "Optional settings, edited in the file:\n"
+    "  [appearance] hint_color   The colour of Ben's prompt mark, as #RRGGBB. Default\n"
+    "                            #788A9B.\n"
     "\n"
     "The first time you run `ben` in a terminal, Ben Setup asks you to choose a provider,\n"
     "enter your API key and choose a model, tests them with one short request, and saves\n"
-    "them. Without a terminal, run `ben set api-key` and `ben set default-model <model-id>`\n"
-    "first.\n"
+    "them, with ai-shortcut = \"Ctrl+Space\". Without a terminal, run the `ben set` commands\n"
+    "above first.\n"
     "\n"
     "Settings are saved in $XDG_CONFIG_HOME/ben/settings.toml (TOML), by default\n"
     "~/.config/ben/settings.toml.\n";
 
-// What a launch reports when the key or the model is missing.
+// What a launch reports when the key, the provider or the model is missing.
 inline constexpr std::string_view kKeyNotSet = "API key is not set. Run `ben set api-key` to configure it.";
+inline constexpr std::string_view kProviderNotSet =
+    "provider is not set. Run `ben set provider anthropic` to configure it.";
 inline constexpr std::string_view kModelNotSet =
     "default model is not set. Run `ben set default-model <model-id>` to configure it.";
+
+// What a launch, and Setup before it asks anything, report when the settings file at `path`
+// exists but does not name the AI shortcut (D-39). Two lines; the caller adds `ben: `.
+[[nodiscard]] std::string missing_ai_shortcut(const std::filesystem::path& path);
 
 // The alternatives of `Command`: what the command line asks for.
 namespace command
@@ -133,8 +148,9 @@ using Command = std::variant<
 [[nodiscard]] std::expected<Command, std::string> parse(const std::vector<std::string>& arguments);
 
 // The settings for a launch, or what to tell the user instead: a broken settings file, or
-// each missing setting, with the command that sets it up. The `local` provider needs no
-// key, so the credential store is not read for it.
+// each missing required setting, with the command that sets it up. The key is read only for
+// the `anthropic` provider: `local` needs none, and with no provider there is nothing to
+// know it is for.
 [[nodiscard]] std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_settings(
     const std::expected<std::filesystem::path, ConfigError>& path,
     const KeyStore& store);

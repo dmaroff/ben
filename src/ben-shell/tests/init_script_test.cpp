@@ -9,6 +9,8 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <string>
 #include <thread>
 
 #include "readline/line_access.hpp"
@@ -93,6 +95,43 @@ TEST(InitScript, BindingsWorkInEveryKeymap)
     bash.type("ls -a");
     ASSERT_TRUE(bash.wait_for("ls -a")) << "typed text should be echoed";
     EXPECT_EQ(read(), (std::pair<std::string, std::size_t>{"ls -a", 5})) << "emacs";
+}
+
+// Bash given `shortcut` in `BEN_AI_SHORTCUT`, as Ben gives it, with `bashrc`.
+std::unique_ptr<IntegratedBash> bash_with_shortcut(std::string shortcut, const std::optional<std::string>& bashrc)
+{
+    return std::make_unique<IntegratedBash>(
+        bashrc,
+        [shortcut = std::move(shortcut)](const SessionToken& token, const SessionDir& dir, ChildCommand& command)
+        {
+            command.environment.insert_or_assign("BEN_AI_SHORTCUT", shortcut);
+            ben::shell::testing::deliver_token(token, dir, command);
+        });
+}
+
+TEST(InitScript, AnUnknownAiShortcutBindsNothing)
+{
+    for (const char* shortcut : {"", "Ctrl+Space", "ctrl-]", "alt-m"})
+    {
+        const auto bash = bash_with_shortcut(shortcut, std::nullopt);
+        bash->type("bind -m emacs -X; bind -m vi-insert -X; bind -m vi-command -X; echo listed-$((40+2))\n");
+        ASSERT_TRUE(bash->wait_for("listed-42")) << shortcut;
+        EXPECT_EQ(bash->shown().find("__ben_ask"), std::string::npos) << shortcut << ": " << bash->shown();
+        EXPECT_EQ(bash->shown().find("unavailable"), std::string::npos) << shortcut;
+    }
+}
+
+TEST(InitScript, NothingOfTheAiShortcutIsExportedUnderAutomaticExport)
+{
+    for (const char* shortcut : {"ctrl-space", "alt-enter"})
+    {
+        const auto bash = bash_with_shortcut(shortcut, "set -a\n");
+        bash->type(
+            "[[ $- == *a* ]] && env | grep -c -e '^BASH_FUNC___ben' -e '^__ben' -e '^BEN_AI_SHORTCUT'; echo "
+            "counted-$((40+2))\n");
+        ASSERT_TRUE(bash->wait_for("counted-42")) << shortcut;
+        EXPECT_NE(bash->shown().find("\r0\r\ncounted-42"), std::string::npos) << shortcut << ": " << bash->shown();
+    }
 }
 
 // Defines `dump_environment <name>`, which records what a child process inherits: the output

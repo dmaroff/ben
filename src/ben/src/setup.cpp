@@ -126,6 +126,14 @@ public:
         {
             return std::unexpected(to_string(file.error()));
         }
+        // An existing file is never given a setting it lacks (D-39): the user adds it.
+        const std::optional<std::string_view> shortcut = file->get(Property::AiShortcut);
+        if (file->exists() && !shortcut)
+        {
+            return std::unexpected(missing_ai_shortcut(path_));
+        }
+        // A new file is created with the default when setup saves.
+        ai_shortcut_ = shortcut ? *ai_shortcut_from(*shortcut) : ben::shell::AiShortcut::CtrlSpace;
         hint_color_ = file->hint_color().value_or(ben::shell::kDefaultHintColor);
         if (const std::optional<std::string_view> provider = file->get(Property::Provider))
         {
@@ -387,6 +395,7 @@ private:
                     .model = *model_,
                     .api_key = *key_,
                     .hint_color = hint_color_,
+                    .ai_shortcut = ai_shortcut_,
                 }});
     }
 
@@ -436,6 +445,7 @@ private:
     std::optional<std::string> saved_model_;
     // From the file, which setup does not change.
     ben::shell::Rgb hint_color_ = ben::shell::kDefaultHintColor;
+    ben::shell::AiShortcut ai_shortcut_ = ben::shell::AiShortcut::CtrlSpace;
 
     std::optional<ben::ai::ApiKey> key_;
     // Whether `key_` was typed in this run, rather than the saved key.
@@ -690,21 +700,12 @@ int launch_or_set_up(
         return launch(path, store, start_shell, errors);
     }
     std::expected<ben::shell::ChatSettings, std::vector<std::string>> settings = launch_settings(path, store);
-    // On a terminal the provider must have been chosen: unset, it is not taken to mean
-    // Anthropic, and setup asks.
-    const bool provider_set = ConfigFile::load(*path)
-                                  .transform(
-                                      [](const ConfigFile& file)
-                                      {
-                                          return file.get(Property::Provider).has_value();
-                                      })
-                                  .value_or(false);
-    if (settings && provider_set)
+    if (settings)
     {
         return start_session(*settings, start_shell, errors);
     }
-    // A broken settings file or an unreachable store is reported by setup before it asks
-    // anything.
+    // A broken settings file, an existing one without `ai-shortcut`, or an unreachable store
+    // is reported by setup before it asks anything.
     std::expected<SetupResult, std::string> result = run_setup(*path, store, *setup, messages);
     if (!result)
     {

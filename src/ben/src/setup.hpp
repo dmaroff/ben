@@ -162,9 +162,9 @@ inline constexpr std::string_view kTestQuestion = "Reply with a one-line greetin
 // Plain `ben`. With every setting in place, starts the shell with them and asks Anthropic
 // nothing. With some missing and `setup` given, runs setup instead of listing them, and
 // starts the shell with the settings it tested and saved; cancelled or failed, the shell
-// does not start. Here an unset provider counts as missing, rather than meaning Anthropic.
-// Without `setup` (no terminal), the same as `launch`, where an unset provider still means
-// Anthropic. Setup's progress goes to `messages`; problems go to `errors`. Returns the exit
+// does not start. An existing settings file without `ai-shortcut` is reported before setup
+// asks anything, and setup does not run (D-39). Without `setup` (no terminal), the same as
+// `launch`. Setup's progress goes to `messages`; problems go to `errors`. Returns the exit
 // status: after a signal, 128 plus its number.
 [[nodiscard]] int launch_or_set_up(
     const std::expected<std::filesystem::path, ConfigError>& path,

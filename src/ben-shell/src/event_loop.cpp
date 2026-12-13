@@ -186,6 +186,11 @@ void Core::set_assistant(Assistant assistant)
     assistant_.emplace(assistant);
 }
 
+void Core::set_ai_shortcut(AiShortcut shortcut)
+{
+    handoff_.set_ai_shortcut(shortcut);
+}
+
 void Core::set_model_session(ModelSession session)
 {
     model_session_.emplace(std::move(session));
@@ -259,6 +264,10 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             else if (auto* reply = std::get_if<event::Reply>(&event))
             {
                 handled = handle_reply(std::move(*reply));
+            }
+            else if (auto* command_reply = std::get_if<event::CommandReply>(&event))
+            {
+                handled = handle_command_reply(std::move(*command_reply));
             }
             else if (auto* listed = std::get_if<event::ModelsListed>(&event))
             {
@@ -353,6 +362,14 @@ std::expected<void, IoError> Core::handle_input(std::string_view bytes)
 
 std::expected<void, IoError> Core::shell_input(std::string_view bytes)
 {
+    if (pending_ask_)
+    {
+        // Discarded, Enter included: never forwarded, and never replayed (ASK-6). The paste
+        // state still follows the input, so a paste that ends meanwhile is not taken as one
+        // still going on.
+        paste_.observe(bytes);
+        return {};
+    }
     const bool at_prompt = prompt_state_ == readline::PromptState::AtPrompt;
     readline::InputDecision decision = handoff_.input(bytes, paste_, at_prompt, readline::Clock::now());
     if (!decision.forward.empty())
@@ -380,6 +397,11 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
     {
         return removed;
     }
+    if (chat->target == readline::Target::Ask)
+    {
+        // The bytes held after the shortcut are dropped (ASK-6).
+        return start_ask(*chat->line);
+    }
     if (chat->target == readline::Target::ModelDialog)
     {
         model_dialog_at_line_end_ = chat->at_line_end;
@@ -399,6 +421,82 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
         return close_chat();
     }
     return draw_chat();
+}
+
+std::expected<void, IoError> Core::start_ask(const std::string& line)
+{
+    if (const std::expected<void, RequestLineError> checked = check_request_line(line); !checked)
+    {
+        ask_outcome_ = ask_outcome::Refused{.error = checked.error()};
+        return write_screen(kBell);
+    }
+    if (!assistant_)
+    {
+        ask_outcome_ = ask_outcome::Failed{.message = "no provider is configured"};
+        return write_screen(kBell);
+    }
+    const std::uint64_t id = ++last_ask_;
+    // As for a question: the provider object, which outlives the session, and a new worker
+    // only once the previous reply has arrived, so assigning it joins a finished thread.
+    const ai::Provider& provider = *assistant_->provider;
+    EventQueue& replies = assistant_->replies;
+    try
+    {
+        ask_worker_ = std::jthread(
+            [&provider, &replies, id, request = ai::CommandRequest(line, fingerprint_)]() mutable
+            {
+                ai::CommandReplyResult result =
+                    std::unexpected(ai::ProviderError{.message = "the request ended unexpectedly"});
+                try
+                {
+                    // Only the line, unchanged, and the fingerprint (ASK-3).
+                    result = provider.generate_commands(std::move(request));
+                }
+                catch (...)
+                {
+                    // An exception must not leave the thread, which would end the program.
+                    // A reply is still sent, or keys would be discarded for good.
+                }
+                // Fails if the queue was closed: the core has ended meanwhile.
+                replies.push(event::CommandReply{.id = id, .result = std::move(result)});
+            });
+    }
+    catch (const std::system_error& error)
+    {
+        ask_outcome_ = ask_outcome::Failed{.message = error.what()};
+        return write_screen(kBell);
+    }
+    pending_ask_ = id;
+    return {};
+}
+
+std::expected<void, IoError> Core::handle_command_reply(event::CommandReply reply)
+{
+    if (pending_ask_ != reply.id)
+    {
+        return {};
+    }
+    pending_ask_.reset();
+    if (!reply.result)
+    {
+        ask_outcome_ = ask_outcome::Failed{.message = std::move(reply.result.error().message)};
+        return write_screen(kBell);
+    }
+    if (auto* unable = std::get_if<ai::command_reply::Unable>(&reply.result->outcome))
+    {
+        ask_outcome_ = ask_outcome::Unable{.reason = std::move(unable->reason)};
+        return write_screen(kBell);
+    }
+    // The line stays as the user typed it, whatever the reply: nothing is placed yet.
+    std::vector<Suggestion> suggestions =
+        placeable_suggestions(std::get<ai::command_reply::Success>(reply.result->outcome));
+    const bool none = suggestions.empty();
+    ask_outcome_ = ask_outcome::Suggested{.suggestions = std::move(suggestions)};
+    if (none)
+    {
+        return write_screen(kBell);
+    }
+    return {};
 }
 
 void Core::send_question()
@@ -699,6 +797,10 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
     if (const std::optional<readline::ShellMessage> message = readline::parse_shell_message(*authenticated))
     {
         prompt_state_ = readline::state_after(*message);
+        if (*message == readline::ShellMessage::Prompt)
+        {
+            handoff_.prompt_shown();
+        }
         if (*message == readline::ShellMessage::Start)
         {
             if (std::optional<readline::Resolution> resolution = handoff_.command_started())
@@ -711,6 +813,10 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         const std::optional<readline::ActivationMessage> activation =
             readline::parse_activation_message(*authenticated))
     {
+        if (std::holds_alternative<readline::activation_message::AskConflict>(*activation))
+        {
+            ask_conflict_ = true;
+        }
         readline::MessageDecision decision = handoff_.message(*activation, readline::Clock::now());
         std::optional<readline::Resolution> resolution = std::move(decision.resolution);
         if (decision.answer && !line_access_.send_answer(token_, *decision.answer))

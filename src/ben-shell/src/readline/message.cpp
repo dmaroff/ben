@@ -51,6 +51,18 @@ std::optional<char> decode_pair(char first, char second)
 // The bytes that `hex` encodes, two characters each, if they are valid UTF-8.
 std::optional<std::string> decode_hex(std::string_view hex)
 {
+    std::optional<std::string> bytes = decode_hex_bytes(hex);
+    if (!bytes || !ben::ai::is_valid_utf8(*bytes))
+    {
+        return std::nullopt;
+    }
+    return bytes;
+}
+
+} // namespace
+
+std::optional<std::string> decode_hex_bytes(std::string_view hex)
+{
     if (hex.size() % 2 != 0)
     {
         return std::nullopt;
@@ -66,14 +78,8 @@ std::optional<std::string> decode_hex(std::string_view hex)
         }
         bytes.push_back(*byte);
     }
-    if (!ben::ai::is_valid_utf8(bytes))
-    {
-        return std::nullopt;
-    }
     return bytes;
 }
-
-} // namespace
 
 std::optional<std::uint64_t> parse_decimal(std::string_view text)
 {

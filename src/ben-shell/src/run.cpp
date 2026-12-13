@@ -58,9 +58,9 @@ private:
     const StopSignal& stop_;
 };
 
-// Who answers Chat's questions in this session: nobody unless the preview is on, then the
+// Who answers the AI shortcut's requests, and Chat's questions when the preview is on: the
 // provider the settings name. It is created before the event queue and the core, so it
-// outlives both, and the core's worker with them.
+// outlives both, and the core's workers with them.
 //
 // A model chosen in the model dialog gets a provider of its own. The ones it replaces are
 // kept until the session ends, so a question sent before the change finishes with the
@@ -68,12 +68,8 @@ private:
 class SessionProvider
 {
 public:
-    SessionProvider(const ChatSettings& settings, bool chat_preview) : api_key_(settings.api_key)
+    explicit SessionProvider(const ChatSettings& settings) : api_key_(settings.api_key)
     {
-        if (!chat_preview)
-        {
-            return;
-        }
         if (settings.provider == ChatProvider::Local)
         {
             local_.emplace();
@@ -87,7 +83,7 @@ public:
     SessionProvider(const SessionProvider&) = delete;
     SessionProvider& operator=(const SessionProvider&) = delete;
 
-    // The provider, if Chat has one.
+    // The current provider.
     [[nodiscard]] const ai::Provider* get() const
     {
         if (!anthropic_.empty())
@@ -101,7 +97,7 @@ public:
         return nullptr;
     }
 
-    // Ends a request in progress, so the core's worker returns promptly. The local stand-in
+    // Ends a request in progress, so the core's workers return promptly. The local stand-in
     // has nothing to stop: it answers after its one-second pause.
     void stop()
     {
@@ -111,8 +107,8 @@ public:
         }
     }
 
-    // A provider for `model`, which answers from now on; null when Chat asks nobody, or only
-    // the local stand-in, which has no model.
+    // A provider for `model`, which answers from now on; null for the local stand-in, which
+    // has no model.
     [[nodiscard]] const ai::Provider* use_model(const std::string& model)
     {
         if (anthropic_.empty())
@@ -126,7 +122,7 @@ public:
 private:
     std::optional<ai::ApiKey> api_key_;
     std::optional<ai::LocalStandIn> local_;
-    // The current provider last. Not moved, as the core's worker may be using any of them.
+    // The current provider last. Not moved, as the core's workers may be using any of them.
     std::vector<std::unique_ptr<ai::AnthropicProvider>> anthropic_;
 };
 
@@ -195,10 +191,9 @@ std::expected<bool, std::string> relay(
     SessionToken token,
     const std::filesystem::path& pipe,
     const ChatSettings& settings,
-    const ModelEditing& editing,
-    bool chat_preview)
+    const ModelEditing& editing)
 {
-    SessionProvider provider(settings, chat_preview);
+    SessionProvider provider(settings);
     std::expected<PtyWriter, IoError> pty_input = PtyWriter::start(session.master());
     if (!pty_input)
     {
@@ -212,12 +207,13 @@ std::expected<bool, std::string> relay(
     EventQueue events(kEventCapacity);
     // The token now lives only in the core, inside `LineAccess`'s requests.
     Core core(std::move(*pty_input), STDOUT_FILENO, std::move(token), readline::LineAccess(pipe));
-    // Chat's questions are answered by the chosen provider, on the core's worker. Its replies
-    // come back through the same queue as everything else.
+    // The AI shortcut's requests, and Chat's questions, are answered by the chosen provider,
+    // on the core's workers. Its replies come back through the same queue as everything else.
     if (const ai::Provider* chosen = provider.get())
     {
         core.set_assistant(Assistant{.provider = chosen, .replies = events});
     }
+    core.set_ai_shortcut(settings.ai_shortcut);
     core.set_model_session(
         ModelSession{
             .settings = settings,
@@ -338,8 +334,7 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
         std::cerr << "ben: window resizing is unavailable: " << watcher.error().message << std::endl;
     }
 
-    std::expected<bool, std::string> at_line_start =
-        relay(*session, std::move(*token), *pipe, settings, editing, chat_preview);
+    std::expected<bool, std::string> at_line_start = relay(*session, std::move(*token), *pipe, settings, editing);
     if (!at_line_start)
     {
         return std::unexpected(at_line_start.error());

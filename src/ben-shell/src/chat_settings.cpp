@@ -18,6 +18,18 @@ std::ostream& operator<<(std::ostream& stream, ChatProvider provider)
     std::unreachable();
 }
 
+std::ostream& operator<<(std::ostream& stream, AiShortcut shortcut)
+{
+    switch (shortcut)
+    {
+        case AiShortcut::CtrlSpace:
+            return stream << "Ctrl+Space";
+        case AiShortcut::AltEnter:
+            return stream << "Alt+Enter";
+    }
+    std::unreachable();
+}
+
 std::ostream& operator<<(std::ostream& stream, const ChatSettings& settings)
 {
     // Model IDs are checked before they are saved, so quoting them needs no escaping.

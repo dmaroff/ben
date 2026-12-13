@@ -24,7 +24,7 @@ template <class... Lambdas> struct Overloaded : Lambdas...
 
 // The property names, for messages. Unlike `property_names()`, it includes `api-key`,
 // which is not kept in the settings file.
-constexpr std::string_view kPropertyNames = "provider, default-model, api-key";
+constexpr std::string_view kPropertyNames = "provider, default-model, ai-shortcut, api-key";
 
 constexpr std::string_view kNotSet = "<Not Set>";
 constexpr std::string_view kCancelled = "cancelled; nothing was saved.";
@@ -192,10 +192,15 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
     }
 
     std::vector<std::string> problems;
+    const std::optional<std::string_view> provider = file->get(Property::Provider);
+    if (!provider)
+    {
+        problems.emplace_back(kProviderNotSet);
+    }
     // The local stand-in sends nothing, so it needs no key, and the store is not read.
-    const bool local = file->get(Property::Provider) == "local";
+    const bool local = provider == "local";
     std::optional<ben::ai::ApiKey> key;
-    if (!local)
+    if (provider == "anthropic")
     {
         std::expected<std::optional<ben::ai::ApiKey>, StoreError> api_key = store.get();
         if (!api_key)
@@ -217,6 +222,11 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
     {
         problems.emplace_back(kModelNotSet);
     }
+    const std::optional<std::string_view> shortcut = file->get(Property::AiShortcut);
+    if (!shortcut)
+    {
+        problems.push_back(missing_ai_shortcut(*path));
+    }
     if (!problems.empty())
     {
         return std::unexpected(std::move(problems));
@@ -227,7 +237,16 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
         .model = std::string(*model),
         .api_key = std::move(key),
         .hint_color = file->hint_color().value_or(ben::shell::kDefaultHintColor),
+        // Checked when the file was read.
+        .ai_shortcut = *ai_shortcut_from(*shortcut),
     };
+}
+
+std::string missing_ai_shortcut(const std::filesystem::path& path)
+{
+    return std::format(
+        "{}: the required setting `{}` is missing.\nRun `ben set {} {}` to add it.", path.string(),
+        name(Property::AiShortcut), name(Property::AiShortcut), kDefaultAiShortcut);
 }
 
 int launch(

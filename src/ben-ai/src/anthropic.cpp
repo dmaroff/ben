@@ -534,8 +534,9 @@ json command_schema()
                          })},
              {"description", json::object({
                                  {"type", "string"},
-                                 {"description", "A short phrase saying what the command does. For an alternative, "
-                                                 "say what makes it useful compared with the first."},
+                                 {"description", "A short phrase saying what the command does, at most 256 "
+                                                 "characters. For an alternative, say what makes it useful compared "
+                                                 "with the first."},
                              })},
          })},
         {"required", json::array({"command", "description"})},
@@ -584,9 +585,22 @@ bool has_only(const json& value, std::initializer_list<std::string_view> allowed
     return true;
 }
 
+// The characters (code points) of `text`, which is valid UTF-8, as JSON strings are once
+// parsed: every byte that does not continue a character starts one.
+std::size_t character_count(std::string_view text)
+{
+    return static_cast<std::size_t>(std::ranges::count_if(
+        text,
+        [](char byte)
+        {
+            return (static_cast<unsigned char>(byte) & 0xC0) != 0x80;
+        }));
+}
+
 // The command-generation reply in its JSON text, checked against the schema (AIR-5): the
 // status; on success one to `kMaxCommandSuggestions` commands, each with a command and a
-// description that are not blank, and no reason; on unable no commands and a reason that is
+// description that are not blank, the description at most `kMaxCommandDescriptionCharacters`
+// characters, and no reason; on unable no commands and a reason that is
 // not blank. Anything else, including a field the schema does not name, is refused whole.
 // The commands themselves are not judged here: `CommandLine` checks them before placement.
 std::expected<CommandOutcome, std::string> parse_command_reply(std::string_view text)
@@ -626,7 +640,7 @@ std::expected<CommandOutcome, std::string> parse_command_reply(std::string_view 
         const std::optional<std::string_view> command = string_member(entry, "command");
         const std::optional<std::string_view> description = string_member(entry, "description");
         if (!has_only(entry, {"command", "description"}) || !command || !description || trim(*command).empty() ||
-            trim(*description).empty())
+            trim(*description).empty() || character_count(*description) > kMaxCommandDescriptionCharacters)
         {
             return unexpected();
         }

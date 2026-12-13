@@ -1,7 +1,15 @@
 // The activation keys and their handoff from bash to Ben (ARCHITECTURE.md, "Execution
-// Capture" and "Model dialog"). `Ctrl+]` opens the Chat preview, and is bound only on
-// request; Alt+M (`ESC m`) opens the model dialog, and is bound unless the user has their own
-// binding.
+// Capture", "Model dialog" and "Inline assistance"). `Ctrl+]` opens the Chat preview, and is
+// bound only on request; Alt+M (`ESC m`) opens the model dialog, and is bound unless the user
+// has their own binding. The AI shortcut sends the line as a request for a command.
+//
+// The AI shortcut, Ctrl+Space (NUL) or, when configured, Alt+Enter (`ESC CR` in one read),
+// never reaches bash (D-37). Ben recognizes it itself, at the prompt, outside a paste, once
+// bash has reported its ask binding installed, and forwards `kAskSequence` in its place,
+// which bash binds to its ask handler. After Ben forwards Enter (`CR` or `LF`) outside a
+// paste, it recognizes no AI shortcut until bash's next prompt: a command that starts in the
+// same read must receive the key unchanged, not Ben's sequence. The ask handler's
+// confirmation carries the line, which Ben then checks and sends; the line is never changed.
 //
 // Readline recognizes the key itself, only when it reads it at the prompt, and tells Ben
 // with `activate;id=n`. Bash keeps reading input as soon as its handler returns, so Ben
@@ -26,6 +34,7 @@
 
 #pragma once
 
+#include "ben/shell/chat_settings.hpp"
 #include "readline/prompt.hpp"
 #include "session_token.hpp"
 
@@ -50,11 +59,20 @@ inline constexpr char kActivationKey = '\x1d';
 // Alt+M, which opens the model dialog: `ESC` then this byte, in one read.
 inline constexpr char kModelKey = 'm';
 
+// The byte Ctrl+Space sends.
+inline constexpr char kCtrlSpace = '\0';
+
+// The private key sequence Ben forwards in place of the AI shortcut: `\C-x\C-f`, bound to
+// bash's ask handler. Never typed by the user as such: Ben sends it only for the shortcut.
+inline constexpr std::string_view kAskSequence = "\x18\x06";
+
 // What a confirmed hold opens.
 enum class Target
 {
     Chat,
     ModelDialog,
+    // A command-generation request for the line bash reports.
+    Ask,
 };
 
 // The most input Ben holds while it waits for bash. More is discarded.
@@ -83,6 +101,20 @@ struct ModelAvailable
     bool operator==(const ModelAvailable&) const = default;
 };
 
+// The ask handler is bound to `kAskSequence` and the configured AI shortcut: bash will
+// report it. Sent once, at startup, and only if no binding of the user's was in the way.
+struct AskAvailable
+{
+    bool operator==(const AskAvailable&) const = default;
+};
+
+// The user's Bash configuration binds the AI shortcut, or Ben's private sequence, so bash
+// installed nothing for it. Sent once, at startup.
+struct AskConflict
+{
+    bool operator==(const AskConflict&) const = default;
+};
+
 // Readline read the key at the prompt.
 struct Activate
 {
@@ -96,6 +128,10 @@ struct Focused
     std::uint32_t id = 0;
     // The cursor was at the end of the command line, so nothing of it is below the cursor.
     bool at_line_end = false;
+    // From the ask handler only: the line, as bash holds it, not checked in any way, and the
+    // cursor's byte offset in it before the handler moved the cursor to the end.
+    std::optional<std::string> line = std::nullopt;
+    std::size_t point = 0;
     bool operator==(const Focused&) const = default;
 };
 
@@ -111,13 +147,17 @@ struct Declined
 using ActivationMessage = std::variant<
     activation_message::Available,
     activation_message::ModelAvailable,
+    activation_message::AskAvailable,
+    activation_message::AskConflict,
     activation_message::Activate,
     activation_message::Focused,
     activation_message::Declined>;
 
 // The fields that follow the token, if they are an activation message in its exact form:
-// `activation-available`, `model-activation-available`, or `activate`, `focused` or
-// `declined` with `;id=` and a decimal number. `focused` may end with `;at-end`.
+// `activation-available`, `model-activation-available`, `ask-available`, `ask-conflict`, or
+// `activate`, `focused` or `declined` with `;id=` and a decimal number. `focused` may end
+// with `;at-end`, or with `;line=<hex>;point=<n>` from the ask handler, where the hex is
+// encoded as in a line message and `point` is a decimal number no larger than the line.
 [[nodiscard]] std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPayload& payload);
 
 // Ben's answer to an activation, written to the command pipe after the token.
@@ -167,6 +207,8 @@ struct Granted
     std::string held;
     // Bash's cursor was at the end of the command line.
     bool at_line_end = false;
+    // For `Target::Ask` only, and always then: the line bash reported, unchecked.
+    std::optional<std::string> line = std::nullopt;
     bool operator==(const Granted&) const = default;
 };
 
@@ -211,8 +253,8 @@ public:
 
     // Decides what happens to `bytes`, the next input the user typed, in one read. `paste`
     // follows the input, held or not. A hold starts at an activation key that is outside a
-    // paste, while bash is `at_prompt` and has bound the key: `Ctrl+]`, or `ESC m` within
-    // `bytes`.
+    // paste, while bash is `at_prompt` and has bound the key: `Ctrl+]`, `ESC m` within
+    // `bytes`, or the AI shortcut, which is forwarded as `kAskSequence`.
     [[nodiscard]] InputDecision input(
         std::string_view bytes,
         PasteTracker& paste,
@@ -221,6 +263,19 @@ public:
 
     // Decides what happens after an authenticated activation message.
     [[nodiscard]] MessageDecision message(const ActivationMessage& message, Clock::time_point now);
+
+    // Which key is the AI shortcut. Ctrl+Space unless set.
+    void set_ai_shortcut(AiShortcut shortcut)
+    {
+        ai_shortcut_ = shortcut;
+    }
+
+    // Bash showed its prompt (its `prompt` message): the AI shortcut is recognized again
+    // after Enter.
+    void prompt_shown()
+    {
+        after_enter_ = false;
+    }
 
     // Bash accepted a command line (its `start` message). A hold that had no activation yet
     // ends: the key went past the prompt, to a program or into the queue for the next one.
@@ -262,6 +317,10 @@ private:
     // Whether bash bound each key. Until it says so, the key passes through.
     bool available_ = false;
     bool model_available_ = false;
+    bool ask_available_ = false;
+    AiShortcut ai_shortcut_ = AiShortcut::CtrlSpace;
+    // Enter was forwarded outside a paste, and bash has not shown its prompt since.
+    bool after_enter_ = false;
     std::variant<Idle, Holding, Discarding> state_;
 };
 

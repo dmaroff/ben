@@ -29,6 +29,7 @@ using ben::ai::CommandReplyResult;
 using ben::ai::CommandRequest;
 using ben::ai::CommandSuggestion;
 using ben::ai::HttpRequest;
+using ben::ai::kMaxCommandDescriptionCharacters;
 using ben::ai::kMaxCommandSuggestions;
 using ben::ai::LocalStandIn;
 using ben::ai::MachineFacts;
@@ -116,7 +117,7 @@ const json& expected_schema()
                         },
                         "description": {
                             "type": "string",
-                            "description": "A short phrase saying what the command does. For an alternative, say what makes it useful compared with the first."
+                            "description": "A short phrase saying what the command does, at most 256 characters. For an alternative, say what makes it useful compared with the first."
                         }
                     },
                     "required": ["command", "description"],
@@ -307,6 +308,44 @@ TEST(CommandGeneration, CommandsAreKeptAsUntrustedTextNotJudgedHere)
     const auto* success = std::get_if<command_reply::Success>(&result->outcome);
     ASSERT_NE(success, nullptr);
     EXPECT_EQ(success->commands.at(0).command, hostile);
+}
+
+TEST(CommandGeneration, ADescriptionMayHoldAtMost256Characters)
+{
+    const auto reply = [](const std::string& first, const std::string& second)
+    {
+        return replying(
+            {{"status", "success"},
+             {"commands",
+              json::array(
+                  {{{"command", "ls"}, {"description", first}}, {{"command", "pwd"}, {"description", second}}})}});
+    };
+    // Counted in characters, not bytes: 256 two-byte characters are accepted.
+    const std::string ascii(kMaxCommandDescriptionCharacters, 'd');
+    std::string greek;
+    for (std::size_t index = 0; index < kMaxCommandDescriptionCharacters; ++index)
+    {
+        greek += "\xCE\xB2";
+    }
+    for (const std::string& description : {ascii, greek})
+    {
+        Sent sent;
+        const CommandReplyResult result = generate(provider_with(sent, reply("List", description)));
+        ASSERT_TRUE(result.has_value()) << error_of(result);
+        EXPECT_EQ(std::get<command_reply::Success>(result->outcome).commands.at(1).description, description);
+    }
+    // One more, in any command, refuses the whole reply rather than cutting it.
+    for (const std::string& longer : {ascii + "d", greek + "\xCE\xB2"})
+    {
+        for (const auto& [first, second] :
+             {std::pair(longer, std::string("Show")), std::pair(std::string("List"), longer)})
+        {
+            Sent sent;
+            EXPECT_EQ(
+                error_of(generate(provider_with(sent, reply(first, second)))),
+                "Anthropic's reply was not in the expected form");
+        }
+    }
 }
 
 TEST(CommandGeneration, EveryReplyThatBreaksTheSchemaIsRefusedWhole)

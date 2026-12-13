@@ -6,6 +6,7 @@
 #include <format>
 #include <limits>
 #include <system_error>
+#include <utility>
 
 namespace ben::shell
 {
@@ -76,6 +77,18 @@ std::string hint_style(Rgb color, const ChildCommand& command)
     return "90";
 }
 
+std::string_view ai_shortcut_name(AiShortcut shortcut)
+{
+    switch (shortcut)
+    {
+        case AiShortcut::CtrlSpace:
+            return "ctrl-space";
+        case AiShortcut::AltEnter:
+            return "alt-enter";
+    }
+    std::unreachable();
+}
+
 void bash_environment(ChildCommand& command, const ChatSettings& settings)
 {
     command.environment.erase("BEN_CHAT_PREVIEW");
@@ -113,6 +126,9 @@ ChildCommand bash_command(
         command.environment.erase("BEN_ACTIVATION");
     }
     command.environment.insert_or_assign(std::string(kHintStyleEnvVar), hint_style(settings.hint_color, command));
+    // Always set, so an inherited value never chooses the key.
+    command.environment.insert_or_assign(
+        std::string(kAiShortcutEnvVar), std::string(ai_shortcut_name(settings.ai_shortcut)));
     command.environment.insert_or_assign(std::string(kTokenFileEnvVar), token_file.string());
     return command;
 }

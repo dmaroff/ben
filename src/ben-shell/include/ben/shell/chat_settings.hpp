@@ -1,5 +1,5 @@
-// What Ben was set up with, read before bash starts (CFG-1): who answers Chat, the model,
-// the API key from the OS credential store, and the colour of Ben's prompt mark.
+// What Ben was set up with, read before bash starts (CFG-1): who answers, the model, the API
+// key from the OS credential store, the AI shortcut, and the colour of Ben's prompt mark.
 //
 // Plain data. `run` chooses the provider from them when the Chat preview is on.
 
@@ -24,6 +24,15 @@ enum class ChatProvider
     Local,
 };
 
+// The key that sends the Bash line for command generation (`ai-shortcut`, CFG-10, D-38).
+enum class AiShortcut
+{
+    // NUL, one byte. The default written into new settings files.
+    CtrlSpace,
+    // `ESC CR` in one read, only when configured, with the limits ARCHITECTURE.md lists.
+    AltEnter,
+};
+
 // A colour: red, green and blue, 0 to 255 each.
 struct Rgb
 {
@@ -45,10 +54,16 @@ struct ChatSettings
     std::optional<ben::ai::ApiKey> api_key;
     // The colour of the mark Ben puts in front of the prompt (`[appearance] hint_color`).
     Rgb hint_color = kDefaultHintColor;
+    // Read from the settings file, where it is required (D-39). The initializer only keeps
+    // the aggregate complete: no setting is ever filled in from it.
+    AiShortcut ai_shortcut = AiShortcut::CtrlSpace;
 };
 
 // `Anthropic` or `Local`.
 std::ostream& operator<<(std::ostream& stream, ChatProvider provider);
+
+// `Ctrl+Space` or `Alt+Enter`, as the settings file spells it.
+std::ostream& operator<<(std::ostream& stream, AiShortcut shortcut);
 
 // The settings for diagnostics, with the key hidden:
 // `ChatSettings { provider: Anthropic, model: "claude-haiku-5-5", api_key: ApiKey(hidden) }`,

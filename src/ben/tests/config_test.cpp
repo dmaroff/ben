@@ -131,12 +131,15 @@ TEST(ConfigFile, SetChangesOneKeyAndKeepsTheRestOfTheFile)
     const TestDir dir("set");
     const fs::path path = dir.path() / kConfigFileName;
 
-    // No file: nothing is set.
+    // No file: nothing is set. The new file also names the AI shortcut (D-39).
     auto file = ConfigFile::load(path);
     ASSERT_TRUE(file.has_value());
+    EXPECT_FALSE(file->exists());
     EXPECT_EQ(file->get(Property::Provider), std::nullopt);
     ASSERT_TRUE(file->set(Property::Provider, "local").has_value());
-    EXPECT_EQ(read(path), "provider = \"local\"\n");
+    EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"Ctrl+Space\"\n");
+    EXPECT_TRUE(file->exists());
+    EXPECT_EQ(file->get(Property::AiShortcut), "Ctrl+Space");
 
     // The user's own comment and layout survive a later change.
     write(path, "# Chosen for testing.\nprovider = \"local\"\n");
@@ -413,7 +416,7 @@ TEST(ConfigFile, SavesAFileInTheCurrentDirectory)
     const auto saved = file->set(Property::Provider, "local");
     fs::current_path(previous);
     ASSERT_TRUE(saved.has_value()) << to_string(saved.error());
-    EXPECT_EQ(read(dir.path() / kConfigFileName), "provider = \"local\"\n");
+    EXPECT_EQ(read(dir.path() / kConfigFileName), "provider = \"local\"\nai-shortcut = \"Ctrl+Space\"\n");
 }
 
 TEST(ConfigFile, RefusesToSaveThroughALink)
@@ -478,12 +481,108 @@ TEST(Property, NamesAndChecks)
     EXPECT_EQ(name(Property::DefaultModel), "default-model");
     EXPECT_EQ(property_from_name("default-model"), Property::DefaultModel);
     EXPECT_EQ(property_from_name("api-key"), std::nullopt);
-    EXPECT_EQ(property_names(), "provider, default-model");
+    EXPECT_EQ(name(Property::AiShortcut), "ai-shortcut");
+    EXPECT_EQ(property_from_name("ai-shortcut"), Property::AiShortcut);
+    EXPECT_EQ(property_names(), "provider, default-model, ai-shortcut");
     EXPECT_TRUE(check(Property::Provider, "local").has_value());
     EXPECT_EQ(check(Property::Provider, "Local").error(), "`provider` must be `anthropic` or `local`");
     EXPECT_EQ(
         check(Property::DefaultModel, "a b").error(),
         "`default-model` may hold only letters, digits, `-`, `.` and `_`");
+}
+
+TEST(Property, TheAiShortcutIsCtrlSpaceOrAltEnterInAnyCaseWithSpacesAroundThePlus)
+{
+    const std::pair<std::string_view, std::string_view> accepted[] = {
+        {"Ctrl+Space", "Ctrl+Space"},  {"ctrl+space", "Ctrl+Space"}, {"CTRL + SPACE", "Ctrl+Space"},
+        {"Ctrl +Space", "Ctrl+Space"}, {"Alt+Enter", "Alt+Enter"},   {"alt  +  enter", "Alt+Enter"},
+    };
+    for (const auto& [value, expected] : accepted)
+    {
+        EXPECT_TRUE(check(Property::AiShortcut, value).has_value()) << value;
+        EXPECT_EQ(normalized(Property::AiShortcut, value), expected) << value;
+    }
+    EXPECT_EQ(ai_shortcut_from("ctrl+space"), ben::shell::AiShortcut::CtrlSpace);
+    EXPECT_EQ(ai_shortcut_from("Alt + Enter"), ben::shell::AiShortcut::AltEnter);
+
+    // Only the two supported keys, with nothing around them.
+    for (const std::string_view value :
+         {"", "Ctrl", "Space", "Ctrl+", "+Space", " Ctrl+Space", "Ctrl+Space ", "Ctrl+Space+Alt", "Ctrl-Space",
+          "Ctrl+Enter", "Alt+Space", "Control+Space", "Ctrl+\tSpace", "Ctrl+]", "Alt+M"})
+    {
+        EXPECT_EQ(check(Property::AiShortcut, value).error(), "`ai-shortcut` must be `Ctrl+Space` or `Alt+Enter`")
+            << value;
+        EXPECT_EQ(normalized(Property::AiShortcut, value), std::nullopt) << value;
+        EXPECT_EQ(ai_shortcut_from(value), std::nullopt) << value;
+    }
+    // The other properties are saved as given.
+    EXPECT_EQ(normalized(Property::Provider, "local"), "local");
+    EXPECT_EQ(normalized(Property::Provider, "Local"), std::nullopt);
+}
+
+TEST(ConfigFile, TheAiShortcutIsReadAndSavedNormalized)
+{
+    const TestDir dir("shortcut");
+    const fs::path path = dir.path() / kConfigFileName;
+    write(path, "ai-shortcut = \"alt + enter\" # mine\n");
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    EXPECT_TRUE(file->exists());
+    EXPECT_EQ(file->get(Property::AiShortcut), "Alt+Enter");
+
+    ASSERT_TRUE(file->set(Property::AiShortcut, "CTRL+space").has_value());
+    EXPECT_EQ(read(path), "ai-shortcut = \"Ctrl+Space\" # mine\n");
+    EXPECT_EQ(file->get(Property::AiShortcut), "Ctrl+Space");
+
+    // An invalid value in the file is an error that names the supported keys, and `set`
+    // refuses one before anything is written.
+    write(path, "ai-shortcut = \"Ctrl+]\"\n");
+    const std::string message = load_error(path);
+    EXPECT_EQ(message, path.string() + ": `ai-shortcut` must be `Ctrl+Space` or `Alt+Enter`");
+    write(path, "provider = \"local\"\n");
+    file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    const auto refused = file->set(Property::AiShortcut, "F1");
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(to_string(refused.error()), "`ai-shortcut` must be `Ctrl+Space` or `Alt+Enter`");
+    EXPECT_EQ(read(path), "provider = \"local\"\n");
+}
+
+TEST(ConfigFile, OnlyANewFileGainsTheDefaultAiShortcut)
+{
+    const TestDir dir("new-file");
+    const fs::path path = dir.path() / kConfigFileName;
+
+    // An existing file without it is never given one: the user adds it (D-39).
+    write(path, "provider = \"local\"\n");
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_TRUE(file->set(Property::DefaultModel, "claude-haiku-5-5").has_value());
+    EXPECT_EQ(read(path), "provider = \"local\"\ndefault-model = \"claude-haiku-5-5\"\n");
+
+    // An existing empty file is still an existing file.
+    write(path, "");
+    file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    EXPECT_TRUE(file->exists());
+    ASSERT_TRUE(file->set(Property::Provider, "local").has_value());
+    EXPECT_EQ(read(path), "provider = \"local\"\n");
+
+    // A new file whose first setting is the shortcut holds just that, as chosen.
+    fs::remove(path);
+    file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_TRUE(file->set(Property::AiShortcut, "alt+enter").has_value());
+    EXPECT_EQ(read(path), "ai-shortcut = \"Alt+Enter\"\n");
+
+    // The default is written once: a later save leaves it as it is.
+    fs::remove(path);
+    file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_TRUE(file->set(Property::Provider, "anthropic").has_value());
+    ASSERT_TRUE(file->set(Property::DefaultModel, "claude-haiku-5-5").has_value());
+    EXPECT_EQ(
+        read(path), "provider = \"anthropic\"\nai-shortcut = \"Ctrl+Space\"\ndefault-model = \"claude-haiku-5-5\"\n");
 }
 
 TEST(ConfigFile, ASaveCreatesMissingDirectoriesOnlyTheUserCanUse)
@@ -500,7 +599,7 @@ TEST(ConfigFile, ASaveCreatesMissingDirectoriesOnlyTheUserCanUse)
     const auto saved = file->set(Property::Provider, "local");
     ::umask(previous);
     ASSERT_TRUE(saved.has_value()) << to_string(saved.error());
-    EXPECT_EQ(read(path), "provider = \"local\"\n");
+    EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"Ctrl+Space\"\n");
     EXPECT_EQ(mode_of(dir.path() / ".config"), 0700);
     EXPECT_EQ(mode_of(path.parent_path()), 0700);
     EXPECT_EQ(mode_of(path), 0600);

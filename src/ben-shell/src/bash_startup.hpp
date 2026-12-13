@@ -28,6 +28,13 @@ inline constexpr std::string_view kCommandPipeEnvVar = "BEN_COMMAND_FIFO";
 // parameters: digits and `;`, or empty for no colour.
 inline constexpr std::string_view kHintStyleEnvVar = "BEN_HINT_SGR";
 
+// The environment variable that tells bash which key is the AI shortcut: `ctrl-space` or
+// `alt-enter`. Bash binds its safety binding for that key, and checks it for conflicts.
+inline constexpr std::string_view kAiShortcutEnvVar = "BEN_AI_SHORTCUT";
+
+// The value of `kAiShortcutEnvVar` for `shortcut`.
+[[nodiscard]] std::string_view ai_shortcut_name(AiShortcut shortcut);
+
 // The SGR parameters for `color` on the terminal of `command`, judged from its environment:
 //   - none if `NO_COLOR` is set and not empty, or `TERM` is unset, empty or `dumb`;
 //   - 24-bit colour, `38;2;R;G;B`, if `COLORTERM` is `truecolor` or `24bit`;

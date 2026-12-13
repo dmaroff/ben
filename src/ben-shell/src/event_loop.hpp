@@ -37,6 +37,14 @@
 // destroyed while it answers. Back at the shell, a toast below the prompt confirms the model
 // (see `toast.hpp`); it is removed before anything else is displayed.
 //
+// The AI shortcut at the prompt (D-37) uses the same handoff. Bash's confirmation carries the
+// line, which the core checks (`check_request_line`) and, if it may be sent, sends with the
+// machine fingerprint to the provider's `generate_commands` on a worker thread of its own.
+// From the confirmation until the reply, every key typed is discarded, Enter included, never
+// forwarded or replayed (ASK-6). The line on bash's prompt is never changed: the reply's
+// placeable commands are kept as the ask's outcome, and nothing is placed yet. A line that
+// cannot be sent, an error, `unable`, or no command that passes `CommandLine` rings the bell.
+//
 // A question submitted in Chat goes to the provider on a worker thread, which sends the reply
 // back as an event, so the core never waits for it. One question is answered at a time; a
 // reply that is not for the pending question is ignored. The core owns the worker and joins
@@ -62,7 +70,9 @@
 #include "readline/line_access.hpp"
 #include "readline/message.hpp"
 #include "readline/prompt.hpp"
+#include "request_line.hpp"
 #include "session_token.hpp"
+#include "suggestions.hpp"
 #include "terminal.hpp"
 #include "toast.hpp"
 
@@ -74,6 +84,7 @@
 #include <string>
 #include <thread>
 #include <variant>
+#include <vector>
 
 namespace ben::shell
 {
@@ -109,6 +120,13 @@ struct Reply
     ai::ReplyResult result;
 };
 
+// The provider's answer to the AI shortcut's request `id`, from the core's ask worker.
+struct CommandReply
+{
+    std::uint64_t id = 0;
+    ai::CommandReplyResult result;
+};
+
 // The models for the model dialog's listing `id`, from the core's listing thread.
 struct ModelsListed
 {
@@ -118,7 +136,8 @@ struct ModelsListed
 
 } // namespace event
 
-using Event = std::variant<event::Input, event::Output, event::OutputClosed, event::Reply, event::ModelsListed>;
+using Event = std::
+    variant<event::Input, event::Output, event::OutputClosed, event::Reply, event::CommandReply, event::ModelsListed>;
 using EventQueue = Queue<Event>;
 
 // Starts the thread that reads the keyboard `keyboard` and sends what it reads to `events`.
@@ -162,8 +181,51 @@ struct ShellExited
 // How the last line request ended.
 using LineOutcome = std::variant<line_outcome::Line, line_outcome::TimedOut, line_outcome::ShellExited>;
 
-// What answers Chat's questions: the provider, and the queue its replies come back on. Both
-// are borrowed, and must outlive the core, which joins its worker when it is destroyed.
+// The alternatives of `AskOutcome`.
+namespace ask_outcome
+{
+
+// The line could not be sent; nothing was.
+struct Refused
+{
+    RequestLineError error;
+
+    bool operator==(const Refused&) const = default;
+};
+
+// The request failed: no reply, or one that was refused, cut off or malformed.
+struct Failed
+{
+    std::string message;
+
+    bool operator==(const Failed&) const = default;
+};
+
+// The provider could give no command, and said why.
+struct Unable
+{
+    std::string reason;
+
+    bool operator==(const Unable&) const = default;
+};
+
+// The commands of a successful reply that pass `CommandLine`, best first. Empty when none
+// passes.
+struct Suggested
+{
+    std::vector<Suggestion> suggestions;
+
+    bool operator==(const Suggested&) const = default;
+};
+
+} // namespace ask_outcome
+
+// How the last AI shortcut request ended.
+using AskOutcome = std::variant<ask_outcome::Refused, ask_outcome::Failed, ask_outcome::Unable, ask_outcome::Suggested>;
+
+// What answers Chat's questions and the AI shortcut's requests: the provider, and the queue
+// its replies come back on. Both are borrowed, and must outlive the core, which joins its
+// workers when it is destroyed.
 struct Assistant
 {
     const ai::Provider* provider;
@@ -210,6 +272,9 @@ public:
     // submitted. Call before `run`.
     void set_assistant(Assistant assistant);
 
+    // Which key is the AI shortcut (`ai-shortcut`). Ctrl+Space unless set. Call before `run`.
+    void set_ai_shortcut(AiShortcut shortcut);
+
     // Lets Alt+M show and change the model. Without it, a confirmed Alt+M rings the bell.
     // Call before `run`.
     void set_model_session(ModelSession session);
@@ -245,6 +310,25 @@ public:
         return outcome_;
     }
 
+    // How the last AI shortcut request ended, if one has.
+    [[nodiscard]] const std::optional<AskOutcome>& ask_outcome() const
+    {
+        return ask_outcome_;
+    }
+
+    // Whether an AI shortcut request is waiting for its reply.
+    [[nodiscard]] bool asking() const
+    {
+        return pending_ask_.has_value();
+    }
+
+    // Whether bash reported that the user's configuration binds the AI shortcut, so it is
+    // unavailable in this session.
+    [[nodiscard]] bool ask_conflict() const
+    {
+        return ask_conflict_;
+    }
+
     // The session's machine fingerprint, with the Bash version once bash has reported it.
     [[nodiscard]] const ai::MachineFingerprint& machine_fingerprint() const
     {
@@ -258,6 +342,11 @@ private:
     [[nodiscard]] std::expected<void, IoError> shell_input(std::string_view bytes);
     // Ends a hold: shows Chat with the held bytes, or rings the bell for discarded ones.
     [[nodiscard]] std::expected<void, IoError> resolve(readline::Resolution resolution);
+    // Checks the line bash confirmed for the AI shortcut and, if it may be sent, sends it to
+    // the provider on the ask worker. Otherwise rings the bell.
+    [[nodiscard]] std::expected<void, IoError> start_ask(const std::string& line);
+    // Keeps the outcome of the pending request; rings the bell if there is nothing to place.
+    [[nodiscard]] std::expected<void, IoError> handle_command_reply(event::CommandReply reply);
     // Sends the question just submitted in Chat, if any, to the provider on the worker.
     void send_question();
     // Shows the reply to the pending question. Chat keeps it while hidden.
@@ -333,6 +422,15 @@ private:
     // of a line.
     std::optional<char> last_displayed_;
     std::optional<LineOutcome> outcome_;
+    // The AI shortcut request awaiting a reply, the number of the last one sent, and how the
+    // last one ended.
+    std::optional<std::uint64_t> pending_ask_;
+    std::uint64_t last_ask_ = 0;
+    std::optional<AskOutcome> ask_outcome_;
+    bool ask_conflict_ = false;
+    // Answers the pending AI shortcut request. As for `worker_`, a new one is started only
+    // after the previous reply has arrived. Joined before the members above are destroyed.
+    std::jthread ask_worker_;
     // Answers the pending question. At most one runs: a question is sent only once the
     // previous reply has arrived, after which its worker has nothing left to do. Declared
     // last, so it is joined before anything else is destroyed.

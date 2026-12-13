@@ -144,12 +144,13 @@ TEST(Cli, EachInvocationIsRecognizedAndAnythingElseIsRefused)
                         "`api-key` is not accepted on the "
                         "command line"));
     const std::vector<std::pair<std::vector<std::string>, std::string>> refused = {
-        {{"get", "colour"}, "unknown property `colour`. Properties: provider, default-model, api-key"},
-        {{"get"}, "a property is needed. Properties: provider, default-model, api-key"},
+        {{"get", "colour"}, "unknown property `colour`. Properties: provider, default-model, ai-shortcut, api-key"},
+        {{"get"}, "a property is needed. Properties: provider, default-model, ai-shortcut, api-key"},
         {{"set", "provider", "local", "extra"}, "unexpected arguments"},
         {{"--version"}, "unexpected arguments"},
         {{"fingerprint", "extra"}, "unexpected arguments"},
-        {{"get", "fingerprint"}, "unknown property `fingerprint`. Properties: provider, default-model, api-key"},
+        {{"get", "fingerprint"},
+         "unknown property `fingerprint`. Properties: provider, default-model, ai-shortcut, api-key"},
     };
     for (const auto& [arguments, message] : refused)
     {
@@ -184,7 +185,7 @@ TEST(Cli, GetPrintsTheSavedValueOrNotSetAndSetAsksWhenNoValueIsGiven)
     EXPECT_EQ(std::get<1>(run(command::Get{.property = Property::Provider}, "")), "<Not Set>\n");
 }
 
-TEST(Cli, ALaunchNeedsTheKeyAndTheModelAndSaysHowToSetEachUp)
+TEST(Cli, ALaunchNeedsEveryRequiredSettingAndSaysHowToSetEachUp)
 {
     TestDir dir("launch");
     const fs::path path = dir.path() / kConfigFileName;
@@ -194,44 +195,68 @@ TEST(Cli, ALaunchNeedsTheKeyAndTheModelAndSaysHowToSetEachUp)
         return launch_settings(path, store);
     };
     const TestStore key = with_key("sk-ant-test");
+    const std::string anthropic = "provider = \"anthropic\"\n";
     const std::string model = "default-model = \"claude-haiku-5-5\"\n";
+    const std::string shortcut = "ai-shortcut = \"Ctrl+Space\"\n";
+    const std::string complete = anthropic + model + shortcut;
+    const std::string no_shortcut = missing_ai_shortcut(path);
     using Problems = std::vector<std::string>;
 
-    // Both missing: both setup commands, the key first.
-    EXPECT_EQ(check("", no_key()).error(), (Problems{std::string(kKeyNotSet), std::string(kModelNotSet)}));
-    EXPECT_EQ(check(model, no_key()).error(), Problems{std::string(kKeyNotSet)});
-    EXPECT_EQ(check("", key).error(), Problems{std::string(kModelNotSet)});
-    // An unreachable store has its own message, not "not set".
-    EXPECT_EQ(check(model, unreachable()).error(), Problems{"cannot use the OS credential store: no Secret Service"});
-    EXPECT_NE(check("default-model = [", key).error().at(0).find("is not valid TOML"), std::string::npos);
+    EXPECT_EQ(
+        no_shortcut, path.string() + ": the required setting `ai-shortcut` is missing.\n"
+                                     "Run `ben set ai-shortcut Ctrl+Space` to add it.");
 
-    // Set up: Anthropic unless `local` is chosen.
-    auto settings = check(model, key);
+    // Each missing setting, in order. With no provider, the key's need is unknown, and the
+    // store is not read: Anthropic is never assumed (D-39).
+    EXPECT_EQ(
+        check("", no_key()).error(), (Problems{std::string(kProviderNotSet), std::string(kModelNotSet), no_shortcut}));
+    EXPECT_EQ(check(model + shortcut, unreachable()).error(), Problems{std::string(kProviderNotSet)});
+    EXPECT_EQ(check(anthropic + model + shortcut, no_key()).error(), Problems{std::string(kKeyNotSet)});
+    EXPECT_EQ(check(anthropic + shortcut, key).error(), Problems{std::string(kModelNotSet)});
+    EXPECT_EQ(check(anthropic + model, key).error(), Problems{no_shortcut});
+    // An unreachable store has its own message, not "not set".
+    EXPECT_EQ(
+        check(complete, unreachable()).error(), Problems{"cannot use the OS credential store: no Secret Service"});
+    EXPECT_NE(check("default-model = [", key).error().at(0).find("is not valid TOML"), std::string::npos);
+    // An invalid value is the file's error, which names the supported keys.
+    EXPECT_EQ(
+        check(anthropic + model + "ai-shortcut = \"Ctrl+]\"\n", key).error(),
+        Problems{path.string() + ": `ai-shortcut` must be `Ctrl+Space` or `Alt+Enter`"});
+
+    auto settings = check(complete, key);
     ASSERT_TRUE(settings);
     EXPECT_EQ(settings->provider, ben::shell::ChatProvider::Anthropic);
     EXPECT_EQ(settings->model, "claude-haiku-5-5");
     EXPECT_EQ(settings->api_key->secret(), "sk-ant-test");
-    EXPECT_EQ(check("provider = \"local\"\n" + model, key)->provider, ben::shell::ChatProvider::Local);
+    EXPECT_EQ(settings->ai_shortcut, ben::shell::AiShortcut::CtrlSpace);
+    EXPECT_EQ(
+        check(anthropic + model + "ai-shortcut = \"alt+enter\"\n", key)->ai_shortcut, ben::shell::AiShortcut::AltEnter);
 
-    // The local stand-in needs no key, and does not read the store, but still needs the model.
+    // The local stand-in needs no key, and does not read the store, but still needs the
+    // model and the shortcut.
     const std::string local = "provider = \"local\"\n";
     for (const TestStore& store : {no_key(), unreachable(), key})
     {
-        auto local_settings = check(local + model, store);
+        auto local_settings = check(local + model + shortcut, store);
         ASSERT_TRUE(local_settings);
         EXPECT_EQ(local_settings->provider, ben::shell::ChatProvider::Local);
         EXPECT_EQ(local_settings->api_key, std::nullopt);
     }
-    EXPECT_EQ(check(local, no_key()).error(), Problems{std::string(kModelNotSet)});
+    EXPECT_EQ(check(local, no_key()).error(), (Problems{std::string(kModelNotSet), no_shortcut}));
 
-    // The prompt mark's colour: Ben's default, or the file's.
-    EXPECT_EQ(check(model, key)->hint_color, ben::shell::kDefaultHintColor);
+    // The prompt mark's colour, which is optional: Ben's default, or the file's.
+    EXPECT_EQ(check(complete, key)->hint_color, ben::shell::kDefaultHintColor);
     EXPECT_EQ(
-        check(model + "[appearance]\nhint_color = \"#102030\"\n", key)->hint_color,
+        check(complete + "[appearance]\nhint_color = \"#102030\"\n", key)->hint_color,
         (ben::shell::Rgb{.red = 0x10, .green = 0x20, .blue = 0x30}));
     EXPECT_NE(
-        check(model + "[appearance]\nhint_color = \"red\"\n", key).error().at(0).find("must be a quoted colour"),
+        check(complete + "[appearance]\nhint_color = \"red\"\n", key).error().at(0).find("must be a quoted colour"),
         std::string::npos);
+
+    // Reading the settings for a launch never writes the file.
+    write(path, model);
+    EXPECT_FALSE(launch_settings(path, key));
+    EXPECT_EQ(read(path), model);
 }
 
 TEST(Cli, TheApiKeyIsReportedOnlyAsSetOrNotAndSavedOnlyWhenTyped)
@@ -287,7 +312,9 @@ TEST(Cli, ArgumentsThatAreNotUtf8OrOutOfPlaceAreRefused)
     EXPECT_EQ(parsed({"-h"}), Command(command::Help{}));
     EXPECT_EQ(parsed({"get", "provider\xFF"}), std::unexpected("arguments must be valid UTF-8"));
     EXPECT_EQ(parsed({"set", "default-model", "claude\xC0\xAF"}), std::unexpected("arguments must be valid UTF-8"));
-    EXPECT_EQ(parsed({"set"}), std::unexpected("a property is needed. Properties: provider, default-model, api-key"));
+    EXPECT_EQ(
+        parsed({"set"}),
+        std::unexpected("a property is needed. Properties: provider, default-model, ai-shortcut, api-key"));
     for (const std::vector<std::string>& arguments : std::vector<std::vector<std::string>>{
              {"--help", "get"},
              {"get", "provider", "anthropic"},
@@ -303,7 +330,7 @@ TEST(Cli, ArgumentsThatAreNotUtf8OrOutOfPlaceAreRefused)
     // Property names are exact.
     EXPECT_EQ(
         parsed({"get", "Provider"}),
-        std::unexpected("unknown property `Provider`. Properties: provider, default-model, api-key"));
+        std::unexpected("unknown property `Provider`. Properties: provider, default-model, ai-shortcut, api-key"));
 }
 
 TEST(Cli, AKeyOnTheCommandLineIsNeverRepeated)
@@ -448,7 +475,7 @@ TEST(Cli, ALaunchThatIsSetUpStartsTheShellWithTheSettings)
 {
     TestDir dir("launch");
     const fs::path path = dir.path() / kConfigFileName;
-    write(path, "default-model = \"claude-haiku-5-5\"\n");
+    write(path, "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+Space\"\n");
 
     std::vector<std::string> started;
     const ShellStarter shell = [&started](const ben::shell::ChatSettings& settings) -> std::expected<void, std::string>
@@ -475,7 +502,9 @@ TEST(Cli, ALaunchThatIsSetUpStartsTheShellWithTheSettings)
     std::ostringstream problems;
     fs::remove(path);
     EXPECT_EQ(launch(path, no_key(), shell, problems), kExitError);
-    EXPECT_EQ(problems.str(), std::format("ben: {}\nben: {}\n", kKeyNotSet, kModelNotSet));
+    EXPECT_EQ(
+        problems.str(),
+        std::format("ben: {}\nben: {}\nben: {}\n", kProviderNotSet, kModelNotSet, missing_ai_shortcut(path)));
 
     std::ostringstream no_home;
     EXPECT_EQ(
@@ -729,8 +758,9 @@ TEST(BenExecutable, ArgumentErrorsExitWithTheUsageStatus)
     run = run_ben({"get", "colour"}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitUsage);
     EXPECT_EQ(
-        run.errors, "ben: unknown property `colour`. Properties: provider, default-model, api-key. Run `ben "
-                    "--help` for usage.\n");
+        run.errors,
+        "ben: unknown property `colour`. Properties: provider, default-model, ai-shortcut, api-key. Run `ben "
+        "--help` for usage.\n");
 
     run = run_ben({"get", "\xFF"}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitUsage);
@@ -754,7 +784,7 @@ TEST(BenExecutable, GetAndSetUseTheSettingsFileInTheXdgConfigDirectory)
     EXPECT_EQ(run.status, 0) << run.errors;
     const fs::path path = config_home / kConfigDirectoryName / kConfigFileName;
     EXPECT_EQ(run.output, std::format("Saved provider in {}.\n", path.string()));
-    EXPECT_EQ(read(path), "provider = \"local\"\n");
+    EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"Ctrl+Space\"\n");
     EXPECT_FALSE(fs::exists(home));
     EXPECT_EQ(run_ben({"get", "provider"}, dir.path(), home, "", config_home.string()).output, "local\n");
     // Without it, the file under the home directory, which does not exist.
@@ -775,8 +805,18 @@ TEST(BenExecutable, GetAndSetUseTheSettingsFileInTheHomeDirectory)
     run = run_ben({"set", "provider"}, dir.path(), home, "local\n");
     EXPECT_EQ(run.status, 0);
     EXPECT_EQ(run.output, std::format("provider: Saved provider in {}.\n", (settings_in(dir.path())).string()));
-    EXPECT_EQ(read(settings_in(dir.path())), "default-model = \"claude-haiku-5-5\"\nprovider = \"local\"\n");
+    // The new file got the default shortcut with its first setting.
+    EXPECT_EQ(
+        read(settings_in(dir.path())),
+        "default-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+Space\"\nprovider = \"local\"\n");
     EXPECT_EQ(run_ben({"get", "default-model"}, dir.path(), home).output, "claude-haiku-5-5\n");
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "Ctrl+Space\n");
+    run = run_ben({"set", "ai-shortcut", "alt + ENTER"}, dir.path(), home);
+    EXPECT_EQ(run.status, 0) << run.errors;
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "Alt+Enter\n");
+    run = run_ben({"set", "ai-shortcut", "Ctrl+]"}, dir.path(), home);
+    EXPECT_EQ(run.status, kExitError);
+    EXPECT_EQ(run.errors, "ben: `ai-shortcut` must be `Ctrl+Space` or `Alt+Enter`\n");
 
     // An invalid value or file: the settings error status, and the file is kept.
     run = run_ben({"set", "default-model", "claude haiku"}, dir.path(), home);
@@ -827,9 +867,43 @@ TEST(BenExecutable, ALaunchReportsEachMissingSettingAndExitsWithAnError)
     BenRun run = run_ben({}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitError);
     EXPECT_EQ(run.output, "");
-    // The store is unreachable here, so its error comes first, then the missing model.
+    // No file: every required setting is named, and the store is not read, since no
+    // provider says a key is needed.
+    EXPECT_EQ(
+        run.errors, std::format(
+                        "ben: {}\nben: {}\nben: {}\n", kProviderNotSet, kModelNotSet,
+                        missing_ai_shortcut(settings_in(dir.path()))));
+    EXPECT_FALSE(fs::exists(settings_in(dir.path())));
+
+    // An existing file without the shortcut: reported with the approved two lines, and the
+    // file is never changed. The store is unreachable here, so its error comes first.
+    const std::string old = "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n";
+    write(settings_in(dir.path()), old);
+    run = run_ben({}, dir.path(), dir.path().string());
+    EXPECT_EQ(run.status, kExitError);
     EXPECT_TRUE(run.errors.starts_with("ben: cannot use the OS credential store: ")) << run.errors;
-    EXPECT_TRUE(run.errors.ends_with(std::format("\nben: {}\n", kModelNotSet))) << run.errors;
+    EXPECT_TRUE(run.errors.ends_with(
+        std::format(
+            "\nben: {}: the required setting `ai-shortcut` is missing.\nRun `ben set ai-shortcut Ctrl+Space` to "
+            "add it.\n",
+            settings_in(dir.path()).string())))
+        << run.errors;
+    EXPECT_EQ(read(settings_in(dir.path())), old);
+
+    // `--help`, `get`, `set` and `fingerprint` still work with the file incomplete.
+    EXPECT_EQ(run_ben({"--help"}, dir.path(), dir.path().string()).status, 0);
+    EXPECT_EQ(run_ben({"fingerprint"}, dir.path(), dir.path().string()).status, 0);
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), dir.path().string()).output, "<Not Set>\n");
+    EXPECT_EQ(run_ben({"set", "ai-shortcut", "Ctrl+Space"}, dir.path(), dir.path().string()).status, 0);
+    EXPECT_EQ(read(settings_in(dir.path())), old + "ai-shortcut = \"Ctrl+Space\"\n");
+
+    // An invalid shortcut is the file's error, before anything else is checked.
+    write(settings_in(dir.path()), old + "ai-shortcut = \"F1\"\n");
+    run = run_ben({}, dir.path(), dir.path().string());
+    EXPECT_EQ(run.status, kExitError);
+    EXPECT_EQ(
+        run.errors,
+        std::format("ben: {}: `ai-shortcut` must be `Ctrl+Space` or `Alt+Enter`\n", settings_in(dir.path()).string()));
 
     write(settings_in(dir.path()), "default-model = [\n");
     run = run_ben({}, dir.path(), dir.path().string());

@@ -161,6 +161,8 @@ IntegratedBash::IntegratedBash(
         command.environment.insert_or_assign("BEN_ACTIVATION", "1");
     }
     command.environment.erase("BEN_HINT_SGR");
+    // The AI shortcut is bound only by the tests that ask for it, through the core.
+    command.environment.erase("BEN_AI_SHORTCUT");
     if (hint_style)
     {
         command.environment.insert_or_assign("BEN_HINT_SGR", *hint_style);

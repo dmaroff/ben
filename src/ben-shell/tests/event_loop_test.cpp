@@ -16,6 +16,7 @@
 #include <stop_token>
 #include <thread>
 
+#include "bash_startup.hpp"
 #include "ben/ai.hpp"
 #include "child_command.hpp"
 #include "file_descriptor.hpp"
@@ -447,12 +448,13 @@ public:
     explicit LiveCore(
         const ai::Provider* provider = nullptr,
         const ai::Provider* switched_to = nullptr,
-        std::string save_error = {})
+        std::string save_error = {},
+        AiShortcut shortcut = AiShortcut::CtrlSpace)
         : save_error_(std::move(save_error))
     {
         enlarge(harness_.screen);
         thread_ = std::jthread(
-            [this, provider, switched_to]
+            [this, provider, switched_to, shortcut]
             {
                 {
                     Core core = harness_.core();
@@ -464,7 +466,10 @@ public:
                     {
                         core.set_model_session(model_session(switched_to));
                     }
+                    core.set_ai_shortcut(shortcut);
                     result_ = core.run(events_);
+                    ask_outcome_ = core.ask_outcome();
+                    ask_conflict_ = core.ask_conflict();
                     // As `run` does before the core is destroyed, so a worker cannot wait on a
                     // full queue.
                     events_.close();
@@ -570,6 +575,23 @@ public:
         return result_;
     }
 
+    // How the last AI shortcut request ended, and whether bash reported a conflict, once the
+    // core has finished.
+    [[nodiscard]] const std::optional<AskOutcome>& ask_outcome() const
+    {
+        return ask_outcome_;
+    }
+    [[nodiscard]] bool ask_conflict() const
+    {
+        return ask_conflict_;
+    }
+
+    // The answers the core wrote to the command pipe, which here is a plain file.
+    [[nodiscard]] std::string answers() const
+    {
+        return support::read_file(harness_.commands);
+    }
+
 private:
     ModelSession model_session(const ai::Provider* switched_to)
     {
@@ -615,6 +637,8 @@ private:
     EventQueue events_{kEventCapacity};
     std::string shown_;
     std::optional<std::expected<void, IoError>> result_;
+    std::optional<AskOutcome> ask_outcome_;
+    bool ask_conflict_ = false;
     std::atomic<bool> finished_ = false;
     // Declared last, so it is joined before the members it uses are destroyed.
     std::jthread thread_;
@@ -1324,6 +1348,633 @@ TEST(CoreFingerprint, AnEmptyReportIsNotAReport)
                   event::OutputClosed{},
               });
     EXPECT_EQ(core.machine_fingerprint().bash_version(), "5.3.0(1)-release");
+}
+
+// The terminal bell, which the core rings when an AI shortcut request offers nothing.
+constexpr std::string_view kBell = "\x07";
+
+// The AI shortcut (D-37). The provider records each command request and answers it with a
+// fixed result; while held, each request waits for `release`.
+class CommandProvider final : public ai::Provider
+{
+public:
+    explicit CommandProvider(ai::CommandReplyResult result, bool held = false) : result_(std::move(result)), held_(held)
+    {
+    }
+
+    [[nodiscard]] ai::ReplySource source() const override
+    {
+        return ai::reply_source::LocalStandIn{};
+    }
+
+    // The AI shortcut's tests never ask Chat anything.
+    [[nodiscard]] ai::ReplyResult reply(ai::ChatRequest /*request*/) const override
+    {
+        return std::unexpected(ai::ProviderError{.message = "not used"});
+    }
+
+    [[nodiscard]] ai::CommandReplyResult generate_commands(ai::CommandRequest request) const override
+    {
+        std::unique_lock lock(mutex_);
+        requests_.push_back(std::move(request));
+        changed_.notify_all();
+        if (held_)
+        {
+            changed_.wait_for(
+                lock, support::kWaitLimit,
+                [this]
+                {
+                    return releases_ > 0;
+                });
+            if (releases_ > 0)
+            {
+                --releases_;
+            }
+        }
+        return result_;
+    }
+
+    // Lets one waiting or future request return.
+    void release() const
+    {
+        const std::scoped_lock lock(mutex_);
+        ++releases_;
+        changed_.notify_all();
+    }
+
+    // Waits until `count` requests have arrived.
+    bool wait_for_requests(std::size_t count) const
+    {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(
+            lock, support::kWaitLimit,
+            [&]
+            {
+                return requests_.size() >= count;
+            });
+    }
+
+    [[nodiscard]] std::vector<ai::CommandRequest> requests() const
+    {
+        const std::scoped_lock lock(mutex_);
+        return requests_;
+    }
+
+private:
+    ai::CommandReplyResult result_;
+    bool held_;
+    mutable std::mutex mutex_;
+    mutable std::condition_variable changed_;
+    mutable std::vector<ai::CommandRequest> requests_;
+    mutable int releases_ = 0;
+};
+
+// A successful reply with `commands`, each a command and its description.
+ai::CommandReplyResult commands_reply(std::vector<ai::CommandSuggestion> commands)
+{
+    return ai::CommandReply{
+        .source = ai::reply_source::LocalStandIn{},
+        .outcome = ai::command_reply::Success{.commands = std::move(commands)},
+    };
+}
+
+// `bytes`, two lower-case hexadecimal digits a byte, as the integration script encodes a line.
+std::string to_hex(std::string_view bytes)
+{
+    std::string hex;
+    for (const char byte : bytes)
+    {
+        hex += std::format("{:02x}", static_cast<unsigned char>(byte));
+    }
+    return hex;
+}
+
+// Suggestion `command` with `description`, which must pass `CommandLine`.
+Suggestion suggestion(std::string_view command, std::string description)
+{
+    return Suggestion{.command = CommandLine::create(command).value(), .description = std::move(description)};
+}
+
+// Plays bash through an AI shortcut at the prompt that bash confirms with `line`, as activation
+// `id`. `typed` is what the user typed, the shortcut included.
+void ask(LiveCore& core, int id, std::string_view typed, std::string_view line)
+{
+    core.push(output("$ ", {core.message("ask-available"), core.message("prompt")}));
+    core.type(typed);
+    core.push(output("", {core.message(std::format("activate;id={}", id))}));
+    core.push(output("", {core.message(std::format("focused;id={};line={};point={}", id, to_hex(line), line.size()))}));
+}
+
+// Types `probe` until it reaches bash, which shows that keys are forwarded again, and returns
+// everything sent to bash meanwhile.
+std::string sent_until_forwarded(LiveCore& core, char probe = 'z')
+{
+    std::string sent;
+    const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+    while (sent.find(probe) == std::string::npos && std::chrono::steady_clock::now() < deadline)
+    {
+        core.type(std::string(1, probe));
+        sent += core.sent_to_bash(50ms);
+    }
+    return sent;
+}
+
+TEST(AskCore, TheConfirmedLineIsSentUnchangedWithTheFingerprintAndTheShortcutNeverReachesBash)
+{
+    const CommandProvider provider(commands_reply(
+        {{.command = "ls -lt", .description = "Newest first"},
+         {.command = "printf '\x1b[2J'", .description = "Not placeable: an escape character"}}));
+    LiveCore core(&provider);
+    // Text, the shortcut, and keys after it, in one read.
+    ask(core, 1, "list files\0held\r"s, "list files");
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    const std::string sent = sent_until_forwarded(core);
+    core.push(event::OutputClosed{});
+    core.finish();
+
+    const std::vector<ai::CommandRequest> requests = provider.requests();
+    ASSERT_EQ(requests.size(), 1U);
+    EXPECT_EQ(requests[0].line(), "list files");
+    EXPECT_EQ(requests[0].fingerprint(), ai::MachineFingerprint()) << "the session's fingerprint, here unknown";
+    EXPECT_TRUE(sent.starts_with("list files\x18\x06")) << ::testing::PrintToString(sent);
+    EXPECT_EQ(sent.find('\0'), std::string::npos) << "the shortcut itself never reaches bash";
+    EXPECT_EQ(sent.find("held"), std::string::npos) << "keys held after the shortcut are dropped";
+    EXPECT_NE(core.answers().find(" focus 1\n"), std::string::npos);
+    // Only the placeable command is kept. Nothing is placed: no line command is written.
+    EXPECT_EQ(
+        core.ask_outcome(),
+        std::optional<AskOutcome>(ask_outcome::Suggested{.suggestions = {suggestion("ls -lt", "Newest first")}}));
+    EXPECT_EQ(core.answers().find(" replace "), std::string::npos);
+    EXPECT_EQ(core.shown().find(kBell), std::string::npos) << "a placeable command rings no bell";
+}
+
+TEST(AskCore, KeysTypedWhileTheRequestIsPendingAreDiscardedEnterIncluded)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    LiveCore core(&provider);
+    ask(core, 1, "ls\0"s, "ls");
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    // Typed, pasted and Enter: none of it reaches bash, then or later.
+    core.type("rm -rf /tmp/x\r");
+    core.type("\x1b[200~pasted\r\x1b[201~");
+    core.type("\x03\x04\0"s);
+    EXPECT_EQ(core.sent_to_bash(300ms), "ls\x18\x06");
+    provider.release();
+    const std::string after = sent_until_forwarded(core);
+    EXPECT_EQ(after.find("rm"), std::string::npos) << ::testing::PrintToString(after);
+    EXPECT_EQ(after.find("pasted"), std::string::npos);
+    EXPECT_EQ(after.find('\r'), std::string::npos);
+    EXPECT_EQ(after.find('\x03'), std::string::npos);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.requests().size(), 1U);
+}
+
+TEST(AskCore, ALineThatCannotBeSentRingsTheBellAndSendsNothing)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    const std::pair<std::string, RequestLineError> lines[] = {
+        {"", RequestLineError::Blank},
+        {"   ", RequestLineError::Blank},
+        {std::string(kMaxRequestCharacters + 1, 'a'), RequestLineError::TooLong},
+        {"ls \xff", RequestLineError::InvalidUtf8},
+        {"ls\tx", RequestLineError::ProhibitedCharacter},
+        {"ls \x1b[2J", RequestLineError::ProhibitedCharacter},
+    };
+    for (const auto& [line, error] : lines)
+    {
+        LiveCore core(&provider);
+        ask(core, 1, "\0"s, line);
+        ASSERT_TRUE(core.wait_for(kBell)) << ::testing::PrintToString(line);
+        core.push(event::OutputClosed{});
+        core.finish();
+        EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Refused{.error = error}));
+    }
+    EXPECT_TRUE(provider.requests().empty()) << "nothing was sent";
+}
+
+TEST(AskCore, NothingToPlaceRingsTheBellAndTheLineStays)
+{
+    struct Case
+    {
+        ai::CommandReplyResult reply;
+        AskOutcome outcome;
+    };
+    const Case cases[] = {
+        {std::unexpected(ai::ProviderError{.message = "could not reach Anthropic"}),
+         ask_outcome::Failed{.message = "could not reach Anthropic"}},
+        {ai::CommandReply{
+             .source = ai::reply_source::LocalStandIn{},
+             .outcome = ai::command_reply::Unable{.reason = "Which directory?"}},
+         ask_outcome::Unable{.reason = "Which directory?"}},
+        // Every command fails `CommandLine`: the request is kept as it was (AIR-6).
+        {commands_reply(
+             {{.command = "ls\nrm -rf ~", .description = "Two lines"},
+              {.command = std::string(5000, 'x'), .description = "Too long"}}),
+         ask_outcome::Suggested{.suggestions = {}}},
+    };
+    for (const Case& test : cases)
+    {
+        const CommandProvider provider(test.reply);
+        LiveCore core(&provider);
+        ask(core, 1, "list files\0"s, "list files");
+        ASSERT_TRUE(core.wait_for(kBell));
+        core.push(event::OutputClosed{});
+        core.finish();
+        EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(test.outcome));
+        EXPECT_EQ(core.answers().find(" replace "), std::string::npos) << "the line is never touched";
+    }
+}
+
+TEST(AskCore, AConflictIsRecordedAndTheShortcutThenReachesBashUnchanged)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    LiveCore core(&provider);
+    core.push(output("$ ", {core.message("ask-conflict"), core.message("prompt")}));
+    core.type("a\0b"s);
+    EXPECT_EQ(core.sent_to_bash(300ms), "a\0b"s);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_TRUE(core.ask_conflict());
+    EXPECT_EQ(core.ask_outcome(), std::nullopt);
+    EXPECT_TRUE(provider.requests().empty());
+}
+
+TEST(AskCore, AltEnterIsTheShortcutOnlyWhenConfigured)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    LiveCore core(&provider, nullptr, {}, AiShortcut::AltEnter);
+    ask(core, 1, "list files\x1b\r", "list files");
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    const std::string sent = sent_until_forwarded(core);
+    EXPECT_TRUE(sent.starts_with("list files\x18\x06")) << ::testing::PrintToString(sent);
+    EXPECT_EQ(sent.find('\r'), std::string::npos) << "Enter never reaches bash";
+    // Ctrl+Space is then an ordinary key.
+    core.type("\0"s);
+    EXPECT_EQ(core.sent_to_bash(), "\0"s);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.requests().size(), 1U);
+}
+
+// A core with bash, as `run` sets it up, with the AI shortcut configured and requests
+// answered by `provider`.
+class AskSession
+{
+public:
+    explicit AskSession(
+        const ai::Provider& provider,
+        const std::optional<std::string>& bashrc = std::nullopt,
+        AiShortcut shortcut = AiShortcut::CtrlSpace)
+        : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(support::make_home(dir_, bashrc))
+    {
+        enlarge(screen_);
+        SessionToken token = SessionToken::generate().value();
+        const std::filesystem::path script =
+            dir_.create_private_file("readline-integration.bash", kIntegrationScript).value();
+        ChildCommand command = support::bash_in(home_);
+        command.arguments = {"--init-file", script.string()};
+        command.environment.insert_or_assign("BEN_COMMAND_FIFO", fifo_.string());
+        command.environment.erase("BEN_ACTIVATION");
+        command.environment.insert_or_assign("BEN_AI_SHORTCUT", std::string(ai_shortcut_name(shortcut)));
+        support::deliver_token(token, dir_, command);
+        session_.emplace(ShellSession::spawn(WindowSize{.rows = 24, .columns = 80}, command).value());
+        output_ = start_output_reader(session_->master(), events_, stop_.descriptor());
+        core_ = std::jthread(
+            [this, &provider, shortcut, token = std::move(token),
+             pty = PtyWriter::start(session_->master()).value()]() mutable
+            {
+                {
+                    Core core(std::move(pty), screen_.write_end.get(), std::move(token), readline::LineAccess(fifo_));
+                    core.set_assistant(Assistant{.provider = &provider, .replies = events_});
+                    core.set_ai_shortcut(shortcut);
+                    result_ = core.run(events_);
+                    ask_outcome_ = core.ask_outcome();
+                    ask_conflict_ = core.ask_conflict();
+                    events_.close();
+                }
+                finished_ = true;
+            });
+        EXPECT_TRUE(wait_for("$ ")) << "bash should show its prompt: " << shown_;
+    }
+
+    AskSession(const AskSession&) = delete;
+    AskSession& operator=(const AskSession&) = delete;
+
+    ~AskSession()
+    {
+        session_->terminate();
+        events_.close();
+        stop_.raise();
+    }
+
+    void type(std::string_view keys)
+    {
+        ASSERT_TRUE(events_.push(event::Input{.bytes = std::string(keys)}));
+    }
+
+    // Waits until `text` appears on the screen after everything shown before `from`.
+    bool wait_for(std::string_view text, std::size_t from = 0)
+    {
+        return wait_on_screen(screen_, shown_, text, from);
+    }
+
+    // Reads the screen for `duration`.
+    void watch(std::chrono::milliseconds duration)
+    {
+        shown_ += drain(screen_, 0, duration);
+    }
+
+    // Presses Enter until `text` appears: Enter is discarded while a request is pending, and
+    // runs the line once the reply has come.
+    bool enter_until(std::string_view text)
+    {
+        const std::size_t from = shown_.size();
+        const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+        while (shown_.find(text, from) == std::string::npos && std::chrono::steady_clock::now() < deadline)
+        {
+            type("\r");
+            watch(100ms);
+        }
+        return shown_.find(text, from) != std::string::npos;
+    }
+
+    // Stops bash, then waits for the core to end, as `run` does on exit.
+    void finish()
+    {
+        session_->terminate();
+        const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+        while (!finished_ && std::chrono::steady_clock::now() < deadline)
+        {
+            shown_ += drain(screen_, 0, 20ms);
+        }
+        core_.join();
+        shown_ += drain(screen_, 0, 20ms);
+    }
+
+    [[nodiscard]] const std::string& shown() const
+    {
+        return shown_;
+    }
+    [[nodiscard]] const std::optional<AskOutcome>& ask_outcome() const
+    {
+        return ask_outcome_;
+    }
+    [[nodiscard]] bool ask_conflict() const
+    {
+        return ask_conflict_;
+    }
+
+private:
+    SessionDir dir_;
+    std::filesystem::path fifo_;
+    std::filesystem::path home_;
+    // Declared after the directory, so bash is stopped before the directory is removed.
+    std::optional<ShellSession> session_;
+    Pipe screen_ = make_pipe();
+    EventQueue events_{kEventCapacity};
+    StopSignal stop_ = StopSignal::create().value();
+    std::string shown_;
+    std::optional<std::expected<void, IoError>> result_;
+    std::optional<AskOutcome> ask_outcome_;
+    bool ask_conflict_ = false;
+    std::atomic<bool> finished_ = false;
+    // Declared last, so both threads are joined before the members they use are destroyed.
+    std::jthread output_;
+    std::jthread core_;
+};
+
+// The request typed at the prompt. The quotes keep the typed text from matching
+// `kAskedLineRan`, which only running it would display.
+constexpr std::string_view kAskedLine = "echo as\"\"ked-line";
+constexpr std::string_view kAskedLineRan = "asked-line";
+
+// Long enough for bash to have run a line it was given.
+constexpr std::chrono::milliseconds kRunWait = 500ms;
+
+TEST(AskWithBash, CtrlSpaceSendsTheLineInEveryKeymapAndNeverRunsIt)
+{
+    struct Case
+    {
+        const char* name;
+        const char* bashrc;
+        // Typed between the line and the shortcut, in a read of its own.
+        std::string_view before_key;
+    };
+    const Case cases[] = {
+        {"emacs", "set -o emacs\n", ""},
+        {"vi-insert", "set -o vi\n", ""},
+        // Escape, then the key once readline has left insert mode.
+        {"vi-command", "set -o vi\n", "\x1b"},
+    };
+    for (const Case& test : cases)
+    {
+        const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+        AskSession session(provider, test.bashrc);
+        if (test.before_key.empty())
+        {
+            // The text and the key in one read, as fast typing delivers them.
+            session.type(std::string(kAskedLine) + "\0"s);
+        }
+        else
+        {
+            session.type(kAskedLine);
+            ASSERT_TRUE(session.wait_for(kAskedLine));
+            session.type(test.before_key);
+            session.watch(800ms);
+            session.type("\0"s);
+        }
+        ASSERT_TRUE(provider.wait_for_requests(1)) << test.name << ": " << session.shown();
+        const ai::CommandRequest request = provider.requests().at(0);
+        EXPECT_EQ(request.line(), kAskedLine) << test.name;
+        // The session's fingerprint, completed by bash's own version report.
+        EXPECT_EQ(request.fingerprint().bash_version().find("5."), 0U) << request.fingerprint().bash_version();
+
+        session.watch(kRunWait);
+        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << test.name << ": the line never ran";
+        // The line is still bash's, unchanged: Enter runs it as the user's own command.
+        EXPECT_TRUE(session.enter_until(kAskedLineRan)) << test.name << ": " << session.shown();
+        session.finish();
+        EXPECT_EQ(provider.requests().size(), 1U) << test.name;
+        EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(session.ask_outcome().value())) << test.name;
+    }
+}
+
+TEST(AskWithBash, EnterRightAfterTheShortcutIsDiscardedAndRunsNothing)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    AskSession session(provider);
+    session.type(std::string(kAskedLine) + "\0\r"s);
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    session.type("\r");
+    session.watch(kRunWait);
+    provider.release();
+    session.watch(kRunWait);
+    EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << session.shown();
+    EXPECT_TRUE(session.enter_until(kAskedLineRan));
+}
+
+TEST(AskWithBash, RepeatedShortcutsSendTheLineOnceForEachRequest)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    AskSession session(provider);
+    // Twice in one read: the second is held with the keys after the first, and dropped.
+    session.type(std::string(kAskedLine) + "\0\0"s);
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    session.watch(kRunWait);
+    EXPECT_EQ(provider.requests().size(), 1U);
+    // Again once the reply has come: a new request for the same line.
+    const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+    while (provider.requests().size() < 2 && std::chrono::steady_clock::now() < deadline)
+    {
+        session.type("\0"s);
+        session.watch(100ms);
+    }
+    ASSERT_GE(provider.requests().size(), 2U);
+    EXPECT_EQ(provider.requests().at(1).line(), kAskedLine);
+    EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos);
+    EXPECT_TRUE(session.enter_until(kAskedLineRan));
+}
+
+TEST(AskWithBash, ALineThatCannotBeSentIsKeptAndNothingIsSent)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    {
+        // More than 2,000 characters.
+        AskSession session(provider);
+        const std::string line = "echo lo\"\"ng-line" + std::string(kMaxRequestCharacters, 'x');
+        session.type(line);
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kBell)) << "refused with the bell";
+        session.finish();
+        EXPECT_EQ(
+            session.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Refused{.error = RequestLineError::TooLong}));
+        EXPECT_EQ(session.shown().find("long-linexxx"), std::string::npos) << "never ran";
+    }
+    {
+        // A tab, typed literally with Ctrl+V.
+        AskSession session(provider);
+        session.type("echo a\x16\tb");
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kBell));
+        session.finish();
+        EXPECT_EQ(
+            session.ask_outcome(),
+            std::optional<AskOutcome>(ask_outcome::Refused{.error = RequestLineError::ProhibitedCharacter}));
+    }
+    {
+        // Nothing typed.
+        AskSession session(provider);
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kBell));
+        session.finish();
+        EXPECT_EQ(
+            session.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Refused{.error = RequestLineError::Blank}));
+    }
+    EXPECT_TRUE(provider.requests().empty());
+}
+
+TEST(AskWithBash, ARunningProgramAndAPasteReceiveTheKeyAsItIs)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    AskSession session(provider);
+    // A foreground program reads the key itself.
+    session.type("cat -v\r");
+    ASSERT_TRUE(session.wait_for("cat -v"));
+    session.watch(kRunWait);
+    session.type("x\0y\r"s);
+    EXPECT_TRUE(session.wait_for("x^@y")) << "cat should receive the key: " << session.shown();
+    session.type("\x04");
+    ASSERT_TRUE(session.wait_for("$ ", session.shown().rfind("x^@y")));
+    // Enter and the key in one read: the command that starts receives the key unchanged.
+    session.type("cat -v\r\0z\r"s);
+    EXPECT_TRUE(session.wait_for("^@z")) << session.shown();
+    session.type("\x04");
+    // Readline takes a bracketed paste as text.
+    session.watch(kRunWait);
+    session.type("\x1b[200~echo pa\"\"sted\0x\x1b[201~"s);
+    session.watch(kRunWait);
+    EXPECT_TRUE(provider.requests().empty()) << "no request from a program or a paste";
+}
+
+TEST(AskWithBash, AUserBindingOfTheKeyOrTheSequenceIsKeptAndReported)
+{
+    const char* bashrcs[] = {
+        "bind '\"\\C-@\": \"[user-binding]\"'\n",
+        "bind -m vi-insert '\"\\C-@\": \"[user-binding]\"'\nset -o vi\n",
+        "bind -m vi-command '\"\\C-x\\C-f\": \"[user-sequence]\"'\n",
+    };
+    for (const char* bashrc : bashrcs)
+    {
+        const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+        AskSession session(provider, std::string(bashrc));
+        EXPECT_TRUE(session.wait_for("ben: the AI shortcut Ctrl+Space is unavailable")) << session.shown();
+        session.type("\0"s);
+        if (std::string_view(bashrc).find("[user-binding]") != std::string_view::npos)
+        {
+            EXPECT_TRUE(session.wait_for("[user-binding]")) << "the user's binding still works";
+        }
+        session.watch(kRunWait);
+        session.finish();
+        EXPECT_TRUE(session.ask_conflict()) << bashrc;
+        EXPECT_TRUE(provider.requests().empty()) << bashrc;
+    }
+}
+
+TEST(AskWithBash, TheHandlerIsBoundInEveryKeymapAndTheSettingIsNotPassedOn)
+{
+    const struct
+    {
+        AiShortcut shortcut;
+        std::string_view key;
+    } cases[] = {
+        {AiShortcut::CtrlSpace, "\"\\C-@\" \"__ben_ask\""}, {AiShortcut::AltEnter, "\"\\e\\C-m\" \"__ben_ask\""}};
+    for (const auto& test : cases)
+    {
+        const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+        AskSession session(provider, std::nullopt, test.shortcut);
+        session.type(
+            "bind -m emacs -X; bind -m vi-insert -X; bind -m vi-command -X; echo \"[${BEN_AI_SHORTCUT-unset}]\"\r");
+        ASSERT_TRUE(session.wait_for("[unset]")) << session.shown();
+        const auto count = [&session](std::string_view text)
+        {
+            std::size_t found = 0;
+            for (std::size_t at = session.shown().find(text); at != std::string::npos;
+                 at = session.shown().find(text, at + 1))
+            {
+                ++found;
+            }
+            return found;
+        };
+        EXPECT_EQ(count("\"\\C-x\\C-f\" \"__ben_ask\""), 3U) << session.shown();
+        EXPECT_EQ(count(test.key), 3U) << session.shown();
+        session.finish();
+    }
+}
+
+TEST(AskWithBash, AltEnterSendsTheLineWhenConfiguredAndItsSafetyNetRunsNothing)
+{
+    for (const char* bashrc : {"set -o emacs\n", "set -o vi\n"})
+    {
+        const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+        AskSession session(provider, std::string(bashrc), AiShortcut::AltEnter);
+        session.type(std::string(kAskedLine) + "\x1b\r");
+        ASSERT_TRUE(provider.wait_for_requests(1)) << bashrc;
+        EXPECT_EQ(provider.requests().at(0).line(), kAskedLine);
+        session.watch(kRunWait);
+        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << bashrc;
+
+        // Escape and Enter in two reads, within readline's key sequence timeout: bash's own
+        // binding calls the handler, which Ben declines. The line stays and is not run.
+        const std::size_t before = session.shown().size();
+        session.type("\x1b");
+        session.watch(100ms);
+        session.type("\r");
+        session.watch(1500ms);
+        EXPECT_EQ(session.shown().find(kAskedLineRan, before), std::string::npos) << bashrc << session.shown();
+        EXPECT_EQ(provider.requests().size(), 1U);
+        session.finish();
+    }
 }
 
 } // namespace

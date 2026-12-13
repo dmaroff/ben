@@ -230,6 +230,10 @@ private:
 // rejected whole, not cut.
 inline constexpr std::size_t kMaxCommandSuggestions = 3;
 
+// The most characters (Unicode code points) a command's description may hold. A reply with a
+// longer one is rejected whole, not cut, as the schema cannot enforce the limit.
+inline constexpr std::size_t kMaxCommandDescriptionCharacters = 256;
+
 // One recommended command and a short description of what it does. Both are untrusted
 // text: the command must still pass `CommandLine` before it may be placed (AIR-6), and the
 // description must be sanitized before it is shown.
