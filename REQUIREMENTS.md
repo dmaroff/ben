@@ -112,7 +112,7 @@ Decided 2026-12-13 (D-33). Not implemented.
 | FP-2 | Ben never collects or sends, as part of the fingerprint or with a request, the user name, the host name, IP addresses or other network details, environment variables, command history, shell output, the working directory, directory contents, or any other system information. |
 | FP-3 | The fingerprint is collected with standard operating-system facilities, without launching a subprocess for it. The Bash version is `$BASH_VERSION` of the Bash running inside Ben, reported by the integration script through the authenticated channel (with the session token); until it is reported, the field is `unknown`. |
 | FP-4 | The fingerprint is collected once per Ben session and reused for every request in that session. |
-| FP-5 | The fingerprint is small, predictable and inspectable. Its fields and their sources are documented for the user, each value is bounded in length and safe to display, and a value that cannot be read is sent as `unknown`. How the user sees their own fingerprint is open (D-36). |
+| FP-5 | The fingerprint is small, predictable and inspectable. Its fields and their sources are documented for the user, each value is bounded in length and safe to display, and a value that cannot be read is sent as `unknown`. `ben fingerprint` prints the user's own fingerprint exactly as a request would send it, without reading settings or sending anything (D-36). |
 | FP-6 | The fingerprint is sent only with a request made with the AI shortcut (ASK-3). |
 
 ## SUG — Suggestions on the command line

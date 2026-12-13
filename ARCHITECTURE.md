@@ -433,7 +433,7 @@ This answers the late-edit limitation of [Readline line access](#readline-line-a
 - `LineAccess` and the command pipe; the hold, `PasteTracker` and prompt state; the `Toast` drawing.
 - The integration script's token, handshake and keymaps.
 
-What is new in `ben-ai`: a command-generation request and reply, a fixed system prompt, and the schema. How they sit beside the deferred chat request is D-35.
+What is new in `ben-ai`: a command-generation request and reply, a fixed system prompt, and the schema. They sit beside the deferred chat request as a separate `Provider` method with its own types, stateless, reusing the transport and authentication; the chat path is kept unchanged (D-35, approved).
 
 **Key verification (D-24), complete 2026-12-13.** No particular terminal is the target: the aim is standard terminal behaviour. The method, planned before the shortcut was chosen, assumed Alt+Enter arrives as `ESC CR`, and Alt+Up and Alt+Down as `ESC [ 1 ; 3 A` and `ESC [ 1 ; 3 B` (xterm's modifier encoding; some terminals send `ESC ESC [ A`). Nothing of this is assumed until it is tested:
 - **Terminals.** For each terminal available, record what it sends for each key, in one read or several, with `cat -v` and a recorded PTY session. Note whether the terminal, the desktop or an input method takes the key first: some terminals use Alt+Enter for full screen. Candidates are xterm, GNOME Terminal (VTE), Konsole, kitty, Alacritty and WezTerm, and inside `tmux` and `screen`, as practical. macOS needs "Use Option as Meta" and comes later.
@@ -551,7 +551,7 @@ Architecture: x86_64
 Bash: 5.3.9(1)-release
 ```
 
-**Inspectable** (FP-5). The fields are documented here and in README.md, so the user knows what is sent. How the user sees the exact block for their own machine is open (D-36).
+**Inspectable** (FP-5). The fields are documented here and in README.md, so the user knows what is sent. `ben fingerprint` prints the exact block for the user's machine, reading no settings and sending nothing (D-36, approved, not implemented). Outside a session no Bash is running to report its version, so how that command shows the Bash version is still open.
 
 ### Superseded: Ask from Bash and Enter executes (D-21)
 
