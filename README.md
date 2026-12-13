@@ -111,11 +111,13 @@ Use Up and Down to move, Enter to choose, and Esc to go back a step. At the key 
 
 Nothing is saved until the test works. Then Ben saves the provider and model in `~/.config/ben/settings.toml` (or under `$XDG_CONFIG_HOME`) and the key in your operating system's credential store, and starts your Bash session. Later launches start straight away, without setup or a test request. If saving fails, Ben says what went wrong and does not start.
 
-Ben Setup needs a terminal. Without one, for example in a script, `ben` lists what is missing and exits; set the values first with `ben set api-key` and `ben set default-model <model-id>`.
+Ben Setup needs a terminal. Without one, for example in a script, `ben` lists what is missing and exits; set the values first with `ben set provider anthropic`, `ben set api-key` and `ben set default-model <model-id>`. Ben never picks a provider or a model for you.
 
 ## Settings
 
 `ben --help` lists Ben's commands. `ben get <property>` prints a saved setting, or `<Not Set>`, and `ben set <property> [value]` saves one in `$XDG_CONFIG_HOME/ben/settings.toml`, by default `~/.config/ben/settings.toml`, asking for the value if you leave it out. The file and its directories are created on the first save. The properties are `provider` (`anthropic`, or `local`, a stand-in for testing that needs no API key), `default-model` and `api-key`. `ben get api-key` never shows the key: it prints `<Not Set>`, or `<Set>` with the key's last four characters, such as `<Set> (ends in a7K2)`, so you can tell which key is saved.
+
+**Required and optional settings (planned with the AI shortcut).** `provider`, `default-model` and `ai-shortcut` must be in `settings.toml`, and the API key in the credential store unless the provider is `local`. Ben does not start while one is missing or invalid, and nothing stands in for it: Ben names the setting and the command that fixes it, such as `ben set ai-shortcut Ctrl+Space`. New settings files get `ai-shortcut = "Ctrl+Space"` automatically; existing files are never changed for you. `ben --help`, `ben get`, `ben set` and `ben fingerprint` always work, so you can inspect and repair the file. The prompt mark's colour below is optional.
 
 While Ben is running, a small `β` in front of your Bash prompt shows that the shell runs inside Ben. Where your locale cannot show `β`, Ben shows `-B` instead. Its colour can be changed in `settings.toml`:
 
