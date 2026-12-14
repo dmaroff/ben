@@ -99,4 +99,17 @@ target_link_libraries(ben-shell-tests PRIVATE ben::shell GTest::gtest_main)
 # so no test can read or change the real one.
 set(BEN_SHELL_TEST_HOME ${CMAKE_CURRENT_BINARY_DIR}/test-home)
 file(MAKE_DIRECTORY ${BEN_SHELL_TEST_HOME})
-gtest_discover_tests(ben-shell-tests PROPERTIES ENVIRONMENT "HOME=${BEN_SHELL_TEST_HOME}")
+# They also get a temporary directory of their own, readable only by its owner, for the session
+# directories they create: one left by a test that was killed is never mixed with a real
+# session's in /tmp. Tests that run at once share it safely, as each name holds the process id
+# and a random part. It is made again after each build, in case it was removed.
+set(BEN_SHELL_TEST_TMPDIR ${CMAKE_CURRENT_BINARY_DIR}/test-tmp)
+file(MAKE_DIRECTORY ${BEN_SHELL_TEST_TMPDIR})
+file(CHMOD ${BEN_SHELL_TEST_TMPDIR} DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+add_custom_command(TARGET ben-shell-tests POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${BEN_SHELL_TEST_TMPDIR}
+    COMMAND chmod 700 ${BEN_SHELL_TEST_TMPDIR}
+)
+gtest_discover_tests(ben-shell-tests PROPERTIES
+    ENVIRONMENT "HOME=${BEN_SHELL_TEST_HOME}\;TMPDIR=${BEN_SHELL_TEST_TMPDIR}"
+)

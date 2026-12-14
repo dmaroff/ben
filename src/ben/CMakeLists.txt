@@ -65,7 +65,17 @@ target_include_directories(ben-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ben-
 # directory could be outside their own directory.
 set(BEN_TEST_HOME ${CMAKE_CURRENT_BINARY_DIR}/test-home)
 file(MAKE_DIRECTORY ${BEN_TEST_HOME})
+# A temporary directory of their own too, readable only by its owner, so a test that was
+# killed leaves nothing in /tmp. Names there hold the process id, so tests that run at once
+# never share one. It is made again after each build, in case it was removed.
+set(BEN_TEST_TMPDIR ${CMAKE_CURRENT_BINARY_DIR}/test-tmp)
+file(MAKE_DIRECTORY ${BEN_TEST_TMPDIR})
+file(CHMOD ${BEN_TEST_TMPDIR} DIRECTORY_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+add_custom_command(TARGET ben-tests POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${BEN_TEST_TMPDIR}
+    COMMAND chmod 700 ${BEN_TEST_TMPDIR}
+)
 gtest_discover_tests(ben-tests PROPERTIES
-    ENVIRONMENT "HOME=${BEN_TEST_HOME}"
+    ENVIRONMENT "HOME=${BEN_TEST_HOME}\;TMPDIR=${BEN_TEST_TMPDIR}"
     ENVIRONMENT_MODIFICATION "XDG_CONFIG_HOME=unset:"
 )
