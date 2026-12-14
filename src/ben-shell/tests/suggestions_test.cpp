@@ -18,9 +18,12 @@ using ben::ai::command_reply::Success;
 using ben::shell::CommandLine;
 using ben::shell::CommandLineError;
 using ben::shell::first_rejection;
+using ben::shell::has_execution_key;
+using ben::shell::is_execution_key;
 using ben::shell::placeable_suggestions;
 using ben::shell::rejection_reason;
 using ben::shell::Suggestion;
+using ben::shell::without_execution_keys;
 
 Suggestion suggestion(const std::string& command, const std::string& description)
 {
@@ -195,6 +198,48 @@ TEST(SuggestionMode, TheIndicatorCountsFromOneAndHintsAtCyclingWhenThereIsMore)
     EXPECT_EQ(indicator_text(1, 2, Charset::Ascii), "Suggestion 2 of 2 - Ctrl+Up/Down to cycle");
     EXPECT_EQ(indicator_text(0, 1, Charset::Utf8), "Suggestion 1 of 1");
     EXPECT_EQ(indicator_text(0, 1, Charset::Ascii), "Suggestion 1 of 1");
+}
+
+} // namespace
+
+namespace
+{
+
+using ben::shell::readline::EditingMode;
+using ben::shell::readline::PasteTracker;
+
+// D-28: the keys that run the line by readline's default bindings, measured on bash 5.3.
+TEST(ExecutionKeys, EnterAndCtrlJInEveryModeCtrlOInEmacsOnly)
+{
+    for (const EditingMode mode : {EditingMode::Emacs, EditingMode::Vi})
+    {
+        EXPECT_TRUE(is_execution_key('\r', mode));
+        EXPECT_TRUE(is_execution_key('\n', mode));
+        for (const char other : {'a', ' ', '\x1b', '\x03', '\x0e', '\x10', '\x18', '\x1d'})
+        {
+            EXPECT_FALSE(is_execution_key(other, mode)) << static_cast<int>(other);
+        }
+    }
+    // operate-and-get-next in emacs; self-insert in vi insert mode, unbound in vi command mode.
+    EXPECT_TRUE(is_execution_key('\x0f', EditingMode::Emacs));
+    EXPECT_FALSE(is_execution_key('\x0f', EditingMode::Vi));
+    EXPECT_TRUE(has_execution_key("ls\x0f", EditingMode::Emacs));
+    EXPECT_FALSE(has_execution_key("ls\x0f", EditingMode::Vi));
+    EXPECT_TRUE(has_execution_key("\x1b[200~a\nb\x1b[201~", EditingMode::Vi)) << "a paste included";
+    EXPECT_FALSE(has_execution_key("ls -l", EditingMode::Emacs));
+}
+
+TEST(ExecutionKeys, RemovedOutsideAPasteAndKeptInsideOne)
+{
+    EXPECT_EQ(without_execution_keys("\r a\n\017b", PasteTracker{}, EditingMode::Emacs), " ab");
+    EXPECT_EQ(without_execution_keys("\r a\n\017b", PasteTracker{}, EditingMode::Vi), " a\017b");
+    EXPECT_EQ(
+        without_execution_keys("x\x1b[200~a\nb\x0f\x1b[201~\r", PasteTracker{}, EditingMode::Emacs),
+        "x\x1b[200~a\nb\x0f\x1b[201~");
+    // A paste that began before these bytes.
+    PasteTracker pasting;
+    pasting.observe("\x1b[200~");
+    EXPECT_EQ(without_execution_keys("a\nb\x1b[201~\r", pasting, EditingMode::Emacs), "a\nb\x1b[201~");
 }
 
 } // namespace

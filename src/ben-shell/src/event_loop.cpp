@@ -50,11 +50,6 @@ constexpr std::chrono::milliseconds kStatusLifetime{5000};
 constexpr std::chrono::milliseconds kRedrawWait{500};
 
 // Whether `bytes` hold Enter.
-bool has_enter(std::string_view bytes)
-{
-    return bytes.find_first_of("\r\n") != std::string_view::npos;
-}
-
 // Why bash refused a placement, for the status below the prompt.
 std::string_view refusal_text(readline::PlacementResult result)
 {
@@ -67,23 +62,6 @@ std::string_view refusal_text(readline::PlacementResult result)
         default:
             return "The suggestion was not placed.";
     }
-}
-
-// `bytes` without Enter (CR or LF) outside a paste, following the paste state from `paste`.
-// Enter inside a paste is text the paste inserts, and stays.
-std::string without_enter(std::string_view bytes, readline::PasteTracker paste)
-{
-    std::string kept;
-    for (const char byte : bytes)
-    {
-        paste.observe(std::string_view(&byte, 1));
-        if ((byte == '\r' || byte == '\n') && !paste.in_paste())
-        {
-            continue;
-        }
-        kept.push_back(byte);
-    }
-    return kept;
 }
 
 // The provider's name, as the model dialog shows it.
@@ -303,7 +281,7 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         const PopStatus status = events.pop(
             event, earliest(
                        {line_access_.deadline(), handoff_.deadline(), model_escape, resize_check, toast_.deadline(),
-                        typing_.deadline(), redraw_wait}));
+                        typing_.deadline(), redraw_wait, escape_toggle_until_}));
         if (status == PopStatus::Closed)
         {
             break;
@@ -374,6 +352,11 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         else if (timed_out)
         {
             outcome_ = line_outcome::TimedOut{};
+        }
+        if (escape_toggle_until_ && now >= *escape_toggle_until_)
+        {
+            // Bash never answered: keys reach it again, as after any hold that timed out.
+            escape_toggle_until_.reset();
         }
         if (std::optional<readline::Resolution> resolution = handoff_.check_timeout(now))
         {
@@ -469,13 +452,13 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
     if (typing_.active())
     {
         // A key ends the typing effect: the rest of the command appears at once, and the
-        // key then acts on it as usual. Enter is discarded, so a command is never run
-        // before the user has seen all of it (SUG-12).
+        // key then acts on it as usual. A read with a key that runs the line is discarded, so
+        // a command is never run before the user has seen all of it (SUG-12, D-28).
         if (std::expected<void, IoError> finished = write_screen(typing_.finish()); !finished)
         {
             return finished;
         }
-        if (has_enter(bytes))
+        if (has_execution_key(bytes, editing_mode()))
         {
             paste_.observe(bytes);
             return write_screen(kBell);
@@ -503,6 +486,10 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
                 state.active = false;
                 state.cursor_at_end = false;
                 awaited_redraw_.reset();
+                // Until bash answers this one, keys are discarded: a key that reached bash
+                // meanwhile, such as the AI shortcut, would be answered after it, and its answer
+                // could be taken for this one's (D-28).
+                escape_toggle_until_ = readline::Clock::now() + readline::kActivationTimeout;
                 if (std::expected<void, IoError> hidden = write_screen(indicator_.hide()); !hidden)
                 {
                     return hidden;
@@ -555,7 +542,7 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
         std::string held = std::move(toggled->held);
         if (toggled->shown == readline::Shown::Command)
         {
-            std::string kept = without_enter(held, paste_);
+            std::string kept = without_execution_keys(held, paste_, editing_mode());
             if (kept.size() != held.size())
             {
                 if (std::expected<void, IoError> rung = write_screen(kBell); !rung)
@@ -1176,6 +1163,7 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         ++shell_messages_;
         awaited_redraw_.reset();
         suggestions_.reset();
+        escape_toggle_until_.reset();
         if (*message == readline::ShellMessage::Prompt)
         {
             handoff_.prompt_shown();
@@ -1195,6 +1183,12 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         if (std::holds_alternative<readline::activation_message::AskConflict>(*activation))
         {
             ask_conflict_ = true;
+        }
+        // Bash's last word on the ask sequence Esc sent: it toggled, or declined an edited line.
+        if (std::holds_alternative<readline::activation_message::Toggled>(*activation) ||
+            std::holds_alternative<readline::activation_message::Declined>(*activation))
+        {
+            escape_toggle_until_.reset();
         }
         if (const auto* toggled = std::get_if<readline::activation_message::Toggled>(&*activation);
             toggled != nullptr && suggestions_)

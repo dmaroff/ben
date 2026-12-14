@@ -1718,6 +1718,13 @@ TEST(AskCore, EnterHeldBehindTheShortcutNeverRunsARestoredCommand)
     core.push(output("", {core.message("toggled;id=3;shown=command")}));
     EXPECT_EQ(core.sent_to_bash(), "\x18\x06 a");
     ASSERT_TRUE(core.wait_for(kBell, before)) << "a dropped Enter rings the bell";
+    // Ctrl+O runs the line in emacs mode, the mode of the placement: dropped too.
+    core.type("\0"s);
+    core.push(output("", {core.message("toggled;id=4;shown=question")}));
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
+    core.type("\0\x0f"s);
+    core.push(output("", {core.message("toggled;id=5;shown=command")}));
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
     // An Enter typed once the toggle has been handled is the user's: it runs the line.
     core.type("\r");
     EXPECT_EQ(core.sent_to_bash(), "\r");
@@ -1874,6 +1881,39 @@ TEST(AskCore, AKeyEndsTheTypingAtOnceAndEnterIsDiscarded)
         else
         {
             EXPECT_EQ(core.sent_to_bash(), "x");
+        }
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+}
+
+// D-28: Ctrl+O runs the line in emacs mode (operate-and-get-next), so it cannot bypass the
+// typing effect there; in vi modes it does not run the line, and acts as typed.
+TEST(AskCore, CtrlOWhileTheCommandIsTypedIsDiscardedInEmacsOnly)
+{
+    for (const std::string_view mode : {"emacs", "vi"})
+    {
+        SCOPED_TRACE(mode);
+        const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+        LiveCore core(&provider);
+        ask(core, 1, "list big files\0"s, "list big files");
+        const std::optional<PlaceCommand> place = wait_for_place(core);
+        ASSERT_TRUE(place);
+        reply_to_place(core, *place, "placed", kLongCommand, mode);
+        static_cast<void>(core.sent_to_bash(50ms));
+        const std::size_t before = core.shown().size();
+        core.push(output(redraw(kLongCommand)));
+        ASSERT_TRUE(core.wait_for("$ ", before));
+        core.type("\x0f");
+        EXPECT_LT(snapshots_until(core, kLongCommand, before).elapsed, 150ms);
+        if (mode == "emacs")
+        {
+            ASSERT_TRUE(core.wait_for(kBell, before));
+            EXPECT_EQ(core.sent_to_bash(100ms), "");
+        }
+        else
+        {
+            EXPECT_EQ(core.sent_to_bash(), "\x0f");
         }
         core.push(event::OutputClosed{});
         core.finish();
@@ -2344,6 +2384,72 @@ TEST(SuggestionCore, EscapeInEmacsPutsTheQuestionBackThroughBashsToggle)
     core.push(event::OutputClosed{});
     core.finish();
     EXPECT_EQ(provider.requests().size(), 1U);
+}
+
+// D-28: until bash answers the toggle Esc asked for, keys are discarded, so no AI shortcut
+// reaches bash behind it and no answer can be taken for another's.
+TEST(SuggestionCore, KeysAfterEscapeInEmacsAreDiscardedUntilBashAnswers)
+{
+    const CommandProvider provider(three_reply());
+    LiveCore core(&provider);
+    ask_and_show_first(core, provider);
+    core.type("\x1b");
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
+    // The shortcut and Enter, before bash answers: discarded, never held or replayed.
+    core.type("\0"s);
+    core.type("\r");
+    core.type("x");
+    EXPECT_EQ(core.sent_to_bash(100ms), "");
+    core.push(output(redraw("list files"), {core.message("toggled;id=2;shown=question")}));
+    EXPECT_EQ(core.sent_to_bash(100ms), "") << "nothing replayed";
+    // Afterwards, keys are the user's again: the shortcut toggles, and Enter is forwarded.
+    core.type("\0"s);
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
+    core.push(output(redraw("ls -lt"), {core.message("toggled;id=3;shown=command")}));
+    core.type("\r");
+    EXPECT_EQ(core.sent_to_bash(), "\r");
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.requests().size(), 1U);
+}
+
+TEST(SuggestionCore, AfterEscapeADeclinedLineOrNoAnswerLetsKeysThroughAgain)
+{
+    {
+        // Bash found the line edited after all: it declines, and keys reach it again.
+        const CommandProvider provider(three_reply());
+        LiveCore core(&provider);
+        ask_and_show_first(core, provider);
+        core.type("\x1b");
+        EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
+        core.push(output("", {core.message("activate;id=2")}));
+        core.watch(100ms);
+        EXPECT_NE(core.answers().find(" decline 2\n"), std::string::npos) << core.answers();
+        core.type("a");
+        EXPECT_EQ(core.sent_to_bash(100ms), "");
+        core.push(output("", {core.message("declined;id=2")}));
+        core.watch(50ms);
+        core.type("b");
+        EXPECT_EQ(core.sent_to_bash(), "b");
+        core.push(event::OutputClosed{});
+        core.finish();
+        EXPECT_EQ(provider.requests().size(), 1U);
+    }
+    {
+        // No answer: after the activation timeout, keys reach bash again.
+        const CommandProvider provider(three_reply());
+        LiveCore core(&provider);
+        ask_and_show_first(core, provider);
+        core.type("\x1b");
+        EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
+        core.type("a");
+        EXPECT_EQ(core.sent_to_bash(100ms), "");
+        core.watch(readline::kActivationTimeout + 200ms);
+        core.type("b");
+        EXPECT_EQ(core.sent_to_bash(), "b");
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
 }
 
 TEST(SuggestionCore, EscapeInViIsForwardedAndKeepsSuggestionMode)
@@ -3068,6 +3174,75 @@ TEST(AskWithBash, EnterRightAfterTheToggleNeverRunsTheRestoredCommandInEveryKeym
         EXPECT_TRUE(session.enter_until(kSuggestedRan)) << keymap.name << ": " << session.shown();
         session.finish();
         EXPECT_EQ(provider.requests().size(), 1U) << keymap.name;
+    }
+}
+
+// D-28: Esc in emacs, then the AI shortcut and Enter before bash has answered the Esc. The
+// first toggle's answer once ended the shortcut's hold, and the Enter ran the command the
+// second toggle restored. Now the keys after Esc are discarded until bash answers it.
+TEST(AskWithBash, EscapeThenTheShortcutAndEnterNeverRunTheCommand)
+{
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        SCOPED_TRACE(attempt);
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(kKeymaps[0].bashrc));
+        ask_and_place_in(session, provider, kKeymaps[0]);
+        session.watch(300ms);
+        const std::size_t before = session.shown().size();
+        // The exact sequence that ran the command before the fix.
+        session.type("\x1b");
+        session.type("\0\r"s);
+        ASSERT_TRUE(session.wait_for(kAskedLine, before)) << session.shown().substr(before);
+        session.watch(kRunWait);
+        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << "the command never ran";
+        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << "nor the question";
+        // Deliberately: the shortcut brings the command back, and Enter runs it.
+        const std::size_t shown = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kSuggested, shown)) << session.shown().substr(shown);
+        session.watch(200ms);
+        EXPECT_TRUE(session.enter_until(kSuggestedRan)) << session.shown();
+        session.finish();
+        EXPECT_EQ(provider.requests().size(), 1U);
+    }
+}
+
+// D-28: Ctrl+O, which runs the line in emacs mode, behind the AI shortcut or while the command
+// is typed out, never runs it.
+TEST(AskWithBash, CtrlONeverRunsARestoredOrTypedCommandInEmacs)
+{
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(kKeymaps[0].bashrc));
+        ask_and_place_in(session, provider, kKeymaps[0]);
+        std::size_t before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kAskedLine, before));
+        session.watch(200ms);
+        before = session.shown().size();
+        session.type("\0\x0f"s);
+        ASSERT_TRUE(session.wait_for(kSuggested, before)) << session.shown().substr(before);
+        session.watch(kRunWait);
+        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << "not run by Ctrl+O";
+        EXPECT_NE(session.shown().find(kBell, before), std::string::npos);
+        EXPECT_TRUE(session.enter_until(kSuggestedRan));
+        session.finish();
+    }
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(kKeymaps[0].bashrc));
+        session.type(kAskedLine);
+        ASSERT_TRUE(session.wait_for(kAskedLine));
+        const std::size_t before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for("$ " + std::string(kSuggested.substr(0, 6)), before)) << session.shown();
+        session.type("\x0f");
+        session.watch(kRunWait);
+        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << "not run before it was seen";
+        EXPECT_NE(session.shown().find(kBell, before), std::string::npos);
+        EXPECT_TRUE(session.enter_until(kSuggestedRan));
+        session.finish();
     }
 }
 

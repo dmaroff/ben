@@ -18,6 +18,7 @@
 #include "ben/shell/command_line.hpp"
 #include "model_dialog.hpp"
 #include "readline/message.hpp"
+#include "readline/prompt.hpp"
 
 #include <cstddef>
 #include <optional>
@@ -50,6 +51,22 @@ struct Suggestion
 // "is split over several lines". It never quotes the command or anything from the reply,
 // which are untrusted, and names no byte offsets or code points.
 [[nodiscard]] std::string_view rejection_reason(const CommandLineError& error);
+
+// Whether `byte` runs the line by readline's default bindings in `mode` (D-28): Enter (CR) and
+// Ctrl+J (LF) in every keymap, and Ctrl+O (`operate-and-get-next`) in emacs mode only; in vi
+// insert mode it inserts itself and in vi command mode it is unbound. A user's own binding of
+// another key to run the line is not known to Ben and not counted.
+[[nodiscard]] bool is_execution_key(char byte, readline::EditingMode mode);
+
+// Whether `bytes` hold an execution key anywhere, a paste included.
+[[nodiscard]] bool has_execution_key(std::string_view bytes, readline::EditingMode mode);
+
+// `bytes` without their execution keys outside a paste, following the paste state from `paste`.
+// A line break inside a paste is text the paste inserts, and stays.
+[[nodiscard]] std::string without_execution_keys(
+    std::string_view bytes,
+    readline::PasteTracker paste,
+    readline::EditingMode mode);
 
 // Ctrl+Down and Ctrl+Up: `ESC [1;5B` and `ESC [1;5A`, as measured in every terminal tried.
 inline constexpr std::string_view kCtrlDown = "\x1b[1;5B";

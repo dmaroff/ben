@@ -56,8 +56,8 @@
 // half a second (`TypingEffect`, SUG-12): the output is only slowed down, and bash holds the
 // whole command from the start. Output that comes meanwhile follows the command; a status, a
 // toast or a key first writes the rest at once, and a key then acts as usual, except that a
-// read holding Enter is discarded, with the bell, so a command is never run before it is
-// fully shown.
+// read holding a key that runs the line (Enter, Ctrl+J, and Ctrl+O in emacs mode) is
+// discarded, with the bell, so a command is never run before it is fully shown (D-28).
 //
 // Bash's acknowledgement of the first placement starts suggestion mode (SUG-2 to SUG-6,
 // D-40). `Suggestion 1 of 3 · Ctrl+↑/↓ to cycle` is drawn below the line, with the thinking
@@ -73,13 +73,16 @@
 // moved, the row below it may be part of the line, so the indicator is drawn again only when
 // bash next leaves the cursor at the end, after a cycle or a toggle. In emacs mode Esc alone
 // puts the question back (SUG-11): the core forwards the ask sequence in its place, so bash's
-// toggle does it, and no request can follow, as nothing is held. In vi modes Esc is forwarded.
+// toggle does it, and no request can follow, as nothing is held. Until bash answers it, with
+// `toggled` or `declined`, keys are discarded, so no AI shortcut reaches bash behind it whose
+// answer could be taken for this one's (D-28). In vi modes Esc is forwarded.
 //
 // The AI shortcut over the placed command, or over the question it replaced, swaps the two
 // back and forth (SUG-10, D-43). Bash decides, by comparing the line itself with both, and
 // swaps them without a request; Ben only ends its hold when bash says `toggled`, and handles
-// the keys held meanwhile as if just typed, except Enter when the command comes back: typed
-// before the command was on the screen, it is dropped, with the bell (D-28). Bash keeps the command placed last, so
+// the keys held meanwhile as if just typed, except the keys that run the line when the
+// command comes back: typed before the command was on the screen, they are dropped, with the
+// bell (D-28). Bash keeps the command placed last, so
 // after cycling the toggle brings back the one selected, and suggestion mode resumes with it. Any other line is a new
 // request, whose reply replaces the suggestions. Up and Down are always bash's own.
 //
@@ -488,10 +491,16 @@ private:
     [[nodiscard]] std::expected<void, IoError> show_status(std::string_view message);
     // Whether `bytes` hold the AI shortcut, whole.
     [[nodiscard]] bool has_ai_shortcut(std::string_view bytes) const;
-    // Whether keys are discarded: a request or a placement is pending.
+    // Whether keys are discarded: a request, a placement, or the toggle Esc asked for is pending.
     [[nodiscard]] bool waiting() const
     {
-        return pending_ask_ || placing_;
+        return pending_ask_ || placing_ || escape_toggle_until_.has_value();
+    }
+    // The editing mode bash reported with the last placement; emacs, whose Ctrl+O runs the
+    // line, before any.
+    [[nodiscard]] readline::EditingMode editing_mode() const
+    {
+        return suggestions_ ? suggestions_->mode : readline::EditingMode::Emacs;
     }
     // Whether the thinking line is wanted: a request or its first placement is pending, not a
     // cycle.
@@ -604,6 +613,9 @@ private:
     std::optional<SuggestionState> suggestions_;
     // The suggestion a cycle is placing, until bash replies. Empty for the first placement.
     std::optional<std::size_t> cycling_to_;
+    // Esc in emacs sent the ask sequence for bash's toggle: until bash says `toggled` or
+    // `declined`, a prompt or a command start, or this deadline, keys are discarded (D-28).
+    std::optional<readline::Clock::time_point> escape_toggle_until_;
     // `Suggestion <i> of <n>` below the line, in suggestion mode.
     LineBelow indicator_;
     Charset charset_ = Charset::Utf8;

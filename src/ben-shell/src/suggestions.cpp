@@ -1,5 +1,6 @@
 #include "suggestions.hpp"
 
+#include <algorithm>
 #include <array>
 #include <expected>
 #include <format>
@@ -62,6 +63,38 @@ std::string_view rejection_reason(const CommandLineError& error)
         return "contains an invisible formatting character";
     }
     return "is not valid text";
+}
+
+bool is_execution_key(char byte, readline::EditingMode mode)
+{
+    // Ctrl+O, operate-and-get-next.
+    constexpr char kCtrlO = '\x0f';
+    return byte == '\r' || byte == '\n' || (byte == kCtrlO && mode == readline::EditingMode::Emacs);
+}
+
+bool has_execution_key(std::string_view bytes, readline::EditingMode mode)
+{
+    return std::ranges::any_of(
+        bytes,
+        [mode](char byte)
+        {
+            return is_execution_key(byte, mode);
+        });
+}
+
+std::string without_execution_keys(std::string_view bytes, readline::PasteTracker paste, readline::EditingMode mode)
+{
+    std::string kept;
+    for (const char byte : bytes)
+    {
+        paste.observe(std::string_view(&byte, 1));
+        if (is_execution_key(byte, mode) && !paste.in_paste())
+        {
+            continue;
+        }
+        kept.push_back(byte);
+    }
+    return kept;
 }
 
 namespace
