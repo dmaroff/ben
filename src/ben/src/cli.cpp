@@ -397,8 +397,9 @@ int choose_ai_shortcut(
     std::optional<ben::shell::AiShortcut> chosen;
     while (!chosen)
     {
-        std::expected<MenuResult, std::string> first =
-            choose(title, {use_default_shortcut_label(), std::string(kChooseAnotherShortcut)}, first_choice);
+        std::expected<MenuResult, std::string> first = choose(
+            title, {use_default_shortcut_label(), std::string(kChooseAnotherShortcut)}, first_choice,
+            EscapeLabel::Cancel);
         if (!first)
         {
             errors << "ben: " << first.error() << '\n';
@@ -414,7 +415,7 @@ int choose_ai_shortcut(
             chosen = ben::shell::kDefaultAiShortcut;
             break;
         }
-        std::expected<MenuResult, std::string> second = choose(title, names, highlighted);
+        std::expected<MenuResult, std::string> second = choose(title, names, highlighted, EscapeLabel::Back);
         if (!second)
         {
             errors << "ben: " << second.error() << '\n';

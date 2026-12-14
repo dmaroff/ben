@@ -136,7 +136,7 @@ the project.
 ## Project Context
 Ben is an AI-assisted command-line session companion. The AI is an advisor, not an operator: **AI-assisted. Human-controlled.**
 
-**Design principle (D-32): Ben is an intelligent Bash shell, not a conversational AI application wrapped around Bash.** Bash remains the primary interface. A plain-language request typed at the prompt and submitted with the AI shortcut (Ctrl+Space by default, `ai-shortcut`) becomes a recommended command on that same line; the user reviews, edits, cycles and presses Enter. Dialogs and alternate-screen views are only for configuration. Conversation history, Chat screens and general-purpose AI discussion are outside the current scope: do not extend them. Check every design and implementation decision against this principle.
+**Design principle (D-32): Ben is an intelligent Bash shell, not a conversational AI application wrapped around Bash.** Bash remains the primary interface. A plain-language request typed at the prompt and submitted with the AI shortcut (Ctrl+] by default, configured through `ai-shortcut`) becomes a recommended command on that same line; the user reviews, edits, cycles and presses Enter. Dialogs and alternate-screen views are only for configuration. Conversation history, Chat screens and general-purpose AI discussion are outside the current scope: do not extend them. Check every design and implementation decision against this principle.
 
 Documentation:
 - AGENTS.md: shared roles, approval rules and working-tree coordination.

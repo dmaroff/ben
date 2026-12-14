@@ -207,7 +207,8 @@ using KeyReader = std::function<std::expected<Outcome, std::string>()>;
 using MenuChooser = std::function<std::expected<MenuResult, std::string>(
     std::string_view title,
     const std::vector<std::string>& labels,
-    std::size_t selected)>;
+    std::size_t selected,
+    EscapeLabel escape)>;
 
 // The first menu of `ben set ai-shortcut` without a value: `Use default (Ctrl+])`, named
 // from `ben::shell::kDefaultAiShortcut`, and this.
@@ -218,7 +219,7 @@ inline constexpr std::string_view kChooseAnotherShortcut = "Choose another short
 // saved shortcut, or `<Not Set>`. The first menu offers the default and "Choose another
 // shortcut...", which lists every supported shortcut, the saved one highlighted and marked
 // `(current)`. Enter saves the choice; Esc in the list goes back to the first menu, and Esc
-// there, or `Ctrl+C`, saves nothing. The settings file is read before anything is shown, so
+// there, labelled Cancel, or `Ctrl+C`, saves nothing. The settings file is read before anything is shown, so
 // a broken file is reported first. Returns the exit status.
 [[nodiscard]] int choose_ai_shortcut(
     const std::filesystem::path& path,

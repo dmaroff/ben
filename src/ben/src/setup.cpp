@@ -666,7 +666,12 @@ ben::shell::ModelEditing session_model_editing(std::filesystem::path path, const
 SetupIo terminal_setup_io()
 {
     return SetupIo{
-        .choose = choose,
+        // Esc in setup's menus goes back a step.
+        .choose =
+            [](std::string_view title, const std::vector<std::string>& labels, std::size_t selected)
+        {
+            return choose(title, labels, selected, EscapeLabel::Back);
+        },
         .read_key = read_hidden,
         // Lambdas pick the overload: a function's name alone would be ambiguous.
         .list_models =

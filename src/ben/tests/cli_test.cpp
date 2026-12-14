@@ -1019,6 +1019,7 @@ struct FakeMenus
         std::string title;
         std::vector<std::string> labels;
         std::size_t selected = 0;
+        EscapeLabel escape = EscapeLabel::Back;
     };
 
     std::vector<std::expected<MenuResult, std::string>> results;
@@ -1026,9 +1027,12 @@ struct FakeMenus
 
     [[nodiscard]] MenuChooser chooser()
     {
-        return [this](std::string_view title, const std::vector<std::string>& labels, std::size_t selected)
+        return [this](
+                   std::string_view title, const std::vector<std::string>& labels, std::size_t selected,
+                   EscapeLabel escape)
         {
-            shown.push_back(Shown{.title = std::string(title), .labels = labels, .selected = selected});
+            shown.push_back(
+                Shown{.title = std::string(title), .labels = labels, .selected = selected, .escape = escape});
             if (shown.size() > results.size())
             {
                 ADD_FAILURE() << "an unexpected menu: " << title;
@@ -1077,6 +1081,7 @@ TEST(ChooseAiShortcut, UseDefaultSavesCtrlRightBracket)
     EXPECT_EQ(menus.shown[0].title, "AI shortcut (currently F5)");
     EXPECT_EQ(menus.shown[0].labels, kFirstMenu);
     EXPECT_EQ(menus.shown[0].selected, 0U);
+    EXPECT_EQ(menus.shown[0].escape, EscapeLabel::Cancel) << "Esc leaves without saving";
     EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"Ctrl+]\"\n");
     EXPECT_EQ(
         output.str(),
@@ -1100,6 +1105,7 @@ TEST(ChooseAiShortcut, AnotherShortcutIsChosenFromTheListWithTheCurrentOneHighli
     EXPECT_EQ(menus.shown[1].title, "AI shortcut (currently Ctrl+Space)");
     EXPECT_EQ(menus.shown[1].labels, shortcut_list("Ctrl+Space"));
     EXPECT_EQ(menus.shown[1].selected, 1U);
+    EXPECT_EQ(menus.shown[1].escape, EscapeLabel::Back) << "Esc returns to the first menu";
     EXPECT_EQ(read(path), "# mine\nai-shortcut = \"F5\"\n");
     EXPECT_EQ(errors.str(), "");
 }
@@ -1140,6 +1146,7 @@ TEST(ChooseAiShortcut, EscInTheListGoesBackAndEscThenSavesNothing)
     ASSERT_EQ(menus.shown.size(), 3U);
     EXPECT_EQ(menus.shown[2].labels, kFirstMenu);
     EXPECT_EQ(menus.shown[2].selected, 1U) << "back at the choice that led to the list";
+    EXPECT_EQ(menus.shown[2].escape, EscapeLabel::Cancel);
     EXPECT_EQ(read(path), contents);
     EXPECT_EQ(output.str(), "");
     EXPECT_EQ(errors.str(), "ben: cancelled; nothing was saved.\n");

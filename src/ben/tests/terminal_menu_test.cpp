@@ -194,7 +194,9 @@ TEST(MenuLines, ShowTheTitleTheChoicesAndTheKeys)
 {
     MenuSelection selection(3, 1);
     EXPECT_EQ(
-        menu_lines("Choose a provider:", {"Anthropic", "Second", "Third"}, selection, {.rows = 24, .columns = 80}),
+        menu_lines(
+            "Choose a provider:", {"Anthropic", "Second", "Third"}, selection, {.rows = 24, .columns = 80},
+            EscapeLabel::Back),
         (std::vector<MenuLine>{
             {.text = "Choose a provider:", .highlighted = false},
             {.text = "  Anthropic", .highlighted = false},
@@ -202,6 +204,18 @@ TEST(MenuLines, ShowTheTitleTheChoicesAndTheKeys)
             {.text = "  Third", .highlighted = false},
             {.text = "Up/Down: move, Enter: choose, Esc: back", .highlighted = false},
         }));
+}
+
+TEST(MenuLines, EscIsNamedAsTheCallerSays)
+{
+    MenuSelection selection(1, 0);
+    const TerminalSize size{.rows = 24, .columns = 80};
+    EXPECT_EQ(
+        menu_lines("Title", {"Only"}, selection, size, EscapeLabel::Back).back().text,
+        "Up/Down: move, Enter: choose, Esc: back");
+    EXPECT_EQ(
+        menu_lines("Title", {"Only"}, selection, size, EscapeLabel::Cancel).back().text,
+        "Up/Down: move, Enter: choose, Esc: cancel");
 }
 
 TEST(MenuLines, ALongListShowsTheChoicesInViewAndThePosition)
@@ -212,7 +226,8 @@ TEST(MenuLines, ALongListShowsTheChoicesInViewAndThePosition)
         labels.push_back(std::format("Model {}", index));
     }
     MenuSelection selection(10, 9);
-    const std::vector<MenuLine> lines = menu_lines("Choose a model:", labels, selection, {.rows = 5, .columns = 80});
+    const std::vector<MenuLine> lines =
+        menu_lines("Choose a model:", labels, selection, {.rows = 5, .columns = 80}, EscapeLabel::Back);
     EXPECT_EQ(
         lines, (std::vector<MenuLine>{
                    {.text = "Choose a model:", .highlighted = false},
@@ -227,8 +242,9 @@ TEST(MenuLines, ALongListShowsTheChoicesInViewAndThePosition)
 TEST(MenuLines, EveryLineFitsANarrowTerminal)
 {
     MenuSelection selection(2, 0);
-    const std::vector<MenuLine> lines =
-        menu_lines("Choose a model for Chat:", {"A very long model name", "B"}, selection, {.rows = 24, .columns = 12});
+    const std::vector<MenuLine> lines = menu_lines(
+        "Choose a model for Chat:", {"A very long model name", "B"}, selection, {.rows = 24, .columns = 12},
+        EscapeLabel::Back);
     EXPECT_EQ(
         lines, (std::vector<MenuLine>{
                    {.text = "Choose a mo", .highlighted = false},
@@ -252,7 +268,7 @@ TEST(MenuKeys, MoveOrEndTheMenu)
 
 TEST(Choose, NeedsSomethingToChooseFrom)
 {
-    const auto result = choose("Choose:", {}, 0);
+    const auto result = choose("Choose:", {}, 0, EscapeLabel::Back);
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error(), "there is nothing to choose from");
 }
@@ -323,7 +339,8 @@ bool same_settings(const termios& before, const termios& after)
         ::sigaction(kCancelSignals[index], nullptr, &handlers_before[index]);
     }
 
-    const std::expected<MenuResult, std::string> result = choose(kTitle, labels_for(options), options.selected);
+    const std::expected<MenuResult, std::string> result =
+        choose(kTitle, labels_for(options), options.selected, EscapeLabel::Back);
 
     termios after{};
     const bool terminal_restored = ::tcgetattr(STDIN_FILENO, &after) == 0 && same_settings(before, after);
@@ -744,7 +761,7 @@ TEST(MenuTerminal, NeedsATerminal)
         // A new session has no controlling terminal, so /dev/tty cannot be opened.
         ::setsid();
         ::close(pipe_ends[0]);
-        const auto result = choose(kTitle, {"One"}, 0);
+        const auto result = choose(kTitle, {"One"}, 0, EscapeLabel::Back);
         const char* text = !result && result.error() == "a terminal is needed to choose" ? "ok\n" : "wrong\n";
         static_cast<void>(::write(pipe_ends[1], text, std::strlen(text)));
         ::_exit(0);
