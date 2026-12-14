@@ -154,11 +154,10 @@ TEST(AiShortcuts, NoShortcutSendsAByteThatCouldSubmitTheLineOrSignalAProgram)
 
 TEST(AiShortcuts, NoShortcutIsOrOverlapsAnotherOrOneOfBensOwnKeys)
 {
-    // Ben's other keys: Alt+M; Up and Down, which carry the restore; Ctrl+Up and Ctrl+Down,
-    // which cycle; and the private sequences Ben sends bash.
-    const std::vector<std::string_view> bens_keys = {"\x1bm",    "\x1b[A",    "\x1b[B",    "\x1bOA",
-                                                     "\x1bOB",   "\x1b[1;5A", "\x1b[1;5B", "\x18\x06",
-                                                     "\x18\x0e", "\x18\x01",  "\x18\x02"};
+    // Ben's other keys: Alt+M; Ctrl+Up and Ctrl+Down, which cycle; the private sequences Ben
+    // sends bash; and Up and Down, bash's history, which no shortcut may take.
+    const std::vector<std::string_view> bens_keys = {"\x1bm",     "\x1b[A",    "\x1b[B",   "\x1bOA",   "\x1bOB",
+                                                     "\x1b[1;5A", "\x1b[1;5B", "\x18\x06", "\x18\x01", "\x18\x02"};
     for (const AiShortcutKey& key : kAiShortcuts)
     {
         for (const std::string_view other : bens_keys)

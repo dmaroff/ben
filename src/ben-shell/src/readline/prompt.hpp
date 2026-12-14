@@ -69,6 +69,8 @@ public:
         return in_paste_;
     }
 
+    bool operator==(const PasteTracker&) const = default;
+
 private:
     bool in_paste_ = false;
     // The bytes of a marker matched so far, if the input could still be one.

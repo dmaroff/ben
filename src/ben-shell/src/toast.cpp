@@ -3,6 +3,7 @@
 #include "prohibited_characters.hpp"
 #include "utf8.hpp"
 
+#include <algorithm>
 #include <array>
 #include <format>
 
@@ -186,6 +187,92 @@ std::string Toast::draw() const
     return std::format(
         "{}{}{}\x1b[38;5;{}m{}{}{}", kMakeRoom, kToRowBelow, kClearRow, kShades.at(shown_->shade), shown_->text,
         kDefaultForeground, kRestoreCursor);
+}
+
+std::optional<std::string> TypingEffect::start(
+    std::string_view output,
+    std::string_view command,
+    readline::Clock::time_point now)
+{
+    const std::size_t at = command.empty() ? std::string_view::npos : output.rfind(command);
+    if (at == std::string_view::npos)
+    {
+        return std::nullopt;
+    }
+    std::vector<std::size_t> characters;
+    for (std::size_t offset = 0; offset < command.size(); ++offset)
+    {
+        // A byte that does not continue a UTF-8 character starts one.
+        if ((static_cast<unsigned char>(command[offset]) & 0xC0) != 0x80)
+        {
+            characters.push_back(offset);
+        }
+    }
+    if (characters.size() > kMaxTypedCharacters)
+    {
+        return std::nullopt;
+    }
+    const readline::Clock::duration duration =
+        std::min<readline::Clock::duration>(kTypingDuration, kTypingPerCharacter * characters.size());
+    typing_ = Typing{
+        .command = std::string(command),
+        .tail = std::string(output.substr(at + command.size())),
+        .characters = std::move(characters),
+        .written = 0,
+        .start = now,
+        .duration = duration,
+        .next = now + kTypingFrame,
+    };
+    return std::string(output.substr(0, at));
+}
+
+std::optional<readline::Clock::time_point> TypingEffect::deadline() const
+{
+    if (!typing_)
+    {
+        return std::nullopt;
+    }
+    return typing_->next;
+}
+
+std::string TypingEffect::update(readline::Clock::time_point now)
+{
+    if (!typing_ || now < typing_->next)
+    {
+        return {};
+    }
+    Typing& typing = *typing_;
+    const std::size_t total = typing.characters.size();
+    if (now - typing.start >= typing.duration)
+    {
+        return finish();
+    }
+    // The share of the characters that the time elapsed allows, rounded up.
+    const auto elapsed = static_cast<std::size_t>((now - typing.start).count());
+    const auto duration = static_cast<std::size_t>(typing.duration.count());
+    const std::size_t due = std::min(total, ((total * elapsed) + duration - 1) / duration);
+    typing.next = now + kTypingFrame;
+    if (due <= typing.written)
+    {
+        return {};
+    }
+    const std::size_t from = typing.characters.at(typing.written);
+    const std::size_t to = due < total ? typing.characters.at(due) : typing.command.size();
+    typing.written = due;
+    return typing.command.substr(from, to - from);
+}
+
+std::string TypingEffect::finish()
+{
+    if (!typing_)
+    {
+        return {};
+    }
+    const std::size_t from = typing_->written < typing_->characters.size() ? typing_->characters.at(typing_->written)
+                                                                           : typing_->command.size();
+    std::string rest = typing_->command.substr(from) + typing_->tail;
+    typing_.reset();
+    return rest;
 }
 
 } // namespace ben::shell

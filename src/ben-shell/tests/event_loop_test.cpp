@@ -425,7 +425,6 @@ public:
                     ask_outcome_ = core.ask_outcome();
                     ask_conflict_ = core.ask_conflict();
                     placement_outcome_ = core.placement_outcome();
-                    restore_window_open_ = core.restore_window_open();
                     // As `run` does before the core is destroyed, so a worker cannot wait on a
                     // full queue.
                     events_.close();
@@ -542,15 +541,10 @@ public:
     {
         return ask_conflict_;
     }
-    // How the last placement ended, and whether the restore window was still open, once the
-    // core has finished.
+    // How the last placement ended, once the core has finished.
     [[nodiscard]] const std::optional<PlacementOutcome>& placement_outcome() const
     {
         return placement_outcome_;
-    }
-    [[nodiscard]] bool restore_window_open() const
-    {
-        return restore_window_open_;
     }
 
     // The answers the core wrote to the command pipe, which here is a plain file.
@@ -607,7 +601,6 @@ private:
     std::optional<AskOutcome> ask_outcome_;
     bool ask_conflict_ = false;
     std::optional<PlacementOutcome> placement_outcome_;
-    bool restore_window_open_ = false;
     std::atomic<WindowSize> size_ = WindowSize{.rows = 24, .columns = 80};
     std::atomic<bool> finished_ = false;
     // Declared last, so it is joined before the members it uses are destroyed.
@@ -1182,7 +1175,8 @@ TEST(AskCore, KeysTypedWhileTheRequestIsPendingAreDiscardedEnterIncluded)
     // Typed, pasted and Enter: none of it reaches bash, then or later.
     core.type("rm -rf /tmp/x\r");
     core.type("\x1b[200~pasted\r\x1b[201~");
-    core.type("\x03\x04\0"s);
+    // The AI shortcut would cancel (ASK-8): not among them.
+    core.type("\x03\x04");
     EXPECT_EQ(core.sent_to_bash(300ms), "ls\x18\x06");
     provider.release();
     // Discarded until bash has acknowledged the placement, too.
@@ -1625,102 +1619,270 @@ TEST(AskCore, AResizeDrawsTheThinkingLineAgainAtTheNewWidth)
 }
 
 // Plays bash through an AI shortcut for "list files" whose reply is placed as "ls -lt", and
-// acknowledged, so the restore window is open.
+// acknowledged.
 void ask_and_place(LiveCore& core, const CommandProvider& provider, int id = 1)
 {
     ask(core, id, "list files\0"s, "list files");
     ASSERT_TRUE(provider.wait_for_requests(static_cast<std::size_t>(id)));
     acknowledge_placement(core, "list files", "ls -lt", static_cast<std::size_t>(id));
-    // The probe that shows keys reach bash again, sent on: the window stays open.
+    // The probe that shows keys reach bash again.
     ASSERT_EQ(sent_until_forwarded(core), "list files\x18\x06\x18\x02z");
 }
 
-TEST(AskCore, TheFirstUpOrDownAfterAPlacementPutsTheQuestionBackFirst)
-{
-    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
-    // Up and Down, in normal and application-cursor form.
-    for (const std::string_view arrow : {"\x1b[A", "\x1bOA", "\x1b[B", "\x1bOB"})
-    {
-        LiveCore core(&provider);
-        ask_and_place(core, provider);
-        core.type(arrow);
-        EXPECT_EQ(core.sent_to_bash(), std::string(readline::kRestoreSequence) + std::string(arrow))
-            << "in one write, before the arrow";
-        // Only the first: bash has forgotten the question by now.
-        core.type(arrow);
-        core.type("\x1b[A");
-        EXPECT_EQ(core.sent_to_bash(), std::string(arrow) + "\x1b[A");
-        core.push(event::OutputClosed{});
-        core.finish();
-        EXPECT_FALSE(core.restore_window_open());
-        EXPECT_EQ(core.shown().find(kBell), std::string::npos);
-    }
-}
-
-TEST(AskCore, MovingTheCursorOrEditingKeepsTheRestoreWindowBashDecidesWhatWasEdited)
+TEST(AskCore, UpAndDownAfterAPlacementAreBashsOwn)
 {
     const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
     LiveCore core(&provider);
     ask_and_place(core, provider);
-    // Left, a typed character, and an arrow inside a paste: forwarded as they are.
-    core.type("\x1b[D");
-    core.type("x");
-    core.type("\x1b[200~");
+    // Up and Down, in normal and application-cursor form: forwarded as they are (SUG-10).
     core.type("\x1b[A");
-    core.type("\x1b[201~");
-    // Two arrows in one read are not Up: forwarded as they are.
-    core.type("\x1b[A\x1b[A");
-    EXPECT_EQ(core.sent_to_bash(), "\x1b[Dx\x1b[200~\x1b[A\x1b[201~\x1b[A\x1b[A");
+    core.type("\x1bOB");
     core.type("\x1b[B");
-    EXPECT_EQ(core.sent_to_bash(), std::string(readline::kRestoreSequence) + "\x1b[B");
+    EXPECT_EQ(core.sent_to_bash(), "\x1b[A\x1bOB\x1b[B");
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(core.shown().find(kBell), std::string::npos);
+}
+
+TEST(AskCore, ABashToggleAsksNothingAndTheKeysHeldMeanwhileFollowIt)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    LiveCore core(&provider);
+    ask_and_place(core, provider);
+    // The shortcut, and keys typed before bash answers: held.
+    core.type("\0ab"s);
+    core.type("c");
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
+    // Bash swapped the line itself (SUG-10): the held keys reach it now, in order.
+    core.push(output("", {core.message("toggled;id=2")}));
+    EXPECT_EQ(core.sent_to_bash(), "abc");
+    // The shortcut among held keys is the shortcut again.
+    core.type("\0x\0"s);
+    core.push(output("", {core.message("toggled;id=3")}));
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06x\x18\x06");
+    core.push(output("", {core.message("toggled;id=4")}));
+    // A toggle that comes with no hold, from a key bash received itself, changes nothing.
+    core.push(output("", {core.message("toggled;id=5")}));
+    core.type("d");
+    EXPECT_EQ(core.sent_to_bash(), "d");
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.requests().size(), 1U) << "a toggle sends no request";
+    EXPECT_EQ(core.shown().find(kBell), std::string::npos);
+    EXPECT_EQ(core.answers().find(" focus 2"), std::string::npos) << "a toggle needs no answer";
+}
+
+TEST(AskCore, AHeldPasteIsStillAPasteAfterTheToggle)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    LiveCore core(&provider);
+    ask_and_place(core, provider);
+    // A paste starts behind the shortcut, and holds the shortcut's byte: once given back, the
+    // byte is pasted text, not the shortcut.
+    core.type("\0\x1b[200~a\0"s);
+    core.push(output("", {core.message("toggled;id=2")}));
+    core.type("b\x1b[201~");
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06\x1b[200~a\0b\x1b[201~"s);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.requests().size(), 1U);
+}
+
+TEST(AskCore, TheShortcutCancelsAPendingRequestLikeEscape)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true);
+    LiveCore core(&provider);
+    ask_and_wait(core, provider, 1, "show me the largest files");
+    const std::size_t shown_at = core.shown().size();
+    core.type("\0"s);
+    ASSERT_TRUE(core.wait_for(kThinkingRemoved, shown_at)) << core.shown();
+    EXPECT_EQ(provider.wait_for_returns(1), 1) << "the provider was asked to stop";
+    const std::string sent = core.sent_to_bash(50ms) + sent_until_forwarded(core);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(sent, "show me the largest files\x18\x06z") << "no second request: " << ::testing::PrintToString(sent);
+    EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Cancelled{}));
+    EXPECT_EQ(provider.requests().size(), 1U);
+    EXPECT_EQ(core.shown().find(kBell), std::string::npos);
+}
+
+TEST(AskCore, TheShortcutAgainWhileBashConfirmsCancelsBeforeAnythingIsSent)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    LiveCore core(&provider);
+    ask(core, 1, "list files\0\0"s, "list files");
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_TRUE(provider.requests().empty());
+    EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Cancelled{}));
+}
+
+// Readline's redraw of a line holding `command`, as bash writes it after its handler.
+std::string redraw(std::string_view command)
+{
+    return std::format("\r\x1b[K\r$ {}", command);
+}
+
+// A command long enough to be typed over the whole duration.
+constexpr std::string_view kLongCommand = "find . -size +100M -type f -print";
+
+// Snapshots of the screen, from `from`, until `text` appears in one, taken every few
+// milliseconds; the time that took.
+struct Snapshots
+{
+    std::vector<std::string> taken;
+    std::chrono::milliseconds elapsed{0};
+};
+
+Snapshots snapshots_until(LiveCore& core, std::string_view text, std::size_t from)
+{
+    Snapshots snapshots;
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < support::kWaitLimit)
+    {
+        core.watch(5ms);
+        snapshots.taken.push_back(core.shown().substr(from));
+        if (snapshots.taken.back().find(text) != std::string::npos)
+        {
+            break;
+        }
+    }
+    snapshots.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+    return snapshots;
+}
+
+TEST(AskCore, ThePlacedCommandsRedrawIsTypedOutWithReadlinesOwnBytes)
+{
+    const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+    LiveCore core(&provider);
+    ask(core, 1, "list big files\0"s, "list big files");
+    const std::optional<PlaceCommand> place = wait_for_place(core);
+    ASSERT_TRUE(place);
+    const std::size_t before = core.shown().size();
+    // The acknowledgement, then readline's redraw, in one chunk as bash writes them.
+    core.push(output(
+        redraw(kLongCommand) + "\x1b[K", {core.message(
+                                             std::format(
+                                                 "placement;request={};outcome=placed;mode=emacs;line={};point={}",
+                                                 place->request, to_hex(kLongCommand), kLongCommand.size()))}));
+    const Snapshots snapshots = snapshots_until(core, std::string(kLongCommand) + "\x1b[K", before);
+    // The start of the redraw at once, then the command a little at a time (SUG-12).
+    bool partial = false;
+    for (const std::string& snapshot : snapshots.taken)
+    {
+        const std::size_t start = snapshot.find("\r\x1b[K\r$ ");
+        if (start != std::string::npos && snapshot.find(kLongCommand) == std::string::npos &&
+            snapshot.size() > start + 8)
+        {
+            partial = true;
+        }
+    }
+    EXPECT_TRUE(partial) << "part of the command shown before the rest";
+    EXPECT_GE(snapshots.elapsed, 350ms);
+    EXPECT_LE(snapshots.elapsed, 1500ms);
+    core.push(event::OutputClosed{});
+    core.finish();
+    // Exactly readline's bytes, in order, with nothing added but the thinking line's removal.
+    const std::string shown = core.shown().substr(before);
+    EXPECT_NE(shown.find(std::string(kThinkingRemoved) + redraw(kLongCommand) + "\x1b[K"), std::string::npos)
+        << ::testing::PrintToString(shown);
+    EXPECT_EQ(core.shown().find(kBell), std::string::npos);
+}
+
+TEST(AskCore, AKeyEndsTheTypingAtOnceAndEnterIsDiscarded)
+{
+    for (const bool enter : {false, true})
+    {
+        const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+        LiveCore core(&provider);
+        ask(core, 1, "list big files\0"s, "list big files");
+        acknowledge_placement(core, "list big files", kLongCommand);
+        static_cast<void>(core.sent_to_bash(50ms));
+        const std::size_t before = core.shown().size();
+        core.push(output(redraw(kLongCommand)));
+        ASSERT_TRUE(core.wait_for("$ ", before));
+        // While it is being typed: the rest at once, then the key.
+        core.type(enter ? "\r" : "x");
+        EXPECT_LT(snapshots_until(core, kLongCommand, before).elapsed, 150ms) << enter;
+        if (enter)
+        {
+            // Never run before it was seen whole: Enter is dropped, with the bell.
+            ASSERT_TRUE(core.wait_for(kBell, before));
+            EXPECT_EQ(core.sent_to_bash(100ms), "");
+        }
+        else
+        {
+            EXPECT_EQ(core.sent_to_bash(), "x");
+        }
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+}
+
+TEST(AskCore, OutputDuringTheTypingComesAfterTheWholeCommand)
+{
+    const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+    LiveCore core(&provider);
+    ask(core, 1, "list big files\0"s, "list big files");
+    acknowledge_placement(core, "list big files", kLongCommand);
+    const std::size_t before = core.shown().size();
+    // Readline's redraw in two writes, then other output: typing goes on, and the rest follows
+    // the command in order.
+    core.push(output(redraw(kLongCommand)));
+    core.push(output("\x1b[K"));
+    core.push(output("[1]+  Done"));
+    const Snapshots snapshots = snapshots_until(core, "[1]+  Done", before);
+    EXPECT_GE(snapshots.elapsed, 300ms) << "the command was still typed";
+    const std::string shown = core.shown().substr(before);
+    EXPECT_NE(shown.find(redraw(kLongCommand) + "\x1b[K[1]+  Done"), std::string::npos)
+        << ::testing::PrintToString(shown);
     core.push(event::OutputClosed{});
     core.finish();
 }
 
-TEST(AskCore, EnterAPromptACommandStartOrTheShortcutCloseTheRestoreWindow)
+TEST(AskCore, ATogglesRedrawAndAnyOtherOutputAppearAtOnce)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
-    const std::function<void(LiveCore&)> closers[] = {
-        [](LiveCore& core)
-        {
-            core.type("\r");
-        },
-        [](LiveCore& core)
-        {
-            core.push(output("", {core.message("start")}));
-        },
-        [](LiveCore& core)
-        {
-            core.push(output("$ ", {core.message("prompt")}));
-        },
-    };
-    for (const auto& close : closers)
+    const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+    LiveCore core(&provider);
+    ask(core, 1, "list big files\0"s, "list big files");
+    acknowledge_placement(core, "list big files", kLongCommand);
+    std::size_t before = core.shown().size();
+    core.push(output(redraw(kLongCommand)));
+    ASSERT_TRUE(core.wait_for(kLongCommand, before));
+    // Back to the question and to the command again: instantly, as redrawn.
+    int id = 2;
+    for (const std::string_view line : {std::string_view("list big files"), kLongCommand})
     {
-        LiveCore core(&provider);
-        ask_and_place(core, provider);
-        close(core);
-        core.push(output("$ ", {core.message("prompt")}));
-        core.type("\x1b[A");
-        const std::string sent = core.sent_to_bash();
-        EXPECT_TRUE(sent.ends_with("\x1b[A")) << ::testing::PrintToString(sent);
-        EXPECT_EQ(sent.find(readline::kRestoreSequence), std::string::npos) << ::testing::PrintToString(sent);
-        core.push(event::OutputClosed{});
-        core.finish();
+        core.type("\0"s);
+        core.push(output(redraw(line), {core.message(std::format("toggled;id={}", id++))}));
+        const Snapshots snapshots = snapshots_until(core, redraw(line), before);
+        EXPECT_LT(snapshots.elapsed, 150ms) << line;
+        before = core.shown().size();
     }
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.requests().size(), 1U);
+}
+
+TEST(AskCore, AWrappedOrLongCommandIsNotTyped)
+{
+    // Not found as one piece in the redraw, or too long: shown as readline draws it.
+    const std::string long_command = "echo " + std::string(kMaxTypedCharacters, 'x');
+    for (const auto& [command, drawn] : {
+             std::pair{std::string("ls -lt --color=auto"), std::string("\r$ ls -lt --co\r\nlor=auto")},
+             std::pair{long_command, redraw(long_command)},
+         })
     {
-        // A new request: bash forgets the question when the shortcut reaches it.
-        const CommandProvider unable(
-            ai::CommandReply{
-                .source = ai::reply_source::LocalStandIn{}, .outcome = ai::command_reply::Unable{.reason = "No."}});
-        LiveCore core(&unable);
-        core.push(output("$ ", {core.message("ask-available"), core.message("prompt")}));
+        const CommandProvider provider(commands_reply({{.command = command, .description = "List"}}));
+        LiveCore core(&provider);
         ask(core, 1, "list files\0"s, "list files");
-        ASSERT_TRUE(core.wait_for("No command suggested"));
-        core.type("\x1b[A");
-        EXPECT_EQ(core.sent_to_bash(), "list files\x18\x06\x1b[A");
+        acknowledge_placement(core, "list files", command);
+        const std::size_t before = core.shown().size();
+        core.push(output(drawn));
+        const Snapshots snapshots = snapshots_until(core, drawn, before);
+        EXPECT_LT(snapshots.elapsed, 150ms) << command;
         core.push(event::OutputClosed{});
         core.finish();
-        EXPECT_FALSE(core.restore_window_open());
     }
 }
 
@@ -1741,7 +1903,7 @@ TEST(AskCore, ARefusedPlacementRingsTheBellShowsWhyAndKeepsTheLine)
         reply_to_place(core, *place, outcome, "list files edited");
         ASSERT_TRUE(core.wait_for(kBell)) << outcome;
         ASSERT_TRUE(core.wait_for(status)) << outcome;
-        // No restore: there is no suggestion to replace.
+        // Keys reach bash again.
         core.type("\x1b[A");
         EXPECT_EQ(core.sent_to_bash(), "list files\x18\x06\x18\x02\x1b[A");
         core.push(event::OutputClosed{});
@@ -1771,7 +1933,6 @@ TEST(AskCore, AnUnconfirmedPlacementIsReportedNotRetriedAndSuspendsPlacements)
     EXPECT_EQ(provider.requests().size(), 2U);
     EXPECT_TRUE(std::holds_alternative<placement_outcome::NotSent>(core.placement_outcome().value()));
     EXPECT_EQ(core.answers().find(" place ", core.answers().find(" place ") + 1), std::string::npos) << "never retried";
-    EXPECT_FALSE(core.restore_window_open());
 }
 
 TEST(AskCore, NothingIsPlacedOnceBashHasLeftThePromptTheRequestCameFrom)
@@ -1861,7 +2022,6 @@ public:
                     ask_outcome_ = core.ask_outcome();
                     ask_conflict_ = core.ask_conflict();
                     placement_outcome_ = core.placement_outcome();
-                    restore_window_open_ = core.restore_window_open();
                     events_.close();
                 }
                 finished_ = true;
@@ -1943,15 +2103,10 @@ public:
     {
         return ask_conflict_;
     }
-    // How the last placement ended, and whether the restore window was still open, once the
-    // core has finished.
+    // How the last placement ended, once the core has finished.
     [[nodiscard]] const std::optional<PlacementOutcome>& placement_outcome() const
     {
         return placement_outcome_;
-    }
-    [[nodiscard]] bool restore_window_open() const
-    {
-        return restore_window_open_;
     }
 
 private:
@@ -1968,7 +2123,6 @@ private:
     std::optional<AskOutcome> ask_outcome_;
     bool ask_conflict_ = false;
     std::optional<PlacementOutcome> placement_outcome_;
-    bool restore_window_open_ = false;
     std::atomic<WindowSize> size_ = WindowSize{.rows = 24, .columns = 80};
     std::atomic<bool> finished_ = false;
     // Declared last, so both threads are joined before the members they use are destroyed.
@@ -2080,28 +2234,25 @@ TEST(AskWithBash, EnterRightAfterTheShortcutIsDiscardedAndRunsNothing)
     EXPECT_EQ(session.shown().find("garbage"), std::string::npos) << session.shown();
 }
 
-TEST(AskWithBash, RepeatedShortcutsSendTheLineOnceForEachRequest)
+TEST(AskWithBash, TheShortcutTwiceInOneReadCancelsAndOnceMoreAsks)
 {
     const CommandProvider provider(suggested_reply());
     AskSession session(provider);
-    // Twice in one read: the second is held with the keys after the first, and dropped.
+    // Twice in one read: the second, held behind the first, cancels it before it is sent.
     session.type(std::string(kAskedLine) + "\0\0"s);
-    ASSERT_TRUE(provider.wait_for_requests(1));
     session.watch(kRunWait);
-    EXPECT_EQ(provider.requests().size(), 1U);
-    // Again once the reply has come: a new request for the same line.
-    const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
-    while (provider.requests().size() < 2 && std::chrono::steady_clock::now() < deadline)
-    {
-        session.type("\0"s);
-        session.watch(100ms);
-    }
-    ASSERT_GE(provider.requests().size(), 2U);
-    // The line on bash's prompt by then: the placed suggestion.
-    EXPECT_EQ(provider.requests().at(1).line(), kSuggested);
+    EXPECT_TRUE(provider.requests().empty());
+    // Once more: the request is sent, and its command placed.
+    session.type("\0"s);
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    ASSERT_TRUE(session.wait_for(kSuggested)) << session.shown();
+    session.watch(kRunWait);
+    EXPECT_EQ(provider.requests().at(0).line(), kAskedLine);
     EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos);
     EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos);
     EXPECT_TRUE(session.enter_until(kSuggestedRan));
+    session.finish();
+    EXPECT_EQ(provider.requests().size(), 1U);
 }
 
 TEST(AskWithBash, ALineThatCannotBeSentIsKeptAndNothingIsSent)
@@ -2171,8 +2322,6 @@ TEST(AskWithBash, AUserBindingOfTheKeyOrTheSequenceIsKeptAndReported)
         "bind '\"\\C-@\": \"[user-binding]\"'\n",
         "bind -m vi-insert '\"\\C-@\": \"[user-binding]\"'\nset -o vi\n",
         "bind -m vi-command '\"\\C-x\\C-f\": \"[user-sequence]\"'\n",
-        // The restore sequence is Ben's too.
-        "bind -m vi-insert '\"\\C-x\\C-n\": \"[user-restore]\"'\n",
     };
     for (const char* bashrc : bashrcs)
     {
@@ -2213,7 +2362,8 @@ TEST(AskWithBash, TheHandlerIsBoundInEveryKeymapAndTheSettingIsNotPassedOn)
             return found;
         };
         EXPECT_EQ(count("\"\\C-x\\C-f\" \"__ben_ask\""), 3U) << session.shown();
-        EXPECT_EQ(count("\"\\C-x\\C-n\" \"__ben_restore\""), 3U) << session.shown();
+        // The Down-arrow restore of earlier versions is gone, with its sequence.
+        EXPECT_EQ(count("\\C-x\\C-n"), 0U) << session.shown();
         EXPECT_EQ(count(key), 3U) << session.shown();
         session.finish();
     }
@@ -2318,7 +2468,7 @@ TEST(AskWithBash, TheThinkingLineFollowsReadlinesRedrawAfterAResize)
     EXPECT_TRUE(session.enter_until(kSuggestedRan)) << session.shown();
 }
 
-// The return to the question (SUG-10, TEST-44), with real bash in every keymap.
+// The toggle (SUG-10, TEST-44) and the typing effect (SUG-12), with real bash in every keymap.
 
 // History entries for Up to move to: an older and a newer command, run before the request.
 // Readline redraws only the part of a line that changed, so each starts differently from the
@@ -2359,131 +2509,232 @@ void ask_and_place_in(AskSession& session, const CommandProvider& provider, cons
     }
 }
 
-TEST(AskWithBash, UpAndDownLeadBackToTheQuestionInEveryKeymap)
-{
-    struct Arrows
-    {
-        const char* name;
-        std::string_view up;
-        std::string_view down;
-    };
-    const Arrows arrows[] = {
-        {"normal", "\x1b[A", "\x1b[B"},
-        {"application", "\x1bOA", "\x1bOB"},
-    };
-    for (const Keymap& keymap : kKeymaps)
-    {
-        for (const Arrows& keys : arrows)
-        {
-            const CommandProvider provider(suggested_reply());
-            AskSession session(provider, std::string(keymap.bashrc));
-            ask_and_place_in(session, provider, keymap);
-            const std::size_t before = session.shown().size();
-            // Up twice and Down twice: through the history and back to the unfinished line.
-            session.type(keys.up);
-            ASSERT_TRUE(session.wait_for("ory-two", before)) << keymap.name << " " << keys.name;
-            session.type(keys.up);
-            ASSERT_TRUE(session.wait_for("ory-one", before)) << keymap.name << " " << keys.name;
-            const std::size_t up_twice = session.shown().size();
-            session.type(keys.down);
-            session.type(keys.down);
-            ASSERT_TRUE(session.wait_for(kAskedLine, up_twice))
-                << keymap.name << " " << keys.name << ": " << ::testing::PrintToString(session.shown().substr(before));
-            session.watch(kRunWait);
-            // The question is back: Enter runs it, and the suggestion never ran.
-            EXPECT_TRUE(session.enter_until(kAskedLineRan)) << keymap.name << " " << keys.name;
-            session.finish();
-            EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name << " " << keys.name;
-            EXPECT_FALSE(session.restore_window_open());
-        }
-    }
-}
-
-TEST(AskWithBash, DownAloneRestoresTheQuestionInEveryKeymap)
+TEST(AskWithBash, TheShortcutTogglesTheQuestionAndTheCommandInEveryKeymapWithoutARequest)
 {
     for (const Keymap& keymap : kKeymaps)
     {
         const CommandProvider provider(suggested_reply());
         AskSession session(provider, std::string(keymap.bashrc));
         ask_and_place_in(session, provider, keymap);
-        const std::size_t before = session.shown().size();
-        session.type("\x1b[B");
-        ASSERT_TRUE(session.wait_for(kAskedLine, before)) << keymap.name << ": " << session.shown().substr(before);
+        // Question, command, question: each at once, from bash alone.
+        for (const std::string_view line : {kAskedLine, kSuggested, kAskedLine})
+        {
+            const std::size_t before = session.shown().size();
+            session.type("\0"s);
+            ASSERT_TRUE(session.wait_for(line, before))
+                << keymap.name << ": " << ::testing::PrintToString(session.shown().substr(before));
+        }
         session.watch(kRunWait);
-        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << keymap.name << ": nothing runs";
-        // Down again: the window is closed, and readline has nothing below.
-        session.type("\x1b[B");
-        session.watch(200ms);
+        // The question is on the line: Enter runs it, and the command never ran.
         EXPECT_TRUE(session.enter_until(kAskedLineRan)) << keymap.name;
         session.finish();
+        EXPECT_EQ(provider.requests().size(), 1U) << keymap.name << ": no request for a toggle";
         EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name;
     }
 }
 
-TEST(AskWithBash, CursorMovementThenUpAndDownStillLeadBackToTheQuestion)
+TEST(AskWithBash, CursorMovementKeepsTheToggle)
 {
     for (const Keymap& keymap : kKeymaps)
     {
         const CommandProvider provider(suggested_reply());
         AskSession session(provider, std::string(keymap.bashrc));
         ask_and_place_in(session, provider, keymap);
-        const std::size_t before = session.shown().size();
-        // Left, Home and End move the cursor without changing the line.
+        // Left and Home move the cursor without changing the line.
         session.type("\x1b[D");
         session.type("\x1b[H");
-        session.type("\x1b[F");
-        session.type("\x1b[A");
-        ASSERT_TRUE(session.wait_for("ory-two", before)) << keymap.name;
-        const std::size_t up = session.shown().size();
-        session.type("\x1b[B");
-        ASSERT_TRUE(session.wait_for(kAskedLine, up)) << keymap.name;
+        session.watch(200ms);
+        const std::size_t before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kAskedLine, before)) << keymap.name;
         session.watch(kRunWait);
         EXPECT_TRUE(session.enter_until(kAskedLineRan)) << keymap.name;
         session.finish();
-        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name;
+        EXPECT_EQ(provider.requests().size(), 1U) << keymap.name;
     }
 }
 
-TEST(AskWithBash, AnEditedSuggestionIsKeptThroughUpAndDown)
+TEST(AskWithBash, AnEditedCommandIsNeverReplacedAndTheShortcutThenAsksAboutIt)
 {
-    const Keymap keymaps[] = {kKeymaps[0], kKeymaps[1]};
-    for (const Keymap& keymap : keymaps)
+    for (const Keymap& keymap : {kKeymaps[0], kKeymaps[1]})
     {
         const CommandProvider provider(suggested_reply());
         AskSession session(provider, std::string(keymap.bashrc));
         ask_and_place_in(session, provider, keymap);
-        // The user's edit makes the line theirs: it is never replaced.
+        // The user's edit makes the line theirs: the shortcut does not toggle it away.
         session.type(" edi\"\"ted");
         ASSERT_TRUE(session.wait_for("edi\"\"ted")) << keymap.name;
-        const std::size_t before = session.shown().size();
-        session.type("\x1b[A");
-        ASSERT_TRUE(session.wait_for("ory-two", before)) << keymap.name;
-        const std::size_t up = session.shown().size();
-        session.type("\x1b[B");
-        ASSERT_TRUE(session.wait_for("edi\"\"ted", up)) << keymap.name;
-        session.watch(kRunWait);
-        EXPECT_TRUE(session.enter_until("suggested-command edited\r\n")) << keymap.name << ": " << session.shown();
+        session.watch(200ms);
+        session.type("\0"s);
+        ASSERT_TRUE(provider.wait_for_requests(2)) << keymap.name << ": " << session.shown();
+        EXPECT_EQ(provider.requests().at(1).line(), std::string(kSuggested) + " edi\"\"ted") << keymap.name;
         session.finish();
         EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << keymap.name;
     }
 }
 
-TEST(AskWithBash, WithHistorySearchOnUpTheSearchUsesTheQuestionAndDownShowsIt)
+TEST(AskWithBash, AnEditedQuestionIsANewRequestWhoseReplyReplacesTheSuggestions)
 {
-    const CommandProvider provider(suggested_reply());
-    AskSession session(
-        provider, std::string("bind '\"\\e[A\": history-search-backward'\nbind '\"\\e[B\": history-search-forward'\n"));
-    const Keymap emacs = kKeymaps[0];
-    ask_and_place_in(session, provider, emacs);
-    const std::size_t before = session.shown().size();
-    // No entry starts with the question: the line stays the question.
-    session.type("\x1b[A");
-    session.type("\x1b[B");
-    ASSERT_TRUE(session.wait_for(kAskedLine, before)) << session.shown().substr(before);
-    session.watch(kRunWait);
-    EXPECT_TRUE(session.enter_until(kAskedLineRan));
-    session.finish();
-    EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos);
+    for (const Keymap& keymap : {kKeymaps[0], kKeymaps[1]})
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc));
+        ask_and_place_in(session, provider, keymap);
+        std::size_t before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kAskedLine, before)) << keymap.name;
+        session.watch(200ms);
+        // Two characters fewer: a different question.
+        session.type("\x7f\x7f");
+        session.watch(200ms);
+        before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(provider.wait_for_requests(2)) << keymap.name << ": " << session.shown();
+        const std::string edited(kAskedLine.substr(0, kAskedLine.size() - 2));
+        EXPECT_EQ(provider.requests().at(1).line(), edited) << keymap.name;
+        ASSERT_TRUE(session.wait_for(kSuggested, before)) << keymap.name;
+        session.watch(kRunWait);
+        // The new command toggles with the edited question, not the first one.
+        before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(edited, before)) << keymap.name;
+        session.watch(kRunWait);
+        session.finish();
+        EXPECT_EQ(provider.requests().size(), 2U) << keymap.name;
+    }
+}
+
+TEST(AskWithBash, UpAndDownAfterAPlacementAreBashsHistory)
+{
+    for (const Keymap& keymap : kKeymaps)
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc));
+        ask_and_place_in(session, provider, keymap);
+        const std::size_t before = session.shown().size();
+        session.type("\x1b[A");
+        ASSERT_TRUE(session.wait_for("ory-two", before)) << keymap.name;
+        session.type("\x1b[A");
+        ASSERT_TRUE(session.wait_for("ory-one", before)) << keymap.name;
+        const std::size_t up_twice = session.shown().size();
+        session.type("\x1b[B");
+        session.type("\x1b[B");
+        // Back at the unfinished line, as readline keeps it: the command.
+        ASSERT_TRUE(session.wait_for(kSuggested, up_twice)) << keymap.name;
+        session.watch(kRunWait);
+        EXPECT_TRUE(session.enter_until(kSuggestedRan)) << keymap.name;
+        session.finish();
+        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << keymap.name;
+    }
+}
+
+TEST(AskWithBash, TheShortcutCancelsAPendingRequestInEveryKeymap)
+{
+    for (const Keymap& keymap : kKeymaps)
+    {
+        const CommandProvider provider(suggested_reply(), true);
+        AskSession session(provider, std::string(keymap.bashrc));
+        session.type(kAskedLine);
+        ASSERT_TRUE(session.wait_for(kAskedLine)) << keymap.name;
+        if (!keymap.after_placement.empty())
+        {
+            session.type(keymap.after_placement);
+            session.watch(800ms);
+        }
+        session.type("\0"s);
+        ASSERT_TRUE(provider.wait_for_requests(1)) << keymap.name;
+        ASSERT_TRUE(session.wait_for(kThinkingText)) << keymap.name;
+        const std::size_t before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kThinkingRemoved, before)) << keymap.name;
+        provider.release();
+        session.watch(kRunWait);
+        // The line is the question, as typed.
+        EXPECT_TRUE(session.enter_until(kAskedLineRan)) << keymap.name;
+        session.finish();
+        EXPECT_EQ(session.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Cancelled{})) << keymap.name;
+        EXPECT_EQ(provider.requests().size(), 1U) << keymap.name;
+        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name;
+    }
+}
+
+// Whether the screen showed the redraw's start without the whole command for a while: the
+// command was typed out. Watches until `command` appears, and reports how long that took.
+std::pair<bool, std::chrono::milliseconds> typed_out(AskSession& session, std::string_view command, std::size_t from)
+{
+    bool partial = false;
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < support::kWaitLimit)
+    {
+        session.watch(5ms);
+        const std::string_view shown = std::string_view(session.shown()).substr(from);
+        if (shown.find(command) != std::string_view::npos)
+        {
+            break;
+        }
+        // Part of the command after the prompt, but not all of it.
+        if (shown.find("$ " + std::string(command.substr(0, 6))) != std::string_view::npos)
+        {
+            partial = true;
+        }
+    }
+    return {partial, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)};
+}
+
+TEST(AskWithBash, ANewCommandIsTypedOutInEveryKeymapAndNothingRunsMeanwhile)
+{
+    for (const Keymap& keymap : kKeymaps)
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc));
+        session.type(kAskedLine);
+        ASSERT_TRUE(session.wait_for(kAskedLine)) << keymap.name;
+        if (!keymap.after_placement.empty())
+        {
+            session.type(keymap.after_placement);
+            session.watch(800ms);
+        }
+        const std::size_t before = session.shown().size();
+        session.type("\0"s);
+        const auto [partial, elapsed] = typed_out(session, kSuggested, before);
+        EXPECT_TRUE(partial) << keymap.name << ": " << ::testing::PrintToString(session.shown().substr(before));
+        EXPECT_GE(elapsed, 250ms) << keymap.name;
+        session.watch(kRunWait);
+        // The line is the whole command, and only Enter runs it.
+        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name;
+        EXPECT_TRUE(session.enter_until(kSuggestedRan)) << keymap.name;
+        session.finish();
+    }
+}
+
+TEST(AskWithBash, EnterWhileTheCommandIsTypedIsDiscardedAndAnotherKeyEditsTheWholeCommand)
+{
+    for (const bool enter : {true, false})
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider);
+        session.type(kAskedLine);
+        ASSERT_TRUE(session.wait_for(kAskedLine));
+        const std::size_t before = session.shown().size();
+        session.type("\0"s);
+        // As soon as part of it is shown.
+        const std::string start = "$ " + std::string(kSuggested.substr(0, 6));
+        ASSERT_TRUE(session.wait_for(start, before)) << session.shown().substr(before);
+        session.type(enter ? "\r" : " mo\"\"re");
+        session.watch(kRunWait);
+        if (enter)
+        {
+            EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << "not run before it was seen";
+            EXPECT_NE(session.shown().find(kBell, before), std::string::npos);
+            EXPECT_TRUE(session.enter_until(kSuggestedRan));
+        }
+        else
+        {
+            // Typed at the end of the whole command.
+            EXPECT_TRUE(session.enter_until("suggested-command more\r\n")) << session.shown().substr(before);
+        }
+        session.finish();
+    }
 }
 
 TEST(AskWithBash, TheQuestionNeverEntersTheHistory)

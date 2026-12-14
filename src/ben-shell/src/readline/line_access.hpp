@@ -52,9 +52,6 @@ namespace ben::shell::readline
 inline constexpr std::string_view kReadTrigger = "\x18\x01";
 // The key that makes bash replace the current line: `Ctrl+X Ctrl+B`.
 inline constexpr std::string_view kReplaceTrigger = "\x18\x02";
-// The private sequence bound to `__ben_restore`, which puts the question back over an
-// unedited suggestion (SUG-10): `Ctrl+X Ctrl+N`. Bash binds it with the AI shortcut.
-inline constexpr std::string_view kRestoreSequence = "\x18\x0e";
 
 // The alternatives of `LineError`.
 namespace line_error

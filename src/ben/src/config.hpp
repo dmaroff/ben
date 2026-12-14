@@ -8,8 +8,10 @@
 // (cli.hpp, D-39); here every one may be missing. The optional `[appearance]` table holds
 // `hint_color = "#788A9B"`, the colour of Ben's prompt mark, as `#` and six hexadecimal
 // digits (CFG-9). A file that is not valid TOML, or holds an unknown key, a value of the wrong type or an invalid
-// value, is reported as an error, and `set` then leaves it untouched (CFG-8). API keys
-// never belong in it (CFG-5).
+// value, is reported as an error, and `set` then leaves it untouched (CFG-8). The one
+// exception is the value `set` is asked to replace: it may be invalid, such as a shortcut
+// that is no longer supported, so the setting can be repaired with `ben set` without
+// editing the file by hand (`load_to_replace`). API keys never belong in it (CFG-5).
 //
 // A file that does not exist yet is created by the first `set`, with
 // `ai-shortcut = "Ctrl+]"` written into it besides the value saved (D-39). An existing
@@ -177,8 +179,21 @@ class ConfigFile
 public:
     [[nodiscard]] static std::expected<ConfigFile, ConfigError> load(const std::filesystem::path& path);
 
+    // As `load`, except that the saved value of `property`, the one about to be replaced
+    // with `set`, may be invalid: a string `check` refuses, or a single value of another type
+    // (not a table or an array). It is
+    // then not taken as a setting (`get` has nothing) but kept as `invalid_value`. Every
+    // other problem in the file is an error, as for `load`.
+    [[nodiscard]] static std::expected<ConfigFile, ConfigError> load_to_replace(
+        const std::filesystem::path& path,
+        Property property);
+
     // The saved value, if any, normalized. Valid until the next `set`.
     [[nodiscard]] std::optional<std::string_view> get(Property property) const;
+
+    // The TOML text of the saved value of `property`, as written in the file, if
+    // `load_to_replace` found it invalid. Nothing after `set`.
+    [[nodiscard]] std::optional<std::string_view> invalid_value(Property property) const;
 
     // Whether the file existed when it was loaded, or has been saved since.
     [[nodiscard]] bool exists() const
@@ -197,20 +212,28 @@ public:
     [[nodiscard]] std::expected<void, ConfigError> set(Property property, std::string_view value);
 
 private:
-    // A saved value, and where its TOML text is in the file, in bytes: `[begin, end)`.
+    // A saved value, and where its TOML text is in the file, in bytes: `[begin, end)`. An
+    // invalid value, kept only by `load_to_replace`, holds that text.
     struct Setting
     {
         std::string value;
         std::size_t begin = 0;
         std::size_t end = 0;
+        bool valid = true;
     };
 
     ConfigFile() = default;
 
-    // Checks `text` as the contents of the file at `path`.
+    // Reads and checks the file at `path`, allowing an invalid value of `replacing`.
+    [[nodiscard]] static std::expected<ConfigFile, ConfigError> read(
+        const std::filesystem::path& path,
+        std::optional<Property> replacing);
+    // Checks `text` as the contents of the file at `path`, allowing an invalid value of
+    // `replacing`.
     [[nodiscard]] static std::expected<ConfigFile, ConfigError> parse(
         const std::filesystem::path& path,
-        std::string text);
+        std::string text,
+        std::optional<Property> replacing = std::nullopt);
     // The text with `value` saved for `property`.
     [[nodiscard]] std::string edited(Property property, std::string_view value) const;
     [[nodiscard]] std::expected<void, ConfigError> save(const std::string& text) const;

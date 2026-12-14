@@ -399,6 +399,18 @@ std::expected<std::filesystem::path, ConfigError> default_config_path()
 
 std::expected<ConfigFile, ConfigError> ConfigFile::load(const std::filesystem::path& path)
 {
+    return read(path, std::nullopt);
+}
+
+std::expected<ConfigFile, ConfigError> ConfigFile::load_to_replace(const std::filesystem::path& path, Property property)
+{
+    return read(path, property);
+}
+
+std::expected<ConfigFile, ConfigError> ConfigFile::read(
+    const std::filesystem::path& path,
+    std::optional<Property> replacing)
+{
     std::expected<std::optional<std::string>, std::error_code> text = read_file(path);
     if (!text)
     {
@@ -413,7 +425,7 @@ std::expected<ConfigFile, ConfigError> ConfigFile::load(const std::filesystem::p
     {
         return std::unexpected(config_error::Encoding{.path = path});
     }
-    std::expected<ConfigFile, ConfigError> file = parse(path, std::move(**text));
+    std::expected<ConfigFile, ConfigError> file = parse(path, std::move(**text), replacing);
     if (file)
     {
         file->exists_ = true;
@@ -421,7 +433,10 @@ std::expected<ConfigFile, ConfigError> ConfigFile::load(const std::filesystem::p
     return file;
 }
 
-std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::path& path, std::string text)
+std::expected<ConfigFile, ConfigError> ConfigFile::parse(
+    const std::filesystem::path& path,
+    std::string text,
+    std::optional<Property> replacing)
 {
     toml::parse_result result = toml::parse(text, path.string());
     if (!result)
@@ -485,19 +500,30 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::
         {
             return invalid(std::format("unknown setting `{}`. Settings: {}", entry.key, property_names()));
         }
+        const std::size_t begin = byte_offset(text, starts, entry.node->source().begin);
+        const std::size_t end = byte_offset(text, starts, entry.node->source().end);
         const toml::value<std::string>* value = entry.node->as_string();
-        if (value == nullptr)
+        std::expected<void, std::string> valid =
+            value == nullptr ? std::unexpected(std::format("`{}` must be a quoted string", entry.key))
+                             : check(*property, value->get());
+        if (!valid && property == replacing && entry.node->is_value())
         {
-            return invalid(std::format("`{}` must be a quoted string", entry.key));
+            // About to be replaced: kept, as written, so `set` can put the new value there.
+            // Only a single value, such as a string or a number: a table or an array spans
+            // more than the text a new value would replace.
+            file.settings_.at(std::to_underlying(*property)) =
+                Setting{.value = text.substr(begin, end - begin), .begin = begin, .end = end, .valid = false};
+            continue;
         }
-        if (auto valid = check(*property, value->get()); !valid)
+        if (!valid)
         {
-            return invalid(valid.error());
+            // The launch refuses the file; `set` is how the value is repaired.
+            return invalid(std::format("{}. Run `ben set {}` to replace it", valid.error(), entry.key));
         }
         file.settings_.at(std::to_underlying(*property)) = Setting{
             .value = *normalized(*property, value->get()),
-            .begin = byte_offset(text, starts, value->source().begin),
-            .end = byte_offset(text, starts, value->source().end),
+            .begin = begin,
+            .end = end,
         };
     }
     file.path_ = path;
@@ -508,7 +534,17 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::
 std::optional<std::string_view> ConfigFile::get(Property property) const
 {
     const std::optional<Setting>& setting = settings_.at(std::to_underlying(property));
-    if (!setting)
+    if (!setting || !setting->valid)
+    {
+        return std::nullopt;
+    }
+    return setting->value;
+}
+
+std::optional<std::string_view> ConfigFile::invalid_value(Property property) const
+{
+    const std::optional<Setting>& setting = settings_.at(std::to_underlying(property));
+    if (!setting || setting->valid)
     {
         return std::nullopt;
     }

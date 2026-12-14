@@ -377,4 +377,104 @@ TEST(ThinkingLine, AppearsBelowTheLineAndLeavesTheScreenAndCursorAsTheyWere)
     }
 }
 
+// The typing effect (SUG-12).
+
+TEST(TypingEffect, WritesTheStartAtOnceThenTheCommandOverTimeThenTheRest)
+{
+    TypingEffect typing;
+    const Clock::time_point start = Clock::now();
+    const std::string command = "find . -size +100M -type f";
+    const std::optional<std::string> now = typing.start("\r\x1b[K\r$ " + command + "\x1b[K", command, start);
+    ASSERT_EQ(now, "\r\x1b[K\r$ ");
+    ASSERT_TRUE(typing.active());
+    EXPECT_EQ(typing.deadline(), start + kTypingFrame);
+    // Nothing before the first frame.
+    EXPECT_EQ(typing.update(start + kTypingFrame - 1ms), "");
+    std::string written;
+    Clock::time_point at = start;
+    std::size_t frames = 0;
+    while (typing.active())
+    {
+        at = *typing.deadline();
+        const std::string part = typing.update(at);
+        written += part;
+        frames += part.empty() ? 0 : 1;
+        ASSERT_LT(at - start, kTypingDuration + kTypingFrame) << "ends on time";
+    }
+    EXPECT_EQ(written, command + "\x1b[K") << "the command, then the rest, in order";
+    EXPECT_GE(at - start, kTypingDuration) << command.size() << " characters take the whole duration";
+    EXPECT_GT(frames, 10U) << "a little at a time";
+    EXPECT_EQ(typing.deadline(), std::nullopt);
+}
+
+TEST(TypingEffect, AShortCommandIsTypedAtThePaceOfACharacter)
+{
+    TypingEffect typing;
+    const Clock::time_point start = Clock::now();
+    ASSERT_TRUE(typing.start("$ ls", "ls", start));
+    std::string written;
+    Clock::time_point at = start;
+    while (typing.active())
+    {
+        at = *typing.deadline();
+        written += typing.update(at);
+    }
+    EXPECT_EQ(written, "ls");
+    EXPECT_LT(at - start, 2 * kTypingPerCharacter + kTypingFrame);
+}
+
+TEST(TypingEffect, FinishWritesAllThatIsLeftAtOnce)
+{
+    TypingEffect typing;
+    const Clock::time_point start = Clock::now();
+    ASSERT_TRUE(typing.start("$ echo one two", "echo one two", start));
+    const std::string first = typing.update(start + kTypingDuration / 2);
+    EXPECT_FALSE(first.empty());
+    typing.append("\r\n[1]+ Done");
+    EXPECT_EQ(first + typing.finish(), "echo one two\r\n[1]+ Done");
+    EXPECT_FALSE(typing.active());
+    EXPECT_EQ(typing.finish(), "");
+    EXPECT_EQ(typing.update(start + kTypingDuration), "");
+    // Appending while inactive keeps nothing.
+    typing.append("x");
+    EXPECT_EQ(typing.finish(), "");
+}
+
+TEST(TypingEffect, CharactersAreNeverSplit)
+{
+    TypingEffect typing;
+    const Clock::time_point start = Clock::now();
+    // Two-, three- and four-byte characters.
+    const std::string command = "echo \xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80 done";
+    ASSERT_TRUE(typing.start("$ " + command, command, start));
+    while (typing.active())
+    {
+        const std::string part = typing.update(*typing.deadline());
+        if (!part.empty())
+        {
+            EXPECT_NE(static_cast<unsigned char>(part.front()) & 0xC0, 0x80) << "starts a character";
+        }
+    }
+}
+
+TEST(TypingEffect, TheLastCopyOfTheCommandIsTyped)
+{
+    TypingEffect typing;
+    // The command may also be in the prompt, or in the question.
+    EXPECT_EQ(typing.start("ls> \r\x1b[Kls> ls", "ls", Clock::now()), "ls> \r\x1b[Kls> ");
+}
+
+TEST(TypingEffect, ThereIsNoEffectWhenTheCommandIsNotThereWholeOrIsTooLong)
+{
+    TypingEffect typing;
+    const Clock::time_point start = Clock::now();
+    EXPECT_EQ(typing.start("\r$ ls -l\r\n--color", "ls -l --color", start), std::nullopt) << "wrapped";
+    EXPECT_EQ(typing.start("$ ls", "", start), std::nullopt);
+    const std::string long_command(kMaxTypedCharacters + 1, 'x');
+    EXPECT_EQ(typing.start("$ " + long_command, long_command, start), std::nullopt);
+    EXPECT_FALSE(typing.active());
+    const std::string longest(kMaxTypedCharacters, 'x');
+    EXPECT_TRUE(typing.start("$ " + longest, longest, start));
+}
+
 } // namespace

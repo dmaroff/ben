@@ -203,11 +203,14 @@ __ben_replace_line() {
     __ben_print_line "$request"
 }
 
-# Placement (SUG-1, SUG-9, D-40). What the last placement replaced first, the question, and
-# what it placed, the suggestion. Kept only for `__ben_restore`, and forgotten by it, at every
-# prompt and at the AI shortcut. Nothing is added to the history.
+# Placement (SUG-1, SUG-9) and the toggle (SUG-10). What the last placement replaced first,
+# the question, what it placed, the suggestion, and which of the two the AI shortcut last
+# left on the line: `command`, `question`, or nothing once they are forgotten. They are kept
+# only in this shell, for this command line: forgotten at every prompt, and by the AI
+# shortcut when the line is neither of them. Nothing is added to the history.
 __ben_question=
 __ben_suggestion=
+__ben_shown=
 # The highest request number a placement has served: each is served once, whatever the
 # outcome.
 __ben_last_place=0
@@ -266,6 +269,7 @@ __ben_place() {
                     __ben_question=$expected
                 fi
                 __ben_suggestion=$command
+                __ben_shown=command
                 READLINE_LINE=$command
                 # At the end, in characters of the active locale, as READLINE_POINT counts.
                 READLINE_POINT=${#READLINE_LINE}
@@ -279,29 +283,13 @@ __ben_place() {
         "$__ben_session_token" "$request" "$outcome" "$mode" "$hex" "$point"
 }
 
-# Puts the question back (SUG-10), bound to Ben's private sequence `\C-x\C-n`, which Ben sends
-# in front of the first Up or Down after a placement. Only if the line is still exactly the
-# last suggestion, so an edited line stays. Either way, the question and the suggestion are
-# then forgotten. It takes nothing from Ben, sends nothing and runs nothing, so it needs no
-# token.
-__ben_restore() {
-    local -
-    # Automatic export (set -a) would export the question.
-    set +a
-    if [[ -n $__ben_suggestion && $READLINE_LINE == "$__ben_suggestion" ]]; then
-        READLINE_LINE=$__ben_question
-        READLINE_POINT=${#READLINE_LINE}
-    fi
-    __ben_question= __ben_suggestion=
-}
-
 # Prompt state. Bash announces each prompt and each command start with an authenticated
 # message, so Ben knows whether readline is reading a command line.
 __ben_prompt() {
     local -
     # Automatic export (set -a) would export what is assigned here.
     set +x +a
-    __ben_question= __ben_suggestion=
+    __ben_question= __ben_suggestion= __ben_shown=
     printf '\033]7777;token=%s;prompt\007' "$__ben_session_token"
     __ben_mark_prompt
 }
@@ -403,19 +391,44 @@ __ben_activate() {
 }
 
 # The AI shortcut's handler (D-37), bound to Ben's private sequence `\C-x\C-f`, which Ben
-# forwards in place of the key. The handshake is the activation key's, except that
-# `focused` carries the line, as a line message does: `focused;id=n;line=<hex>;point=<n>`,
-# where point is the cursor's byte offset. The handler then moves the cursor to the end of
-# the line, so the row below the prompt is free, and returns; the line itself is never
-# changed, and nothing is run. A line too long for a message is declined, and stays.
+# forwards in place of the key.
+#
+# First the toggle (SUG-10, D-43). If the line is exactly the suggestion the shortcut last
+# left there, it is replaced by the question; if it is exactly that question, by the
+# suggestion again. This shell holds both, so nothing is asked of the provider, and the
+# line itself decides: an edit of either, by any means, ends the toggle. The handler then
+# sends `toggled;id=n`, which ends Ben's hold, and returns; nothing is run.
+#
+# Otherwise the question and the suggestion are forgotten, and the line is a new request.
+# The handshake is the activation key's, except that `focused` carries the line, as a line
+# message does: `focused;id=n;line=<hex>;point=<n>`, where point is the cursor's byte
+# offset. The handler then moves the cursor to the end of the line, so the row below the
+# prompt is free, and returns; the line itself is never changed, and nothing is run. A line
+# too long for a message is declined, and stays.
 #
 # The key itself is bound to the handler too, as a safety net: it reaches bash only when
-# Ben did not recognize it, and Ben then declines, as it holds nothing.
+# Ben did not recognize it. A toggle needs nothing from Ben; a request is declined, as Ben
+# holds nothing.
 __ben_ask() {
     local -
     # Automatic export (set -a) would export what is assigned here.
     set +x +a
     local id=$(( ++__ben_activations )) answer hex point
+    if [[ $__ben_shown == command && $READLINE_LINE == "$__ben_suggestion" ]]; then
+        READLINE_LINE=$__ben_question
+        __ben_shown=question
+    elif [[ $__ben_shown == question && $READLINE_LINE == "$__ben_question" ]]; then
+        READLINE_LINE=$__ben_suggestion
+        __ben_shown=command
+    else
+        __ben_shown=
+    fi
+    if [[ -n $__ben_shown ]]; then
+        # At the end, in characters of the active locale, as READLINE_POINT counts.
+        READLINE_POINT=${#READLINE_LINE}
+        printf '\033]7777;token=%s;toggled;id=%s\007' "$__ben_session_token" "$id"
+        return
+    fi
     __ben_question= __ben_suggestion=
     printf '\033]7777;token=%s;activate;id=%s\007' "$__ben_session_token" "$id"
     __ben_await_answer "$id"
@@ -428,9 +441,8 @@ __ben_ask() {
     fi
 }
 
-# Binds the AI shortcut and Ben's private sequence to the ask handler, and the restore
-# sequence `\C-x\C-n` to `__ben_restore`, in every keymap, but only if no keymap has a binding
-# of the user's own for any of them. A binding of the key to `set-mark`, `character-search`
+# Binds the AI shortcut and Ben's private sequence to the ask handler, in every keymap, but
+# only if no keymap has a binding of the user's own for either. A binding of the key to `set-mark`, `character-search`
 # or `self-insert` is not counted as the user's: those are readline's defaults for the
 # supported keys (Ctrl+Space and Ctrl+] in emacs, Ctrl+] and Ctrl+^ in vi-insert; the
 # function keys have none). Otherwise nothing is bound, the user's
@@ -442,13 +454,13 @@ __ben_install_ask() {
     for keymap in emacs vi-insert vi-command; do
         bound=$( { bind -m "$keymap" -p; bind -m "$keymap" -s
             bind -m "$keymap" -X; } 2>/dev/null |
-            grep -F -e "\"$key\"" -e '"\C-x\C-f"' -e '"\C-x\C-n"')
+            grep -F -e "\"$key\"" -e '"\C-x\C-f"')
         while IFS= read -r line; do
             case $line in
                 '' | "\"$key\": set-mark" | "\"$key\": character-search" | "\"$key\": self-insert") ;;
                 *)
                     printf '%s\n' "ben: the AI shortcut $name is unavailable: your Bash configuration" \
-                        "binds $key, \\C-x\\C-f or \\C-x\\C-n, which it needs. Your bindings are kept. The" \
+                        "binds $key or \\C-x\\C-f, which it needs. Your bindings are kept. The" \
                         'ai-shortcut setting can choose another key.' >&2
                     local -
                     set +x
@@ -461,7 +473,6 @@ __ben_install_ask() {
     for keymap in emacs vi-insert vi-command; do
         bind -m "$keymap" -x '"\C-x\C-f": __ben_ask'
         bind -m "$keymap" -x "\"$key\": __ben_ask"
-        bind -m "$keymap" -x '"\C-x\C-n": __ben_restore'
     done
     local -
     set +x
@@ -510,11 +521,11 @@ __ben_install_hooks() {
 # Automatic export (set -a) exports functions and variables as they are defined. Nothing of
 # Ben's is for other programs.
 export -n __ben_max_line_bytes __ben_command_fd __ben_command_fifo __ben_activations \
-    __ben_answer_timeout __ben_question __ben_suggestion __ben_last_place
+    __ben_answer_timeout __ben_question __ben_suggestion __ben_shown __ben_last_place
 export -nf __ben_read_latest_command __ben_is_authentic __ben_encode_line __ben_print_line \
     __ben_send_line __ben_replace_line __ben_prompt __ben_mark_prompt __ben_start \
     __ben_install_hooks __ben_await_answer __ben_activate __ben_install_model_key __ben_ask __ben_install_ask __ben_place __ben_decode_hex \
-    __ben_now_microseconds __ben_restore
+    __ben_now_microseconds
 
 # Bound in every keymap: `bind -x` without `-m` binds only the current one, so users of vi
 # mode would lose the keys in command mode, or after switching modes.

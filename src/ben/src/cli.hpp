@@ -219,8 +219,11 @@ inline constexpr std::string_view kChooseAnotherShortcut = "Choose another short
 // saved shortcut, or `<Not Set>`. The first menu offers the default and "Choose another
 // shortcut...", which lists every supported shortcut, the saved one highlighted and marked
 // `(current)`. Enter saves the choice; Esc in the list goes back to the first menu, and Esc
-// there, labelled Cancel, or `Ctrl+C`, saves nothing. The settings file is read before anything is shown, so
-// a broken file is reported first. Returns the exit status.
+// there, labelled Cancel, or `Ctrl+C`, saves nothing. The settings file is read before
+// anything is shown, so a broken file is reported first, but a saved shortcut that is not
+// supported, such as one removed from the list, is no error here, as this replaces it: the
+// title shows it, `(currently "Alt+Enter", not supported)`, and the default is chosen first,
+// as when none is saved. Returns the exit status.
 [[nodiscard]] int choose_ai_shortcut(
     const std::filesystem::path& path,
     const MenuChooser& choose,
@@ -228,7 +231,9 @@ inline constexpr std::string_view kChooseAnotherShortcut = "Choose another short
     std::ostream& errors);
 
 // Runs `get` or `set` on the settings file at `path`, with `input` for a value Ben asks for.
-// Returns the exit status. The other commands are the caller's, and give 0 here.
+// `set` replaces a saved value that is invalid, such as a shortcut no longer supported;
+// any other problem in the file is reported, and nothing is saved. Returns the exit status.
+// The other commands are the caller's, and give 0 here.
 [[nodiscard]] int configure(
     const Command& command,
     const std::filesystem::path& path,

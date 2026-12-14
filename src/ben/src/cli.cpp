@@ -73,7 +73,8 @@ std::string describe_key(const ben::ai::ApiKey& key)
 }
 
 // Saves `value`, or the value the user types. The file is checked before asking, so a
-// broken file is reported before anything is typed.
+// broken file is reported before anything is typed; an invalid saved value of `property`
+// is not a broken file here, as this replaces it.
 std::expected<void, ConfigError> set(
     Property property,
     const std::optional<std::string>& value,
@@ -81,7 +82,7 @@ std::expected<void, ConfigError> set(
     std::istream& input,
     std::ostream& output)
 {
-    std::expected<ConfigFile, ConfigError> file = ConfigFile::load(path);
+    std::expected<ConfigFile, ConfigError> file = ConfigFile::load_to_replace(path, property);
     if (!file)
     {
         return std::unexpected(file.error());
@@ -106,6 +107,30 @@ std::expected<void, ConfigError> set(
     }
     output << "Saved " << name(property) << " in " << path.string() << ".\n";
     return {};
+}
+
+// A value from the settings file, as TOML text, for a menu's title: control characters,
+// which a multi-line string may hold, become `?`, and a long value is cut short.
+std::string shown_value(std::string_view text)
+{
+    constexpr std::size_t kMaxShown = 40;
+    std::size_t length = std::min(text.size(), kMaxShown);
+    // Not inside a UTF-8 character.
+    while (length < text.size() && length > 0 && (static_cast<unsigned char>(text[length]) & 0xC0) == 0x80)
+    {
+        --length;
+    }
+    std::string shown;
+    for (const char character : text.substr(0, length))
+    {
+        const auto byte = static_cast<unsigned char>(character);
+        shown.push_back(byte < 0x20 || byte == 0x7f ? '?' : character);
+    }
+    if (length < text.size())
+    {
+        shown += "...";
+    }
+    return shown;
 }
 
 } // namespace
@@ -359,15 +384,19 @@ int choose_ai_shortcut(
     std::ostream& output,
     std::ostream& errors)
 {
-    std::expected<ConfigFile, ConfigError> file = ConfigFile::load(path);
+    // A saved shortcut that is no longer supported is what this repairs, so it is no error.
+    std::expected<ConfigFile, ConfigError> file = ConfigFile::load_to_replace(path, Property::AiShortcut);
     if (!file)
     {
         errors << "ben: " << to_string(file.error()) << '\n';
         return kExitError;
     }
     const std::optional<ben::shell::AiShortcut> current = file->get(Property::AiShortcut).and_then(ai_shortcut_from);
-    const std::string current_name =
-        current ? std::string(ben::shell::ai_shortcut_key(*current).name) : std::string(kNotSet);
+    std::string current_name = current ? std::string(ben::shell::ai_shortcut_key(*current).name) : std::string(kNotSet);
+    if (const std::optional<std::string_view> unsupported = file->invalid_value(Property::AiShortcut))
+    {
+        current_name = std::format("{}, not supported", shown_value(*unsupported));
+    }
     const std::string title = std::format("AI shortcut (currently {})", current_name);
 
     std::vector<std::string> names;

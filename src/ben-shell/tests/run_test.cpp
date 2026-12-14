@@ -351,13 +351,16 @@ TEST(Run, TheDefaultShortcutPlacesTheLocalStandInsCommandWithoutRunningIt)
     EXPECT_EQ(ben.output().find(kEnterScreen), std::string::npos) << "no Chat screen";
     EXPECT_EQ(ben.output().find("Ben Chat"), std::string::npos);
     EXPECT_EQ(ben.output().find("total "), std::string::npos) << "ls never ran";
-    // Down puts the question back: `echo "restored:"` in front of it, with Ctrl+A, shows the
-    // line bash holds. The quotes keep the echoed line from matching. Bash's acknowledgement
-    // of the placement, which opens the restore window, follows the redrawn line.
-    // Down is typed on its own: in one read with other keys, it is not a lone Down.
+    // Ctrl+] again puts the question back at once, with no second request: `echo "restored:"`
+    // in front of it, with Ctrl+A, shows the line bash holds. The quotes keep the echoed line
+    // from matching. First the placed command finishes appearing.
+    std::this_thread::sleep_for(800ms);
+    // The thinking line is drawn again after each redraw while a request is pending: the last
+    // time it was.
+    const std::size_t thinking = ben.output().rfind("Thinking, please wait...");
+    ben.type("\x1d");
     std::this_thread::sleep_for(300ms);
-    ben.type("\x1b[B");
-    std::this_thread::sleep_for(300ms);
+    EXPECT_EQ(ben.output().find("Thinking, please wait...", thinking + 1), std::string::npos) << "no request";
     ben.type(
         "\x01"
         "echo \"restored:\"\r");

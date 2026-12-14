@@ -115,6 +115,10 @@ std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPay
     {
         return activation_message::Declined{.id = *id};
     }
+    if (kind == "toggled")
+    {
+        return activation_message::Toggled{.id = *id};
+    }
     return std::nullopt;
 }
 
@@ -153,6 +157,7 @@ InputDecision Handoff::input(std::string_view bytes, PasteTracker& paste, bool a
                         .deadline = now + kActivationTimeout,
                         .target = Target::Ask,
                         .answered = std::nullopt,
+                        .paste = paste,
                     };
                     continue;
                 }
@@ -176,6 +181,7 @@ InputDecision Handoff::input(std::string_view bytes, PasteTracker& paste, bool a
                     .deadline = now + kActivationTimeout,
                     .target = Target::ModelDialog,
                     .answered = std::nullopt,
+                    .paste = paste,
                 };
             }
         }
@@ -252,6 +258,18 @@ MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_p
                     .line = focused->line,
                 };
             }
+        }
+    }
+    else if (std::holds_alternative<activation_message::Toggled>(message))
+    {
+        // Only for the AI shortcut's hold, before any activation: the handler that toggles
+        // sends nothing else. A toggle from a key Ben did not hold changes nothing here.
+        if (Holding* holding = std::get_if<Holding>(&state_);
+            holding != nullptr && holding->target == Target::Ask && !holding->answered)
+        {
+            resolution::Toggled toggled{.held = std::move(holding->held), .paste = holding->paste};
+            state_ = Idle{};
+            decision.resolution = std::move(toggled);
         }
     }
     else if (const auto* declined = std::get_if<activation_message::Declined>(&message))

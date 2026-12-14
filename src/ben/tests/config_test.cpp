@@ -571,7 +571,7 @@ TEST(ConfigFile, TheAiShortcutIsReadAndSavedNormalized)
     // refuses one before anything is written.
     write(path, "ai-shortcut = \"Alt+Enter\"\n");
     const std::string message = load_error(path);
-    EXPECT_EQ(message, path.string() + ": " + kShortcutError);
+    EXPECT_EQ(message, path.string() + ": " + kShortcutError + ". Run `ben set ai-shortcut` to replace it");
     write(path, "provider = \"local\"\n");
     file = ConfigFile::load(path);
     ASSERT_TRUE(file.has_value());
@@ -579,6 +579,77 @@ TEST(ConfigFile, TheAiShortcutIsReadAndSavedNormalized)
     ASSERT_FALSE(refused.has_value());
     EXPECT_EQ(to_string(refused.error()), kShortcutError);
     EXPECT_EQ(read(path), "provider = \"local\"\n");
+}
+
+// CFG-8: a value that is no longer valid, such as a shortcut removed from the list, can be
+// replaced with `set` without editing the file first. Nothing else is overlooked.
+TEST(ConfigFile, TheValueBeingReplacedMayBeInvalidButNothingElse)
+{
+    const TestDir dir("replace-invalid");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::string obsolete = "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n"
+                                 "ai-shortcut = \"Alt+Enter\" # was the default\n";
+    write(path, obsolete);
+
+    // A launch, or `get`, still refuses the file.
+    EXPECT_FALSE(ConfigFile::load(path).has_value());
+
+    // Replacing the shortcut: the old value is kept as written, not taken as a setting.
+    auto file = ConfigFile::load_to_replace(path, Property::AiShortcut);
+    ASSERT_TRUE(file.has_value()) << to_string(file.error());
+    EXPECT_EQ(file->get(Property::AiShortcut), std::nullopt);
+    EXPECT_EQ(file->invalid_value(Property::AiShortcut), "\"Alt+Enter\"");
+    EXPECT_EQ(file->get(Property::Provider), "anthropic");
+    EXPECT_EQ(file->invalid_value(Property::Provider), std::nullopt);
+    // A value that is not supported either is still refused, and nothing is written.
+    ASSERT_FALSE(file->set(Property::AiShortcut, "F1").has_value());
+    EXPECT_EQ(read(path), obsolete);
+    // A supported one goes where the old one was, and the file loads again.
+    ASSERT_TRUE(file->set(Property::AiShortcut, "ctrl+]").has_value());
+    EXPECT_EQ(
+        read(path), "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n"
+                    "ai-shortcut = \"Ctrl+]\" # was the default\n");
+    EXPECT_EQ(file->get(Property::AiShortcut), "Ctrl+]");
+    EXPECT_EQ(file->invalid_value(Property::AiShortcut), std::nullopt);
+    EXPECT_EQ(ConfigFile::load(path)->get(Property::AiShortcut), "Ctrl+]");
+
+    // The same for each setting, and for a single value of the wrong type.
+    const std::pair<Property, std::string_view> repairable[] = {
+        {Property::Provider, "provider = \"openai\"\n"},
+        {Property::DefaultModel, "default-model = \"x y\"\n"},
+        {Property::DefaultModel, "default-model = 5\n"},
+        {Property::AiShortcut, "ai-shortcut = true\n"},
+    };
+    for (const auto& [property, contents] : repairable)
+    {
+        write(path, contents);
+        file = ConfigFile::load_to_replace(path, property);
+        ASSERT_TRUE(file.has_value()) << contents;
+        const std::string_view value = property == Property::Provider     ? "local"
+                                       : property == Property::AiShortcut ? "F5"
+                                                                          : "claude-haiku-5-5";
+        ASSERT_TRUE(file->set(property, value).has_value()) << contents;
+        EXPECT_EQ(read(path), std::format("{} = \"{}\"\n", name(property), value));
+    }
+
+    // Any other problem is still reported, and the file is left as it was: another setting's
+    // invalid value, an unknown key, a table or an array, broken TOML.
+    const std::pair<Property, std::string_view> unrelated[] = {
+        {Property::Provider, "provider = \"local\"\nai-shortcut = \"Alt+Enter\"\n"},
+        {Property::AiShortcut, "provider = \"openai\"\nai-shortcut = \"Alt+Enter\"\n"},
+        {Property::AiShortcut, "editor = \"vi\"\nai-shortcut = \"Alt+Enter\"\n"},
+        {Property::AiShortcut, "ai-shortcut = [\"Alt+Enter\"]\n"},
+        {Property::AiShortcut, "[ai-shortcut]\nkey = \"Alt+Enter\"\n"},
+        {Property::AiShortcut, "ai-shortcut = \"Alt+Enter\n"},
+        {Property::AiShortcut, "api-key = \"sk-ant-x\"\nai-shortcut = \"Alt+Enter\"\n"},
+        {Property::AiShortcut, "[appearance]\nhint_color = \"red\"\n"},
+    };
+    for (const auto& [property, contents] : unrelated)
+    {
+        write(path, contents);
+        EXPECT_FALSE(ConfigFile::load_to_replace(path, property).has_value()) << contents;
+        EXPECT_EQ(read(path), contents);
+    }
 }
 
 TEST(ConfigFile, OnlyANewFileGainsTheDefaultAiShortcut)

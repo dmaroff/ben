@@ -80,6 +80,7 @@ TEST(ActivationMessage, IsParsedOnlyInItsExactForm)
         parse(token, "focused;id=7;at-end"),
         ActivationMessage(activation_message::Focused{.id = 7, .at_line_end = true}));
     EXPECT_EQ(parse(token, "declined;id=7"), ActivationMessage(activation_message::Declined{.id = 7}));
+    EXPECT_EQ(parse(token, "toggled;id=7"), ActivationMessage(activation_message::Toggled{.id = 7}));
     // Leading zeros are digits too, and the largest 32-bit number fits.
     EXPECT_EQ(parse(token, "activate;id=007"), ActivationMessage(activation_message::Activate{.id = 7}));
     EXPECT_EQ(
@@ -107,7 +108,11 @@ TEST(ActivationMessage, IsParsedOnlyInItsExactForm)
           "ask-available;x",
           "ask-conflict;x",
           "activate;id=7;line=6c73;point=2",
-          "declined;id=7;line=6c73;point=2"})
+          "declined;id=7;line=6c73;point=2",
+          "toggled;id=",
+          "toggled;id=7;at-end",
+          "toggled;id=7;line=6c73;point=2",
+          "toggled"})
     {
         EXPECT_EQ(parse(token, other), std::nullopt) << other;
     }
@@ -594,6 +599,47 @@ TEST(Handoff, ASecondShortcutWhileOneIsHeldIsHeldAndDropped)
     const Resolution granted =
         resolution::Granted{.target = Target::Ask, .held = "\0"s, .at_line_end = false, .line = "ls"};
     EXPECT_EQ(driver.resolutions, std::vector{granted});
+}
+
+TEST(Handoff, AToggleGivesTheHeldKeysBackWithThePasteStateOfTheirStart)
+{
+    Driver driver = ask_driver();
+    driver.type("ls\0ab"s);
+    driver.type("\x1b[200~c");
+    EXPECT_EQ(driver.forwarded, "ls\x18\x06");
+    driver.receive(activation_message::Toggled{.id = 1});
+    // Not in a paste when the hold began, though the held keys started one.
+    EXPECT_TRUE(driver.paste.in_paste());
+    const Resolution toggled = resolution::Toggled{.held = "ab\x1b[200~c", .paste = PasteTracker{}};
+    EXPECT_EQ(driver.resolutions, std::vector{toggled});
+    EXPECT_TRUE(driver.answers.empty()) << "a toggle needs no answer";
+    // Input passes through again.
+    driver.type("d");
+    EXPECT_EQ(
+        driver.forwarded, "ls\x18\x06"
+                          "d");
+}
+
+TEST(Handoff, AToggleEndsOnlyAnAskHoldNotYetAnswered)
+{
+    // No hold: a toggle of a key bash received itself.
+    Driver idle = ask_driver();
+    idle.receive(activation_message::Toggled{.id = 1});
+    // The model dialog's hold.
+    Driver model;
+    model.type(std::string(kKey) + "x");
+    model.receive(activation_message::Toggled{.id = 1});
+    // A request bash has asked for: only its confirmation or decline ends it.
+    Driver asked = ask_driver();
+    asked.type("ls\0x"s);
+    asked.receive(activation_message::Activate{.id = 1});
+    asked.receive(activation_message::Toggled{.id = 1});
+    for (Driver* driver : {&idle, &model, &asked})
+    {
+        EXPECT_TRUE(driver->resolutions.empty());
+    }
+    EXPECT_TRUE(model.handoff.deadline().has_value()) << "still held";
+    EXPECT_TRUE(asked.handoff.deadline().has_value()) << "still held";
 }
 
 TEST(Handoff, AConfirmationThatDoesNotMatchTheKeyIsAmbiguous)

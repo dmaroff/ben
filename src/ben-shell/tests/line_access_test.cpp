@@ -9,6 +9,7 @@
 #include <sstream>
 #include <tuple>
 
+#include "readline/activation.hpp"
 #include "readline/filter.hpp"
 #include "session_dir.hpp"
 #include "shell_test_support.hpp"
@@ -452,10 +453,10 @@ TEST(LineAccess, ALineTooLongForAMessageIsNotSent)
     EXPECT_EQ(bash.shown().find(bash.token_hex()), std::string::npos);
 }
 
-// Placement against a real bash (SUG-9, SUG-10).
+// Placement and the toggle against a real bash (SUG-9, SUG-10).
 
-// Bash with the AI shortcut set, so the restore sequence is bound as well.
-IntegratedBash bash_with_restore(const std::optional<std::string>& bashrc = std::nullopt)
+// Bash with the AI shortcut set, so the ask handler is bound as well.
+IntegratedBash bash_with_ask(const std::optional<std::string>& bashrc = std::nullopt)
 {
     return IntegratedBash(
         bashrc,
@@ -598,49 +599,116 @@ TEST(Placement, BashIgnoresAPlaceCommandWithoutTheToken)
     EXPECT_EQ((*read)->line, "qz");
 }
 
-TEST(Placement, TheRestoreSequencePutsTheQuestionBackOnlyOverTheUneditedSuggestion)
+// The fields of bash's next message from the ask handler: `toggled` when it swapped the line
+// itself, `activate` when it asks Ben for a request. No one answers that here, and the handler
+// reads the pipe until it gives up, so this waits for its `declined` too.
+std::optional<std::string> next_ask(IntegratedBash& bash)
 {
-    for (const char* bashrc : {"set -o emacs\n", "set -o vi\n"})
+    std::optional<std::string> fields;
+    do
     {
-        IntegratedBash bash = bash_with_restore(std::string{bashrc});
+        fields = bash.next_fields();
+    } while (fields && !fields->starts_with("toggled;") && !fields->starts_with("activate;"));
+    if (fields && fields->starts_with("activate;"))
+    {
+        std::optional<std::string> declined;
+        do
+        {
+            declined = bash.next_fields();
+        } while (declined && !declined->starts_with("declined;"));
+    }
+    return fields;
+}
+
+// The line bash holds now.
+std::string line_of(IntegratedBash& bash)
+{
+    const auto read = bash.read_line(5s);
+    if (!read.has_value() || !read->has_value())
+    {
+        ADD_FAILURE() << "no line";
+        return {};
+    }
+    return (*read)->line;
+}
+
+TEST(Placement, TheAskHandlerTogglesBetweenTheQuestionAndTheUneditedSuggestion)
+{
+    // Emacs, vi insert mode, and vi command mode after Esc.
+    for (const auto& [bashrc, escape] : {
+             std::pair{"set -o emacs\n", ""},
+             std::pair{"set -o vi\n", ""},
+             std::pair{"set -o vi\n", "\x1b"},
+         })
+    {
+        const std::string mode = std::string(bashrc) + (*escape != '\0' ? " (command mode)" : "");
+        IntegratedBash bash = bash_with_ask(std::string{bashrc});
         bash.type("show files");
         ASSERT_TRUE(bash.wait_for("show files"));
         ASSERT_TRUE(bash.place_line("show files", CommandLine::create("ls -lS").value(), 5s).value().has_value());
-        bash.type(kRestoreSequence);
-        auto read = bash.read_line(5s);
-        ASSERT_TRUE(read.has_value() && read->has_value());
-        EXPECT_EQ((*read)->line, "show files") << bashrc;
-
-        // Placed again, then edited: the restore keeps the user's line, and forgets the
-        // question, so a later restore changes nothing either.
-        ASSERT_TRUE(bash.place_line("show files", CommandLine::create("ls -lS").value(), 5s).value().has_value());
-        bash.type("x");
-        bash.type(kRestoreSequence);
-        read = bash.read_line(5s);
-        ASSERT_TRUE(read.has_value() && read->has_value());
-        EXPECT_EQ((*read)->line, "ls -lSx") << bashrc;
-        bash.type("\x7f");
-        bash.type(kRestoreSequence);
-        read = bash.read_line(5s);
-        ASSERT_TRUE(read.has_value() && read->has_value());
-        EXPECT_EQ((*read)->line, "ls -lS") << bashrc << ": forgotten after the first restore";
+        bash.type(escape);
+        // Back and forth, by bash alone: no request.
+        bash.type(kAskSequence);
+        EXPECT_EQ(next_ask(bash), "toggled;id=1") << mode;
+        EXPECT_EQ(line_of(bash), "show files") << mode;
+        bash.type(kAskSequence);
+        EXPECT_EQ(next_ask(bash), "toggled;id=2") << mode;
+        EXPECT_EQ(line_of(bash), "ls -lS") << mode;
+        // Cursor movement changes nothing: Left, or `0` in command mode.
+        bash.type(*escape != '\0' ? "0" : "\x1b[D");
+        bash.type(kAskSequence);
+        EXPECT_EQ(next_ask(bash), "toggled;id=3") << mode;
+        EXPECT_EQ(line_of(bash), "show files") << mode;
+        bash.type(kAskSequence);
+        EXPECT_EQ(next_ask(bash), "toggled;id=4") << mode;
+        EXPECT_EQ(line_of(bash), "ls -lS") << mode;
     }
+}
+
+TEST(Placement, AnEditedSuggestionOrQuestionIsANewRequestAndEndsTheToggle)
+{
+    IntegratedBash bash = bash_with_ask();
+    bash.type("show files");
+    ASSERT_TRUE(bash.wait_for("show files"));
+    ASSERT_TRUE(bash.place_line("show files", CommandLine::create("ls -lS").value(), 5s).value().has_value());
+
+    // The suggestion, edited: the line is the user's, and the shortcut asks about it.
+    bash.type("x");
+    bash.type(kAskSequence);
+    EXPECT_EQ(next_ask(bash), "activate;id=1");
+    EXPECT_EQ(line_of(bash), "ls -lSx");
+    // Edited back to the suggestion: forgotten all the same.
+    bash.type("\x7f");
+    bash.type(kAskSequence);
+    EXPECT_EQ(next_ask(bash), "activate;id=2");
+    EXPECT_EQ(line_of(bash), "ls -lS");
+
+    // The question, edited after a toggle: a new request, never the old suggestion.
+    ASSERT_TRUE(bash.place_line("ls -lS", CommandLine::create("ls -lh").value(), 5s).value().has_value());
+    bash.type("\x15show big files");
+    ASSERT_TRUE(bash.place_line("show big files", CommandLine::create("du -sh *").value(), 5s).value().has_value());
+    bash.type(kAskSequence);
+    EXPECT_EQ(next_ask(bash), "toggled;id=3");
+    EXPECT_EQ(line_of(bash), "show big files");
+    bash.type(" now");
+    bash.type(kAskSequence);
+    EXPECT_EQ(next_ask(bash), "activate;id=4");
+    EXPECT_EQ(line_of(bash), "show big files now");
 }
 
 TEST(Placement, BashForgetsTheQuestionAtTheNextPrompt)
 {
-    IntegratedBash bash = bash_with_restore();
+    IntegratedBash bash = bash_with_ask();
     bash.type("say hi");
     ASSERT_TRUE(bash.wait_for("say hi"));
     ASSERT_TRUE(bash.place_line("say hi", CommandLine::create("echo pla\"\"ced").value(), 5s).value().has_value());
     bash.type("\r");
     ASSERT_TRUE(bash.wait_for("placed\r\n")) << ::testing::PrintToString(bash.shown());
-    // The same text, typed: not a suggestion of this prompt.
+    // The same text, typed: not a suggestion of this prompt, so the shortcut asks about it.
     bash.type("echo pla\"\"ced");
-    bash.type(kRestoreSequence);
-    const auto read = bash.read_line(5s);
-    ASSERT_TRUE(read.has_value() && read->has_value());
-    EXPECT_EQ((*read)->line, "echo pla\"\"ced");
+    bash.type(kAskSequence);
+    EXPECT_EQ(next_ask(bash), "activate;id=1");
+    EXPECT_EQ(line_of(bash), "echo pla\"\"ced");
 }
 
 } // namespace

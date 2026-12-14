@@ -22,7 +22,18 @@
 // is displayed, then draws it again below where the cursor is left; after a resize it draws
 // it again at the new width.
 //
-// Neither does any I/O: the core writes what they return.
+// `TypingEffect` shows a newly placed command as if it were typed (SUG-12). Bash already
+// holds the whole command, validated and placed in one step, and readline redraws the line
+// with it; the effect only slows that redraw down. It finds the command at the end of the
+// redraw's output: everything before it is written at once, which clears the old line and
+// draws the prompt again, then the command's characters follow over about half a second,
+// then the rest, with any output bash wrote meanwhile. So the terminal receives exactly
+// readline's bytes, in their order, and
+// readline's state, the cursor and the line buffer are as they would be without it; no key
+// is sent, and nothing that bash could run ever holds part of the command. When the command
+// is not in the output as one piece, or is long, there is no effect.
+//
+// None of these does any I/O: the core writes what they return.
 
 #pragma once
 
@@ -34,6 +45,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ben::shell
 {
@@ -124,6 +136,72 @@ public:
 private:
     std::optional<WindowSize> size_;
     bool drawn_ = false;
+};
+
+// How long a placed command takes to appear: this pace for each character, but no longer
+// than the duration in all.
+inline constexpr std::chrono::milliseconds kTypingPerCharacter{25};
+inline constexpr std::chrono::milliseconds kTypingDuration{500};
+// How often more of the command is written.
+inline constexpr std::chrono::milliseconds kTypingFrame{16};
+// A command with more characters than this appears at once: typing it would be slow to
+// watch, and it may wrap, which readline may draw in more than one piece.
+inline constexpr std::size_t kMaxTypedCharacters = 160;
+
+class TypingEffect
+{
+public:
+    // Starts typing the last copy of `command` within `output`, bash's output, from `now`.
+    // Returns what to write at once: the output before the command. Nothing, and no effect,
+    // when the command is empty, too long, or not in the output; a new start finishes nothing
+    // and must follow `finish`.
+    [[nodiscard]] std::optional<std::string> start(
+        std::string_view output,
+        std::string_view command,
+        readline::Clock::time_point now);
+
+    // Adds `output`, which bash wrote after, to what is written once the command is: readline
+    // may finish its redraw in a second write, such as a move of the cursor. Only while active.
+    void append(std::string_view output)
+    {
+        if (typing_)
+        {
+            typing_->tail += output;
+        }
+    }
+
+    // Whether some of the output is still to be written.
+    [[nodiscard]] bool active() const
+    {
+        return typing_.has_value();
+    }
+
+    // When `update` next has something to write.
+    [[nodiscard]] std::optional<readline::Clock::time_point> deadline() const;
+
+    // The characters due by `now`, and at the end the rest of the output. Empty when there
+    // is nothing new.
+    [[nodiscard]] std::string update(readline::Clock::time_point now);
+
+    // All that is still to be written, at once, ending the effect. Empty when none is.
+    [[nodiscard]] std::string finish();
+
+private:
+    struct Typing
+    {
+        // The command, then what followed it in the output.
+        std::string command;
+        std::string tail;
+        // Where each character of the command starts, in bytes.
+        std::vector<std::size_t> characters;
+        // How many characters are written.
+        std::size_t written = 0;
+        readline::Clock::time_point start;
+        readline::Clock::duration duration;
+        readline::Clock::time_point next;
+    };
+
+    std::optional<Typing> typing_;
 };
 
 } // namespace ben::shell

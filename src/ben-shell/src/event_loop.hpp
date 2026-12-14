@@ -39,7 +39,8 @@
 // machine fingerprint to the provider's `generate_commands` on a worker thread of its own.
 // From the confirmation until the reply, `Thinking, please wait...` is shown below the prompt
 // (`ThinkingLine`), and every key typed is discarded, Enter included, never forwarded or
-// replayed (ASK-6), except Escape, which cancels the request (ASK-8). The reply's placeable
+// replayed (ASK-6), except Escape and the AI shortcut, which cancel the request (ASK-8). The
+// reply's placeable
 // commands are kept as the ask's outcome, and the first is placed (SUG-1): the core sends a
 // conditional `place` request over the line it asked about (`LineAccess::start_place`), and
 // bash replaces the line only if it is still exactly that line, then acknowledges. Until the
@@ -51,12 +52,18 @@
 // confirm ring the bell and show a short status below the prompt (SUG-7), which bash's output
 // moves below the line again until a key is typed or it fades.
 //
-// From an acknowledged placement until Enter, a prompt or command start, the AI shortcut or
-// the first Up or Down, the first Up or Down that arrives whole in one read, at the prompt and
-// outside a paste, is sent with `kRestoreSequence` in front, in the same write (SUG-10, D-40).
-// Bash's `__ben_restore` then puts the question back if the line is still exactly the
-// suggestion, before readline moves through the history, so returning to the unfinished line
-// shows the question. An edited line stays as it is.
+// Readline's redraw of the line with the placed command is typed out on the screen over about
+// half a second (`TypingEffect`, SUG-12): the output is only slowed down, and bash holds the
+// whole command from the start. Output that comes meanwhile follows the command; a status, a
+// toast or a key first writes the rest at once, and a key then acts as usual, except that a
+// read holding Enter is discarded, with the bell, so a command is never run before it is
+// fully shown.
+//
+// The AI shortcut over the placed command, or over the question it replaced, swaps the two
+// back and forth (SUG-10, D-43). Bash decides, by comparing the line itself with both, and
+// swaps them without a request; Ben only ends its hold when bash says `toggled`, and handles
+// the keys held meanwhile as if just typed. Any other line is a new request, whose reply
+// replaces the suggestions. Up and Down are always bash's own.
 //
 // Cancelling is immediate and does not wait for the provider. The request's worker is asked
 // to stop, which ends its network transfer soon after where it can, and is set aside; its
@@ -401,10 +408,10 @@ public:
         return placement_outcome_;
     }
 
-    // Whether the next Up or Down will be preceded by the restore sequence.
-    [[nodiscard]] bool restore_window_open() const
+    // Whether a placed command is still being typed out on the screen.
+    [[nodiscard]] bool typing() const
     {
-        return restore_window_;
+        return typing_.active();
     }
 
     // Whether bash reported that the user's configuration binds the AI shortcut, so it is
@@ -448,6 +455,8 @@ private:
     // Rings the bell and shows `message` below the prompt, as a status that bash's output at
     // the prompt moves below the line again until a key is typed or it fades.
     [[nodiscard]] std::expected<void, IoError> show_status(std::string_view message);
+    // Whether `bytes` hold the AI shortcut, whole.
+    [[nodiscard]] bool has_ai_shortcut(std::string_view bytes) const;
     // Whether the thinking line is wanted: a request or its placement is pending.
     [[nodiscard]] bool thinking() const
     {
@@ -537,8 +546,16 @@ private:
     // Whether a placement awaits bash's reply, and how the last one ended.
     bool placing_ = false;
     std::optional<PlacementOutcome> placement_outcome_;
-    // Whether the next Up or Down gets the restore sequence in front (SUG-10).
-    bool restore_window_ = false;
+    // The command whose redraw by readline is to be typed out, from its placement until the
+    // redraw, a key, a refusal, or `until`.
+    struct AwaitedRedraw
+    {
+        std::string command;
+        readline::Clock::time_point until;
+    };
+    std::optional<AwaitedRedraw> awaited_redraw_;
+    // The redraw being typed out.
+    TypingEffect typing_;
     // The status shown below the prompt, and whether bash's output still moves it below the
     // line: until a key is typed or it fades.
     std::string status_;

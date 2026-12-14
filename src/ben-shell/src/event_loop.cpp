@@ -45,10 +45,14 @@ constexpr std::chrono::milliseconds kPlacementTimeout{2000};
 // How long a status below the prompt is shown: longer than a toast, as it may hold a reason.
 constexpr std::chrono::milliseconds kStatusLifetime{5000};
 
-// Up and Down, as a normal or an application-cursor terminal sends them.
-bool is_up_or_down(std::string_view bytes)
+// How long after bash acknowledges a placement its redraw of the line may still come, to be
+// typed out (`TypingEffect`). Bash redraws as its handler returns, so normally at once.
+constexpr std::chrono::milliseconds kRedrawWait{500};
+
+// Whether `bytes` hold Enter.
+bool has_enter(std::string_view bytes)
 {
-    return bytes == "\x1b[A" || bytes == "\x1bOA" || bytes == "\x1b[B" || bytes == "\x1bOB";
+    return bytes.find_first_of("\r\n") != std::string_view::npos;
 }
 
 // Why bash refused a placement, for the status below the prompt.
@@ -207,6 +211,7 @@ Core::~Core()
     {
         static_cast<void>(write_screen(kLeaveScreen));
     }
+    static_cast<void>(write_screen(typing_.finish()));
     static_cast<void>(write_screen(toast_.dismiss()));
     static_cast<void>(write_screen(thinking_.hide()));
     // `lister_`, declared last, and the ask workers are joined now, before the other members are
@@ -269,9 +274,12 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             model_dialog_ || toast_.visible() || thinking() ? std::optional(readline::Clock::now() + kResizeCheck)
                                                             : std::nullopt;
         Event event;
+        const std::optional<readline::Clock::time_point> redraw_wait =
+            awaited_redraw_ ? std::optional(awaited_redraw_->until) : std::nullopt;
         const PopStatus status = events.pop(
-            event,
-            earliest({line_access_.deadline(), handoff_.deadline(), model_escape, resize_check, toast_.deadline()}));
+            event, earliest(
+                       {line_access_.deadline(), handoff_.deadline(), model_escape, resize_check, toast_.deadline(),
+                        typing_.deadline(), redraw_wait}));
         if (status == PopStatus::Closed)
         {
             break;
@@ -364,6 +372,17 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 return drawn;
             }
         }
+        if (typing_.active())
+        {
+            if (std::expected<void, IoError> typed = write_screen(typing_.update(readline::Clock::now())); !typed)
+            {
+                return typed;
+            }
+        }
+        if (awaited_redraw_ && readline::Clock::now() >= awaited_redraw_->until)
+        {
+            awaited_redraw_.reset();
+        }
         if (toast_.visible())
         {
             const std::string faded = toast_.update(readline::Clock::now(), screen_size());
@@ -408,38 +427,40 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
         // The paste state still follows the input, so a paste that ends meanwhile is not
         // taken as one still going on.
         paste_.observe(bytes);
-        // Escape cancels, in every editing mode: a read that ends with it, outside a paste
-        // once the read is taken into account. Ending the read, it starts no key sequence,
-        // such as an arrow's. Once the placement has been sent, it cannot be taken back, and
-        // Escape is discarded like any key until bash replies.
-        if (pending_ask_ && !paste_.in_paste() && bytes.ends_with('\x1b'))
+        // Escape or the AI shortcut cancels, in every editing mode, outside a paste once the
+        // read is taken into account (ASK-8): Escape when it ends the read, so it starts no
+        // key sequence such as an arrow's, and the shortcut anywhere in it. Once the
+        // placement has been sent, it cannot be taken back, and both are discarded like any
+        // key until bash replies.
+        if (pending_ask_ && !paste_.in_paste() && (bytes.ends_with('\x1b') || has_ai_shortcut(bytes)))
         {
             return cancel_ask();
         }
         return {};
     }
+    if (typing_.active())
+    {
+        // A key ends the typing effect: the rest of the command appears at once, and the
+        // key then acts on it as usual. Enter is discarded, so a command is never run
+        // before the user has seen all of it (SUG-12).
+        if (std::expected<void, IoError> finished = write_screen(typing_.finish()); !finished)
+        {
+            return finished;
+        }
+        if (has_enter(bytes))
+        {
+            paste_.observe(bytes);
+            return write_screen(kBell);
+        }
+    }
     const bool at_prompt = prompt_state_ == readline::PromptState::AtPrompt;
     readline::InputDecision decision = handoff_.input(bytes, paste_, at_prompt, readline::Clock::now());
     if (!decision.forward.empty())
     {
+        // What bash prints next is the key's doing, not the placed command's redraw.
+        awaited_redraw_.reset();
         // Fails only once bash's input is closed, when its output is about to end too.
-        if (restore_window_ && at_prompt && !paste_.in_paste() && decision.forward == bytes && is_up_or_down(bytes))
-        {
-            // The first Up or Down after a placement: bash puts the question back over the
-            // unedited suggestion first, in the same write, so nothing comes between (SUG-10).
-            restore_window_ = false;
-            pty_.send(std::string(readline::kRestoreSequence) + decision.forward);
-        }
-        else
-        {
-            if (bytes.find_first_of("\r\n") != std::string_view::npos)
-            {
-                // Enter: the line is about to run or change. Closing the window on a line
-                // feed in a paste too only gives up a restore, which is always safe.
-                restore_window_ = false;
-            }
-            pty_.send(decision.forward);
-        }
+        pty_.send(decision.forward);
     }
     if (decision.resolution)
     {
@@ -450,6 +471,14 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
 
 std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
 {
+    if (auto* toggled = std::get_if<readline::resolution::Toggled>(&resolution))
+    {
+        // Bash swapped the question and the suggestion itself (SUG-10). The keys typed
+        // after the shortcut come after the toggle, as if just typed.
+        paste_ = toggled->paste;
+        const std::string held = std::move(toggled->held);
+        return shell_input(held);
+    }
     auto* granted = std::get_if<readline::resolution::Granted>(&resolution);
     if (!granted)
     {
@@ -463,11 +492,10 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
     }
     if (granted->target == readline::Target::Ask)
     {
-        // Bash's ask handler has forgotten the question and the suggestion already.
-        restore_window_ = false;
-        // The bytes held after the shortcut are dropped (ASK-6). An Escape that ends them was
-        // pressed while bash confirmed: the request is cancelled before anything is sent.
-        if (granted->held.ends_with('\x1b'))
+        // The bytes held after the shortcut are dropped (ASK-6). An Escape that ends them, or
+        // the shortcut again, was pressed while bash confirmed: the request is cancelled
+        // before anything is sent.
+        if (granted->held.ends_with('\x1b') || has_ai_shortcut(granted->held))
         {
             ask_outcome_ = ask_outcome::Cancelled{};
             return {};
@@ -624,6 +652,11 @@ std::expected<void, IoError> Core::place(const Suggestion& suggestion)
         return show_status(status);
     }
     placing_ = true;
+    // Bash's redraw of the line with the command, once placed, is typed out (SUG-12).
+    awaited_redraw_ = AwaitedRedraw{
+        .command = suggestion.command.text(),
+        .until = readline::Clock::now() + kPlacementTimeout + kRedrawWait,
+    };
     return {};
 }
 
@@ -636,11 +669,16 @@ std::expected<void, IoError> Core::handle_placement(const readline::PlacementMes
     }
     if (reply.result == readline::PlacementResult::Placed)
     {
-        // Placed, not executed. Readline redraws the line after bash's handler.
+        // Placed, not executed. Readline redraws the line after bash's handler, unless the
+        // redraw has come already and is being typed.
         placement_outcome_ = placement_outcome::Placed{.command = reply.line};
-        restore_window_ = true;
+        if (awaited_redraw_)
+        {
+            awaited_redraw_->until = readline::Clock::now() + kRedrawWait;
+        }
         return {};
     }
+    awaited_redraw_.reset();
     placement_outcome_ = placement_outcome::Refused{.result = reply.result};
     return show_status(refusal_text(reply.result));
 }
@@ -648,6 +686,7 @@ std::expected<void, IoError> Core::handle_placement(const readline::PlacementMes
 std::expected<void, IoError> Core::placement_timed_out()
 {
     placing_ = false;
+    awaited_redraw_.reset();
     placement_outcome_ = placement_outcome::NotConfirmed{};
     if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
     {
@@ -658,6 +697,11 @@ std::expected<void, IoError> Core::placement_timed_out()
 
 std::expected<void, IoError> Core::show_status(std::string_view message)
 {
+    // Drawn relative to the cursor, which must be where readline left it.
+    if (std::expected<void, IoError> finished = write_screen(typing_.finish()); !finished)
+    {
+        return finished;
+    }
     if (std::expected<void, IoError> rung = write_screen(kBell); !rung)
     {
         return rung;
@@ -837,6 +881,10 @@ std::expected<void, IoError> Core::show_toast(std::string_view message)
     {
         return {};
     }
+    if (std::expected<void, IoError> finished = write_screen(typing_.finish()); !finished)
+    {
+        return finished;
+    }
     return write_screen(toast_.show(message, screen_size(), readline::Clock::now()));
 }
 
@@ -844,6 +892,15 @@ std::expected<void, IoError> Core::display(std::string_view output)
 {
     if (output.empty())
     {
+        return {};
+    }
+    if (typing_.active())
+    {
+        // Output after a command being typed comes after all of it, in order: readline may
+        // finish its redraw in a second write, and the rest of the command is due within half
+        // a second.
+        last_displayed_ = output.back();
+        typing_.append(output);
         return {};
     }
     // The toast and the thinking line are drawn relative to the cursor, which the output is
@@ -854,6 +911,19 @@ std::expected<void, IoError> Core::display(std::string_view output)
         return removed;
     }
     last_displayed_ = output.back();
+    if (awaited_redraw_)
+    {
+        // Readline's redraw of the line with the placed command: typed out (SUG-12). Its
+        // start, which clears the old line and draws the prompt, is written at once. The
+        // thinking line is not drawn again: bash's acknowledgement came first, or comes in
+        // this same output.
+        if (std::optional<std::string> now = typing_.start(output, awaited_redraw_->command, readline::Clock::now()))
+        {
+            awaited_redraw_.reset();
+            status_follows_output_ = false;
+            return write_screen(*now);
+        }
+    }
     if (std::expected<void, IoError> written = write_screen(output); !written)
     {
         return written;
@@ -898,6 +968,11 @@ std::expected<void, IoError> Core::write_screen(std::string_view bytes) const
     return {};
 }
 
+bool Core::has_ai_shortcut(std::string_view bytes) const
+{
+    return bytes.find(ai_shortcut_key(handoff_.ai_shortcut()).bytes) != std::string_view::npos;
+}
+
 bool Core::at_line_start() const
 {
     return !last_displayed_ || *last_displayed_ == '\n';
@@ -916,7 +991,7 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         // A new prompt or a command: the line asked about, or placed, is gone, and bash has
         // forgotten the question.
         ++shell_messages_;
-        restore_window_ = false;
+        awaited_redraw_.reset();
         if (*message == readline::ShellMessage::Prompt)
         {
             handoff_.prompt_shown();

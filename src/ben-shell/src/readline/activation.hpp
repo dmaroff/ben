@@ -9,6 +9,9 @@
 // paste, it recognizes no AI shortcut until bash's next prompt: a command that starts in the
 // same read must receive the key unchanged, not Ben's sequence. The ask handler's
 // confirmation carries the line, which Ben then checks and sends; the line is never changed.
+// When the line is exactly the question or the suggestion the shortcut last left there, the
+// handler swaps them itself and says `toggled` instead (SUG-10, D-43): the input held after
+// the key is then given back, to be handled as if it had just been typed.
 //
 // Readline recognizes the key itself, only when it reads it at the prompt, and tells Ben
 // with `activate;id=n`. Bash keeps reading input as soon as its handler returns, so Ben
@@ -120,6 +123,14 @@ struct Focused
     bool operator==(const Focused&) const = default;
 };
 
+// The ask handler swapped the question and its suggestion on the line itself, without a
+// request (SUG-10).
+struct Toggled
+{
+    std::uint32_t id = 0;
+    bool operator==(const Toggled&) const = default;
+};
+
 // Ben declined, input was queued, or no answer came in time.
 struct Declined
 {
@@ -135,11 +146,12 @@ using ActivationMessage = std::variant<
     activation_message::AskConflict,
     activation_message::Activate,
     activation_message::Focused,
+    activation_message::Toggled,
     activation_message::Declined>;
 
 // The fields that follow the token, if they are an activation message in its exact form:
 // `model-activation-available`, `ask-available`, `ask-conflict`, or
-// `activate`, `focused` or `declined` with `;id=` and a decimal number. `focused` may end
+// `activate`, `focused`, `toggled` or `declined` with `;id=` and a decimal number. `focused` may end
 // with `;at-end`, or with `;line=<hex>;point=<n>` from the ask handler, where the hex is
 // encoded as in a line message and `point` is a decimal number no larger than the line.
 [[nodiscard]] std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPayload& payload);
@@ -203,9 +215,19 @@ struct Discarded
     bool operator==(const Discarded&) const = default;
 };
 
+// The AI shortcut toggled the line in bash, which asked nothing of Ben. The bytes held after
+// the key were typed after the toggle: the core handles them now, in order, with the paste
+// state as it was when the hold began, as if they had just been typed.
+struct Toggled
+{
+    std::string held;
+    PasteTracker paste;
+    bool operator==(const Toggled&) const = default;
+};
+
 } // namespace resolution
 
-using Resolution = std::variant<resolution::Granted, resolution::Discarded>;
+using Resolution = std::variant<resolution::Granted, resolution::Discarded, resolution::Toggled>;
 
 // What the core does with a chunk of input.
 struct InputDecision
@@ -254,6 +276,11 @@ public:
         ai_shortcut_ = shortcut;
     }
 
+    [[nodiscard]] AiShortcut ai_shortcut() const
+    {
+        return ai_shortcut_;
+    }
+
     // Bash showed its prompt (its `prompt` message): the AI shortcut is recognized again
     // after Enter.
     void prompt_shown()
@@ -287,6 +314,8 @@ private:
         Target target = Target::ModelDialog;
         // The activation Ben answered `focus` to, if any.
         std::optional<std::uint32_t> answered;
+        // The paste state just after the key, for held bytes given back by a toggle.
+        PasteTracker paste;
     };
     // The held bytes overflowed and were discarded. Input is dropped until the hold would
     // have ended, so the rest of a long paste cannot reach bash either.
