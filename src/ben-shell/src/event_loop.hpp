@@ -42,10 +42,24 @@
 // machine fingerprint to the provider's `generate_commands` on a worker thread of its own.
 // From the confirmation until the reply, `Thinking, please wait...` is shown below the prompt
 // (`ThinkingLine`), and every key typed is discarded, Enter included, never forwarded or
-// replayed (ASK-6), except Escape, which cancels the request (ASK-8). The line on bash's
-// prompt is never changed: the reply's placeable commands are kept as the ask's outcome, and
-// nothing is placed yet. A line that cannot be sent, an error, `unable`, or no command that
-// passes `CommandLine` rings the bell.
+// replayed (ASK-6), except Escape, which cancels the request (ASK-8). The reply's placeable
+// commands are kept as the ask's outcome, and the first is placed (SUG-1): the core sends a
+// conditional `place` request over the line it asked about (`LineAccess::start_place`), and
+// bash replaces the line only if it is still exactly that line, then acknowledges. Until the
+// acknowledgement, the thinking line stays and keys are still discarded, Escape included: the
+// request cannot be taken back. It is sent only while bash is at its prompt, and only if bash
+// has reported no prompt and no command start since it confirmed the request. Nothing is ever
+// executed, and no key that submits the line is sent. A line that cannot be sent, an error,
+// `unable`, no command that passes `CommandLine`, and a placement bash refuses or does not
+// confirm ring the bell and show a short status below the prompt (SUG-7), which bash's output
+// moves below the line again until a key is typed or it fades.
+//
+// From an acknowledged placement until Enter, a prompt or command start, the AI shortcut or
+// the first Up or Down, the first Up or Down that arrives whole in one read, at the prompt and
+// outside a paste, is sent with `kRestoreSequence` in front, in the same write (SUG-10, D-40).
+// Bash's `__ben_restore` then puts the question back if the line is still exactly the
+// suggestion, before readline moves through the history, so returning to the unfinished line
+// shows the question. An edited line stays as it is.
 //
 // Cancelling is immediate and does not wait for the provider. The request's worker is asked
 // to stop, which ends its network transfer soon after where it can, and is set aside; its
@@ -233,13 +247,58 @@ struct Suggested
 
 } // namespace ask_outcome
 
-// How the last AI shortcut request ended.
+// How the last AI shortcut request ended. `Suggested` with commands is followed by a
+// placement (`PlacementOutcome`).
 using AskOutcome = std::variant<
     ask_outcome::Refused,
     ask_outcome::Failed,
     ask_outcome::Unable,
     ask_outcome::Cancelled,
     ask_outcome::Suggested>;
+
+// The alternatives of `PlacementOutcome`.
+namespace placement_outcome
+{
+
+// Bash acknowledged it: the line holds the command, not executed.
+struct Placed
+{
+    std::string command;
+
+    bool operator==(const Placed&) const = default;
+};
+
+// Bash refused it, and the line is unchanged.
+struct Refused
+{
+    readline::PlacementResult result = readline::PlacementResult::Changed;
+
+    bool operator==(const Refused&) const = default;
+};
+
+// Bash did not reply in time. Line requests are now suspended for the session.
+struct NotConfirmed
+{
+    bool operator==(const NotConfirmed&) const = default;
+};
+
+// The request could not be sent: bash was not at its prompt, had started a command or shown
+// a prompt since the request, or line requests were unavailable.
+struct NotSent
+{
+    std::string reason;
+
+    bool operator==(const NotSent&) const = default;
+};
+
+} // namespace placement_outcome
+
+// How the placement of the last request's first suggestion ended.
+using PlacementOutcome = std::variant<
+    placement_outcome::Placed,
+    placement_outcome::Refused,
+    placement_outcome::NotConfirmed,
+    placement_outcome::NotSent>;
 
 // What answers Chat's questions and the AI shortcut's requests: the provider, and the queue
 // its replies come back on. Both are borrowed, and must outlive the core, which joins its
@@ -344,6 +403,24 @@ public:
         return pending_ask_.has_value();
     }
 
+    // Whether a placement is waiting for bash's acknowledgement.
+    [[nodiscard]] bool placing() const
+    {
+        return placing_;
+    }
+
+    // How the last placement ended, if one has.
+    [[nodiscard]] const std::optional<PlacementOutcome>& placement_outcome() const
+    {
+        return placement_outcome_;
+    }
+
+    // Whether the next Up or Down will be preceded by the restore sequence.
+    [[nodiscard]] bool restore_window_open() const
+    {
+        return restore_window_;
+    }
+
     // Whether bash reported that the user's configuration binds the AI shortcut, so it is
     // unavailable in this session.
     [[nodiscard]] bool ask_conflict() const
@@ -370,9 +447,25 @@ private:
     // Cancels the pending AI shortcut request at once: asks its worker to stop, sets it aside,
     // and removes the thinking line. Keys reach bash again.
     [[nodiscard]] std::expected<void, IoError> cancel_ask();
-    // Keeps the outcome of the pending request and removes the thinking line; rings the bell
-    // if there is nothing to place. A reply for a cancelled request only ends its worker.
+    // Keeps the outcome of the pending request and places its first placeable command;
+    // otherwise removes the thinking line, rings the bell and shows why. A reply for a
+    // cancelled request only ends its worker.
     [[nodiscard]] std::expected<void, IoError> handle_command_reply(event::CommandReply reply);
+    // Sends the conditional placement of `suggestion` over the line asked about. If it cannot
+    // be sent, removes the thinking line, rings the bell and shows why.
+    [[nodiscard]] std::expected<void, IoError> place(const Suggestion& suggestion);
+    // Ends the pending placement with bash's reply.
+    [[nodiscard]] std::expected<void, IoError> handle_placement(const readline::PlacementMessage& reply);
+    // Ends the pending placement that bash did not confirm in time.
+    [[nodiscard]] std::expected<void, IoError> placement_timed_out();
+    // Rings the bell and shows `message` below the prompt, as a status that bash's output at
+    // the prompt moves below the line again until a key is typed or it fades.
+    [[nodiscard]] std::expected<void, IoError> show_status(std::string_view message);
+    // Whether the thinking line is wanted: a request or its placement is pending.
+    [[nodiscard]] bool thinking() const
+    {
+        return pending_ask_ || placing_;
+    }
     // The terminal's size, as `set_screen_size` decides.
     [[nodiscard]] WindowSize screen_size() const;
     // Sends the question just submitted in Chat, if any, to the provider on the worker.
@@ -461,6 +554,21 @@ private:
     std::uint64_t last_ask_ = 0;
     std::optional<AskOutcome> ask_outcome_;
     bool ask_conflict_ = false;
+    // The line bash confirmed for the last request, which a placement expects to replace, and
+    // how many prompt and command-start messages bash had sent then. A placement is sent only
+    // if none has come since.
+    std::string ask_line_;
+    std::uint64_t ask_shell_messages_ = 0;
+    std::uint64_t shell_messages_ = 0;
+    // Whether a placement awaits bash's reply, and how the last one ended.
+    bool placing_ = false;
+    std::optional<PlacementOutcome> placement_outcome_;
+    // Whether the next Up or Down gets the restore sequence in front (SUG-10).
+    bool restore_window_ = false;
+    // The status shown below the prompt, and whether bash's output still moves it below the
+    // line: until a key is typed or it fades.
+    std::string status_;
+    bool status_follows_output_ = false;
     // Answers the pending AI shortcut request. A new one replaces it only after the previous
     // reply has arrived, or once the previous request has been cancelled and its worker moved
     // to `stopping_asks_`, so the assignment never waits for a provider. Joined before the

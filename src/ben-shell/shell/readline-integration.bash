@@ -21,9 +21,10 @@
 # Ben writes one command per line to the pipe, then presses a key:
 #   <token> read <request>
 #   <token> replace <request> <hex>
+#   <token> place <request> <expiry> <expected hex> <command hex>
 # Each key takes the most recent command in the pipe, and acts only if it carries the
 # session token and matches the key. Replies are bash line messages that start with the
-# token and repeat the request number.
+# token and repeat the request number; a placement's reply also says what was done.
 #
 # The token is expanded only inside functions that turn off tracing (set -x) first, so it
 # is never printed except inside a message, which Ben removes from the display.
@@ -174,13 +175,21 @@ __ben_send_line() {
     __ben_print_line "$request"
 }
 
-# Replaces the line, then sends the new line back so Ben can check the result.
+# The replace key: `replace` replaces the line unconditionally, then sends the new line back
+# so Ben can check the result (not used by the running application); `place` places a
+# suggestion only if the line is still what Ben expects (below).
 __ben_replace_line() {
     local -
-    set +x
+    # Automatic export (set -a) would export the placement's state.
+    set +x +a
     local token kind request hex line
     __ben_read_latest_command
-    __ben_is_authentic "$token" && [ "$kind" = replace ] || return
+    __ben_is_authentic "$token" || return
+    if [ "$kind" = place ]; then
+        __ben_place "$request" "$hex"
+        return
+    fi
+    [ "$kind" = replace ] || return
     printf -v line '%b' "$(printf '%s' "$hex" | sed 's/../\\x&/g')"
     READLINE_LINE=$line
     # At the end of the line, in characters of the active locale, as READLINE_POINT counts.
@@ -188,11 +197,105 @@ __ben_replace_line() {
     __ben_print_line "$request"
 }
 
+# Placement (SUG-1, SUG-9, D-40). What the last placement replaced first, the question, and
+# what it placed, the suggestion. Kept only for `__ben_restore`, and forgotten by it, at every
+# prompt and at the AI shortcut. Nothing is added to the history.
+__ben_question=
+__ben_suggestion=
+# The highest request number a placement has served: each is served once, whatever the
+# outcome.
+__ben_last_place=0
+
+# Sets the caller's local variable decoded to the bytes the lowercase hex $1 encodes. Fails,
+# with decoded empty, if $1 is not such an encoding.
+__ben_decode_hex() {
+    decoded=
+    [[ $1 =~ ^([0-9a-f]{2})*$ ]] || return
+    printf -v decoded '%b' "$(printf '%s' "$1" | sed 's/../\\x&/g')"
+}
+
+# Sets the caller's local variable now to the time in microseconds since the epoch. Before
+# bash 5.0, which has no EPOCHREALTIME, only to the second, so a placement may be accepted up
+# to a second after its expiry.
+__ben_now_microseconds() {
+    if [[ -n ${EPOCHREALTIME-} ]]; then
+        # The decimal point depends on the locale.
+        now=${EPOCHREALTIME//[!0-9]/}
+    else
+        printf -v now '%(%s)T' -1
+        now=${now}000000
+    fi
+}
+
+# Places the command for request $1, whose other fields are $2: `<expiry> <expected hex>
+# <command hex>`. Only if the request has not been served, has not expired (microseconds since
+# the epoch), no input is queued behind the key, and the line is still exactly the expected
+# text, does it replace the line, with the cursor at the end. It never runs anything. It always
+# replies, with the outcome and the line as it leaves it:
+#   `placement;request=<n>;outcome=<o>;mode=<emacs|vi>;line=<hex>;point=<n>`
+# where the outcome is placed, used, invalid, expired, typing or changed. A placement over the
+# last suggestion, when cycling, keeps the question.
+__ben_place() {
+    local request=$1 expiry expected command decoded now outcome=placed mode=emacs hex point
+    [[ $request =~ ^[0-9]{1,18}$ ]] || return
+    [[ -o vi ]] && mode=vi
+    if (( 10#$request <= __ben_last_place )); then
+        outcome=used
+    else
+        __ben_last_place=$(( 10#$request ))
+        # The fields are copied before __ben_decode_hex, whose own match replaces BASH_REMATCH.
+        if [[ $2 =~ ^([0-9]{1,18})\ ([0-9a-f]+)\ ([0-9a-f]+)$ ]] &&
+            expiry=${BASH_REMATCH[1]} expected=${BASH_REMATCH[2]} command=${BASH_REMATCH[3]} &&
+            __ben_decode_hex "$expected" && expected=$decoded &&
+            __ben_decode_hex "$command" && command=$decoded; then
+            __ben_now_microseconds
+            if (( now > 10#$expiry )); then
+                outcome=expired
+            elif read -t 0; then
+                outcome=typing
+            elif [[ $READLINE_LINE != "$expected" ]]; then
+                outcome=changed
+            else
+                if [[ -z $__ben_suggestion || $expected != "$__ben_suggestion" ]]; then
+                    __ben_question=$expected
+                fi
+                __ben_suggestion=$command
+                READLINE_LINE=$command
+                # At the end, in characters of the active locale, as READLINE_POINT counts.
+                READLINE_POINT=${#READLINE_LINE}
+            fi
+        else
+            outcome=invalid
+        fi
+    fi
+    __ben_encode_line || hex= point=0
+    printf '\033]7777;token=%s;placement;request=%s;outcome=%s;mode=%s;line=%s;point=%s\007' \
+        "$__ben_session_token" "$request" "$outcome" "$mode" "$hex" "$point"
+}
+
+# Puts the question back (SUG-10), bound to Ben's private sequence `\C-x\C-n`, which Ben sends
+# in front of the first Up or Down after a placement. Only if the line is still exactly the
+# last suggestion, so an edited line stays. Either way, the question and the suggestion are
+# then forgotten. It takes nothing from Ben, sends nothing and runs nothing, so it needs no
+# token.
+__ben_restore() {
+    local -
+    # Automatic export (set -a) would export the question.
+    set +a
+    if [[ -n $__ben_suggestion && $READLINE_LINE == "$__ben_suggestion" ]]; then
+        READLINE_LINE=$__ben_question
+        READLINE_POINT=${#READLINE_LINE}
+    fi
+    __ben_question= __ben_suggestion=
+}
+
 # Prompt state. Bash announces each prompt and each command start with an authenticated
 # message, so Ben knows whether readline is reading a command line.
 __ben_prompt() {
     local -
-    set +x
+    # Automatic export (set -a) would export what is assigned here.
+    set +x +a
+    __ben_question= __ben_suggestion=
     printf '\033]7777;token=%s;prompt\007' "$__ben_session_token"
     __ben_mark_prompt
 }
@@ -304,8 +407,10 @@ __ben_activate() {
 # Ben did not recognize it, and Ben then declines, as it holds nothing.
 __ben_ask() {
     local -
-    set +x
+    # Automatic export (set -a) would export what is assigned here.
+    set +x +a
     local id=$(( ++__ben_activations )) answer hex point
+    __ben_question= __ben_suggestion=
     printf '\033]7777;token=%s;activate;id=%s\007' "$__ben_session_token" "$id"
     __ben_await_answer "$id"
     if [[ $answer == focus ]] && ! read -t 0 && __ben_encode_line; then
@@ -317,9 +422,9 @@ __ben_ask() {
     fi
 }
 
-# Binds the AI shortcut and Ben's private sequence to the ask handler in every keymap, but
-# only if no keymap has a binding of the user's own for either; emacs's default `set-mark`
-# for Ctrl+Space is not one. Otherwise nothing is bound, the user's bindings stay, and the
+# Binds the AI shortcut and Ben's private sequence to the ask handler, and the restore
+# sequence `\C-x\C-n` to `__ben_restore`, in every keymap, but only if no keymap has a binding
+# of the user's own for any of them; emacs's default `set-mark` for Ctrl+Space is not one. Otherwise nothing is bound, the user's bindings stay, and the
 # script says so once and tells Ben. Once bound, tells Ben, which translates the key only
 # when it has been told.
 __ben_install_ask() {
@@ -331,11 +436,12 @@ __ben_install_ask() {
     esac
     for keymap in emacs vi-insert vi-command; do
         bound=$( { bind -m "$keymap" -p; bind -m "$keymap" -s
-            bind -m "$keymap" -X; } 2>/dev/null | grep -F -e "\"$key\"" -e '"\C-x\C-f"')
+            bind -m "$keymap" -X; } 2>/dev/null |
+            grep -F -e "\"$key\"" -e '"\C-x\C-f"' -e '"\C-x\C-n"')
         if [[ -n $bound && $bound != '"\C-@": set-mark' ]]; then
             printf '%s\n' "ben: the AI shortcut $name is unavailable: your Bash configuration" \
-                "binds $key or \\C-x\\C-f, which it needs. Your bindings are kept. The ai-shortcut" \
-                'setting can choose another key.' >&2
+                "binds $key, \\C-x\\C-f or \\C-x\\C-n, which it needs. Your bindings are kept. The" \
+                'ai-shortcut setting can choose another key.' >&2
             local -
             set +x
             printf '\033]7777;token=%s;ask-conflict\007' "$__ben_session_token"
@@ -345,6 +451,7 @@ __ben_install_ask() {
     for keymap in emacs vi-insert vi-command; do
         bind -m "$keymap" -x '"\C-x\C-f": __ben_ask'
         bind -m "$keymap" -x "\"$key\": __ben_ask"
+        bind -m "$keymap" -x '"\C-x\C-n": __ben_restore'
     done
     local -
     set +x
@@ -413,11 +520,12 @@ __ben_install_hooks() {
 # Automatic export (set -a) exports functions and variables as they are defined. Nothing of
 # Ben's is for other programs.
 export -n __ben_max_line_bytes __ben_command_fd __ben_command_fifo __ben_activations \
-    __ben_answer_timeout
+    __ben_answer_timeout __ben_question __ben_suggestion __ben_last_place
 export -nf __ben_read_latest_command __ben_is_authentic __ben_encode_line __ben_print_line \
     __ben_send_line __ben_replace_line __ben_prompt __ben_mark_prompt __ben_start \
     __ben_install_hooks __ben_await_answer __ben_activate __ben_install_activation \
-    __ben_install_model_key __ben_ask __ben_install_ask
+    __ben_install_model_key __ben_ask __ben_install_ask __ben_place __ben_decode_hex \
+    __ben_now_microseconds __ben_restore
 
 # Bound in every keymap: `bind -x` without `-m` binds only the current one, so users of vi
 # mode would lose the keys in command mode, or after switching modes.

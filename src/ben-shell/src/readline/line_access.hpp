@@ -15,6 +15,13 @@
 // `handle_reply` and `check_timeout`, so the caller can keep displaying output meanwhile.
 // One request can be pending at a time.
 //
+// A placement (SUG-9) is a request too: Ben writes `place <n> <expiry> <expected> <command>`
+// and presses the replace key, and bash replaces the line only if it is still exactly the
+// expected text, the request has not expired or been served, and no input is queued behind
+// the key. Bash always replies with what it did (`PlacementMessage`). The expiry, in
+// microseconds since the epoch, is the request's deadline, so a key that reaches bash late
+// changes nothing. See ARCHITECTURE.md, "Placement: Bash performs and acknowledges it".
+//
 // A request that times out has already handed its key to bash's input, and Ben cannot take
 // it back. Bash may still act on that key later, and an edit it makes cannot be undone. So
 // after a timeout, line requests are suspended for the rest of the session, and a late
@@ -45,6 +52,9 @@ namespace ben::shell::readline
 inline constexpr std::string_view kReadTrigger = "\x18\x01";
 // The key that makes bash replace the current line: `Ctrl+X Ctrl+B`.
 inline constexpr std::string_view kReplaceTrigger = "\x18\x02";
+// The private sequence bound to `__ben_restore`, which puts the question back over an
+// unedited suggestion (SUG-10): `Ctrl+X Ctrl+N`. Bash binds it with the AI shortcut.
+inline constexpr std::string_view kRestoreSequence = "\x18\x0e";
 
 // The alternatives of `LineError`.
 namespace line_error
@@ -111,11 +121,29 @@ public:
         Clock::time_point now,
         Clock::duration timeout);
 
+    // Asks bash to replace the line with `command`, but only if the line is still exactly
+    // `expected`, and only before `now + timeout`, on the system clock as well. Only a
+    // validated `CommandLine` can be placed (SH-7). The reply arrives through
+    // `handle_placement`, or the request times out as a line request does.
+    [[nodiscard]] std::expected<void, LineError> start_place(
+        const SessionToken& token,
+        std::string_view expected,
+        const CommandLine& command,
+        const KeySender& keys,
+        Clock::time_point now,
+        Clock::duration timeout);
+
     // Checks an authenticated payload from bash's output, received at `now`. Returns the
-    // reply if it is well formed and answers the pending request, which is then complete.
+    // reply if it is well formed and answers the pending read or replace request, which is
+    // then complete.
     // The deadline is checked first, so an expired request cannot succeed. Anything else is
     // discarded and changes nothing.
     [[nodiscard]] std::optional<BashLineMessage> handle_reply(
+        const AuthenticatedPayload& payload,
+        Clock::time_point now);
+
+    // As `handle_reply`, for the pending placement.
+    [[nodiscard]] std::optional<PlacementMessage> handle_placement(
         const AuthenticatedPayload& payload,
         Clock::time_point now);
 
@@ -137,6 +165,8 @@ private:
     {
         std::uint64_t request = 0;
         Clock::time_point deadline;
+        // Whether it is a placement, whose reply is a `PlacementMessage`.
+        bool placement = false;
     };
 
     // Writes the command for the next request, then the key. The key is sent only if the
@@ -147,7 +177,8 @@ private:
         std::string_view trigger,
         const KeySender& keys,
         Clock::time_point now,
-        Clock::duration timeout);
+        Clock::duration timeout,
+        bool placement = false);
 
     // Writes `command` to the pipe, preceded by the token, as one line.
     [[nodiscard]] std::expected<void, IoError> send_command(const SessionToken& token, std::string_view command) const;

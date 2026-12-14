@@ -33,6 +33,33 @@ constexpr WindowSize kFallbackSize{.rows = 24, .columns = 80};
 // thread learns of a resize, and it does not write to the screen, so the core checks.
 constexpr std::chrono::milliseconds kResizeCheck{100};
 
+// How long bash has to acknowledge a placement. Past it, the placement is not confirmed, line
+// requests are suspended, and bash refuses the request if it comes to it later.
+constexpr std::chrono::milliseconds kPlacementTimeout{2000};
+
+// How long a status below the prompt is shown: longer than a toast, as it may hold a reason.
+constexpr std::chrono::milliseconds kStatusLifetime{5000};
+
+// Up and Down, as a normal or an application-cursor terminal sends them.
+bool is_up_or_down(std::string_view bytes)
+{
+    return bytes == "\x1b[A" || bytes == "\x1bOA" || bytes == "\x1b[B" || bytes == "\x1bOB";
+}
+
+// Why bash refused a placement, for the status below the prompt.
+std::string_view refusal_text(readline::PlacementResult result)
+{
+    switch (result)
+    {
+        case readline::PlacementResult::Changed:
+            return "The line changed, so the suggestion was not placed.";
+        case readline::PlacementResult::Typing:
+            return "Keys were typed, so the suggestion was not placed.";
+        default:
+            return "The suggestion was not placed.";
+    }
+}
+
 // The provider's name, as the model dialog shows it.
 std::string provider_name(ChatProvider provider)
 {
@@ -236,8 +263,8 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         const std::optional<readline::Clock::time_point> model_escape =
             model_dialog_ ? model_dialog_->escape_deadline() : std::nullopt;
         const std::optional<readline::Clock::time_point> resize_check =
-            model_dialog_ || toast_.visible() || pending_ask_ ? std::optional(readline::Clock::now() + kResizeCheck)
-                                                              : std::nullopt;
+            model_dialog_ || toast_.visible() || thinking() ? std::optional(readline::Clock::now() + kResizeCheck)
+                                                            : std::nullopt;
         Event event;
         const PopStatus status = events.pop(
             event,
@@ -305,7 +332,16 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         // After every event, not only when the wait times out: continuous output must not
         // postpone a timeout.
         const readline::Clock::time_point now = readline::Clock::now();
-        if (line_access_.check_timeout(now))
+        const bool timed_out = line_access_.check_timeout(now);
+        if (placing_ && !line_access_.deadline())
+        {
+            // Not acknowledged: timed out here, or while a payload was being checked.
+            if (std::expected<void, IoError> ended = placement_timed_out(); !ended)
+            {
+                return ended;
+            }
+        }
+        else if (timed_out)
         {
             outcome_ = line_outcome::TimedOut{};
         }
@@ -345,7 +381,7 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 return written;
             }
         }
-        if (pending_ask_)
+        if (thinking())
         {
             // After a resize, at the new width. Readline redraws the line too, as output, which
             // `display` follows with the thinking line again.
@@ -390,7 +426,9 @@ std::expected<void, IoError> Core::handle_input(std::string_view bytes)
 
 std::expected<void, IoError> Core::shell_input(std::string_view bytes)
 {
-    if (pending_ask_)
+    // A key ends the status: its echo, or whatever it does, is not followed by it again.
+    status_follows_output_ = false;
+    if (thinking())
     {
         // Discarded, Enter and Escape included: never forwarded, and never replayed (ASK-6).
         // The paste state still follows the input, so a paste that ends meanwhile is not
@@ -398,8 +436,9 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
         paste_.observe(bytes);
         // Escape cancels, in every editing mode: a read that ends with it, outside a paste
         // once the read is taken into account. Ending the read, it starts no key sequence,
-        // such as an arrow's.
-        if (!paste_.in_paste() && bytes.ends_with('\x1b'))
+        // such as an arrow's. Once the placement has been sent, it cannot be taken back, and
+        // Escape is discarded like any key until bash replies.
+        if (pending_ask_ && !paste_.in_paste() && bytes.ends_with('\x1b'))
         {
             return cancel_ask();
         }
@@ -410,7 +449,23 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
     if (!decision.forward.empty())
     {
         // Fails only once bash's input is closed, when its output is about to end too.
-        pty_.send(decision.forward);
+        if (restore_window_ && at_prompt && !paste_.in_paste() && decision.forward == bytes && is_up_or_down(bytes))
+        {
+            // The first Up or Down after a placement: bash puts the question back over the
+            // unedited suggestion first, in the same write, so nothing comes between (SUG-10).
+            restore_window_ = false;
+            pty_.send(std::string(readline::kRestoreSequence) + decision.forward);
+        }
+        else
+        {
+            if (bytes.find_first_of("\r\n") != std::string_view::npos)
+            {
+                // Enter: the line is about to run or change. Closing the window on a line
+                // feed in a paste too only gives up a restore, which is always safe.
+                restore_window_ = false;
+            }
+            pty_.send(decision.forward);
+        }
     }
     if (decision.resolution)
     {
@@ -434,6 +489,8 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
     }
     if (chat->target == readline::Target::Ask)
     {
+        // Bash's ask handler has forgotten the question and the suggestion already.
+        restore_window_ = false;
         // The bytes held after the shortcut are dropped (ASK-6). An Escape that ends them was
         // pressed while bash confirmed: the request is cancelled before anything is sent.
         if (chat->held.ends_with('\x1b'))
@@ -469,12 +526,12 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
     if (const std::expected<void, RequestLineError> checked = check_request_line(line); !checked)
     {
         ask_outcome_ = ask_outcome::Refused{.error = checked.error()};
-        return write_screen(kBell);
+        return show_status(std::format("{}.", to_string(checked.error())));
     }
     if (!assistant_)
     {
         ask_outcome_ = ask_outcome::Failed{.message = "no provider is configured"};
-        return write_screen(kBell);
+        return show_status("The request failed: no provider is configured.");
     }
     const std::uint64_t id = ++last_ask_;
     // As for a question: the provider object, which outlives the session, and a new worker
@@ -506,9 +563,11 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
     catch (const std::system_error& error)
     {
         ask_outcome_ = ask_outcome::Failed{.message = error.what()};
-        return write_screen(kBell);
+        return show_status("The request failed: it could not be started.");
     }
     pending_ask_ = id;
+    ask_line_ = line;
+    ask_shell_messages_ = shell_messages_;
     // Bash's handler has moved the cursor to the end of the line, and readline's redraw of
     // the line, if not yet displayed, is followed by the thinking line again (`display`).
     return write_screen(thinking_.show(screen_size()));
@@ -540,30 +599,121 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
         return {};
     }
     pending_ask_.reset();
+    if (reply.result)
+    {
+        if (auto* success = std::get_if<ai::command_reply::Success>(&reply.result->outcome))
+        {
+            std::vector<Suggestion> suggestions = placeable_suggestions(*success);
+            if (!suggestions.empty())
+            {
+                // The thinking line stays until bash acknowledges the placement.
+                const Suggestion first = suggestions.front();
+                ask_outcome_ = ask_outcome::Suggested{.suggestions = std::move(suggestions)};
+                return place(first);
+            }
+            ask_outcome_ = ask_outcome::Suggested{.suggestions = {}};
+        }
+    }
     if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
     {
         return hidden;
     }
+    // The line stays as the user typed it (SUG-7). The provider's text is untrusted: the
+    // status drops what could move the cursor, and cuts it to the width.
     if (!reply.result)
     {
-        ask_outcome_ = ask_outcome::Failed{.message = std::move(reply.result.error().message)};
-        return write_screen(kBell);
+        std::string message = std::move(reply.result.error().message);
+        std::string status = "The request failed: " + message;
+        ask_outcome_ = ask_outcome::Failed{.message = std::move(message)};
+        return show_status(status);
     }
     if (auto* unable = std::get_if<ai::command_reply::Unable>(&reply.result->outcome))
     {
+        std::string status =
+            unable->reason.empty() ? "No command suggested." : "No command suggested: " + unable->reason;
         ask_outcome_ = ask_outcome::Unable{.reason = std::move(unable->reason)};
-        return write_screen(kBell);
+        return show_status(status);
     }
-    // The line stays as the user typed it, whatever the reply: nothing is placed yet.
-    std::vector<Suggestion> suggestions =
-        placeable_suggestions(std::get<ai::command_reply::Success>(reply.result->outcome));
-    const bool none = suggestions.empty();
-    ask_outcome_ = ask_outcome::Suggested{.suggestions = std::move(suggestions)};
-    if (none)
+    return show_status("No suggested command could be placed.");
+}
+
+std::expected<void, IoError> Core::place(const Suggestion& suggestion)
+{
+    std::optional<std::string> not_sent;
+    if (prompt_state_ != readline::PromptState::AtPrompt || shell_messages_ != ask_shell_messages_)
     {
-        return write_screen(kBell);
+        // The line asked about may be gone: never replace an unrelated line (SH-8).
+        not_sent = "bash is no longer at the prompt it was asked from";
     }
+    else if (std::expected<void, readline::LineError> started = line_access_.start_place(
+                 token_, ask_line_, suggestion.command,
+                 [this](std::string_view keys)
+                 {
+                     return pty_.send(keys);
+                 },
+                 readline::Clock::now(), kPlacementTimeout);
+             !started)
+    {
+        not_sent = readline::to_string(started.error());
+    }
+    if (not_sent)
+    {
+        std::string status = "The suggestion was not placed: " + *not_sent + ".";
+        placement_outcome_ = placement_outcome::NotSent{.reason = std::move(*not_sent)};
+        if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
+        {
+            return hidden;
+        }
+        return show_status(status);
+    }
+    placing_ = true;
     return {};
+}
+
+std::expected<void, IoError> Core::handle_placement(const readline::PlacementMessage& reply)
+{
+    placing_ = false;
+    if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
+    {
+        return hidden;
+    }
+    if (reply.result == readline::PlacementResult::Placed)
+    {
+        // Placed, not executed. Readline redraws the line after bash's handler.
+        placement_outcome_ = placement_outcome::Placed{.command = reply.line};
+        restore_window_ = true;
+        return {};
+    }
+    placement_outcome_ = placement_outcome::Refused{.result = reply.result};
+    return show_status(refusal_text(reply.result));
+}
+
+std::expected<void, IoError> Core::placement_timed_out()
+{
+    placing_ = false;
+    placement_outcome_ = placement_outcome::NotConfirmed{};
+    if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
+    {
+        return hidden;
+    }
+    return show_status("Placement not confirmed.");
+}
+
+std::expected<void, IoError> Core::show_status(std::string_view message)
+{
+    if (std::expected<void, IoError> rung = write_screen(kBell); !rung)
+    {
+        return rung;
+    }
+    // Below the line, where the cursor is: bash's ask handler moved it to the end. Not once
+    // a command has started, when the row below is the command's.
+    if (prompt_state_ != readline::PromptState::AtPrompt)
+    {
+        return {};
+    }
+    status_ = message;
+    status_follows_output_ = true;
+    return write_screen(toast_.show(status_, screen_size(), readline::Clock::now(), kStatusLifetime));
 }
 
 void Core::send_question()
@@ -816,6 +966,7 @@ std::expected<void, IoError> Core::display(std::string_view output)
     }
     // The toast and the thinking line are drawn relative to the cursor, which the output is
     // about to move.
+    const bool status_shown = status_follows_output_ && toast_.visible();
     if (std::expected<void, IoError> removed = write_screen(toast_.dismiss() + thinking_.hide()); !removed)
     {
         return removed;
@@ -825,11 +976,17 @@ std::expected<void, IoError> Core::display(std::string_view output)
     {
         return written;
     }
-    if (pending_ask_)
+    if (thinking())
     {
         // Below where the output leaves the cursor: after readline's redraw, below the line.
         return write_screen(thinking_.show(screen_size()));
     }
+    if (status_shown && prompt_state_ == readline::PromptState::AtPrompt)
+    {
+        // Readline's redraw after bash's handler, or other output at the prompt.
+        return write_screen(toast_.show(status_, screen_size(), readline::Clock::now(), kStatusLifetime));
+    }
+    status_follows_output_ = false;
     return {};
 }
 
@@ -874,6 +1031,10 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
     if (const std::optional<readline::ShellMessage> message = readline::parse_shell_message(*authenticated))
     {
         prompt_state_ = readline::state_after(*message);
+        // A new prompt or a command: the line asked about, or placed, is gone, and bash has
+        // forgotten the question.
+        ++shell_messages_;
+        restore_window_ = false;
         if (*message == readline::ShellMessage::Prompt)
         {
             handoff_.prompt_shown();
@@ -919,6 +1080,15 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         {
             bash_version_reported_ = true;
             fingerprint_.set_bash_version(*version);
+        }
+    }
+    else if (
+        const std::optional<readline::PlacementMessage> placement =
+            line_access_.handle_placement(*authenticated, readline::Clock::now()))
+    {
+        if (placing_)
+        {
+            return handle_placement(*placement);
         }
     }
     else if (

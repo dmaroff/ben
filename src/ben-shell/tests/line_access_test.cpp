@@ -3,7 +3,11 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdint>
+#include <format>
 #include <fstream>
+#include <sstream>
+#include <tuple>
 
 #include "readline/filter.hpp"
 #include "session_dir.hpp"
@@ -59,6 +63,17 @@ struct Fake
         return line_access.handle_reply(*authenticated, now);
     }
 
+    // As `offer`, for a placement's reply.
+    std::optional<PlacementMessage> offer_placement(std::string_view payload, Clock::time_point now = Clock::now())
+    {
+        const std::optional<AuthenticatedPayload> authenticated = token.authenticate(payload);
+        if (!authenticated)
+        {
+            return std::nullopt;
+        }
+        return line_access.handle_placement(*authenticated, now);
+    }
+
     [[nodiscard]] std::string reply(std::string_view fields) const
     {
         return "token=" + hex + ";" + std::string(fields);
@@ -98,6 +113,75 @@ TEST(LineAccess, ReplaceSendsTheHexLineThenTheKey)
     EXPECT_EQ(
         fake.offer(fake.reply("request=1;line=6162;point=2")),
         (BashLineMessage{.request = 1, .line = "ab", .cursor = 2}));
+}
+
+TEST(LineAccess, PlaceSendsTheExpiryTheExpectedLineAndTheCommandThenTheReplaceKey)
+{
+    Fake fake;
+    const CommandLine command = CommandLine::create("ls -lS").value();
+    const auto before = std::chrono::duration_cast<std::chrono::microseconds>(
+        (std::chrono::system_clock::now() + kTimeout).time_since_epoch());
+    ASSERT_TRUE(fake.line_access.start_place(fake.token, "big files", command, fake.sender, Clock::now(), kTimeout)
+                    .has_value());
+    const auto after = std::chrono::duration_cast<std::chrono::microseconds>(
+        (std::chrono::system_clock::now() + kTimeout).time_since_epoch());
+    EXPECT_EQ(fake.keys, kReplaceTrigger);
+
+    std::istringstream fields(read_file(fake.path));
+    std::string token;
+    std::string kind;
+    std::string request;
+    std::int64_t expiry = 0;
+    std::string expected;
+    std::string placed;
+    fields >> token >> kind >> request >> expiry >> expected >> placed;
+    EXPECT_EQ(token, fake.hex);
+    EXPECT_EQ(kind, "place");
+    EXPECT_EQ(request, "1");
+    EXPECT_GE(expiry, before.count()) << "the deadline, on the system clock, in microseconds";
+    EXPECT_LE(expiry, after.count());
+    EXPECT_EQ(expected, "6269672066696c6573");
+    EXPECT_EQ(placed, "6c73202d6c53");
+
+    // Only a placement reply ends it; a line reply for the same number does not.
+    EXPECT_EQ(fake.offer(fake.reply("request=1;line=6c73;point=2")), std::nullopt);
+    EXPECT_EQ(
+        fake.offer_placement(fake.reply("placement;request=2;outcome=placed;mode=emacs;line=;point=0")), std::nullopt);
+    EXPECT_EQ(
+        fake.offer_placement(fake.reply("placement;request=1;outcome=placed;mode=vi;line=6c73202d6c53;point=6")),
+        (PlacementMessage{
+            .request = 1, .result = PlacementResult::Placed, .mode = EditingMode::Vi, .line = "ls -lS", .cursor = 6}));
+    EXPECT_EQ(fake.line_access.deadline(), std::nullopt) << "the request is complete";
+}
+
+TEST(LineAccess, APlacementReplyDoesNotEndALineRequest)
+{
+    Fake fake;
+    fake.start_read(Clock::now());
+    EXPECT_EQ(
+        fake.offer_placement(fake.reply("placement;request=1;outcome=placed;mode=emacs;line=6c73;point=2")),
+        std::nullopt);
+    EXPECT_EQ(fake.offer(fake.reply("request=1;line=6c73;point=2")), ls_reply(1));
+}
+
+TEST(LineAccess, AnUnconfirmedPlacementSuspendsLineRequests)
+{
+    Fake fake;
+    const Clock::time_point start = Clock::now();
+    ASSERT_TRUE(
+        fake.line_access.start_place(fake.token, "q", CommandLine::create("ls").value(), fake.sender, start, kTimeout)
+            .has_value());
+    EXPECT_TRUE(fake.line_access.check_timeout(start + kTimeout));
+    // A late acknowledgement changes nothing, and nothing more is sent.
+    EXPECT_EQ(
+        fake.offer_placement(
+            fake.reply("placement;request=1;outcome=placed;mode=emacs;line=6c73;point=2"), start + kTimeout),
+        std::nullopt);
+    const auto again =
+        fake.line_access.start_place(fake.token, "q", CommandLine::create("ls").value(), fake.sender, start, kTimeout);
+    ASSERT_FALSE(again.has_value());
+    EXPECT_TRUE(std::holds_alternative<line_error::Suspended>(again.error()));
+    EXPECT_EQ(fake.keys, kReplaceTrigger) << "the key was sent once";
 }
 
 TEST(LineAccess, NoKeyIsSentIfTheCommandCannotBeWritten)
@@ -366,6 +450,196 @@ TEST(LineAccess, ALineTooLongForAMessageIsNotSent)
     EXPECT_EQ(*longer, std::nullopt);
     bash.collect_for(200ms);
     EXPECT_EQ(bash.shown().find(bash.token_hex()), std::string::npos);
+}
+
+// Placement against a real bash (SUG-9, SUG-10).
+
+// Bash with the AI shortcut set, so the restore sequence is bound as well.
+IntegratedBash bash_with_restore(const std::optional<std::string>& bashrc = std::nullopt)
+{
+    return IntegratedBash(
+        bashrc,
+        [](const SessionToken& token, const SessionDir& dir, ChildCommand& command)
+        {
+            command.environment.insert_or_assign("BEN_AI_SHORTCUT", "ctrl-space");
+            ben::shell::testing::deliver_token(token, dir, command);
+        });
+}
+
+// Lower-case hexadecimal, two digits a byte, as Ben encodes lines.
+std::string hex(std::string_view bytes)
+{
+    std::string text;
+    for (const char byte : bytes)
+    {
+        text += std::format("{:02x}", static_cast<unsigned char>(byte));
+    }
+    return text;
+}
+
+// The system clock in microseconds since the epoch, `ahead` from now, as an expiry.
+std::int64_t expiry_in(std::chrono::seconds ahead)
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+               (std::chrono::system_clock::now() + ahead).time_since_epoch())
+        .count();
+}
+
+// The fields of bash's next placement reply, skipping its other messages.
+std::optional<std::string> next_placement(IntegratedBash& bash)
+{
+    std::optional<std::string> fields;
+    do
+    {
+        fields = bash.next_fields();
+    } while (fields && !fields->starts_with("placement;"));
+    return fields;
+}
+
+// Writes a place command of Ben's, crafted by the test, then presses the replace key, and
+// returns bash's reply.
+std::optional<std::string> place_raw(
+    IntegratedBash& bash,
+    std::string_view request,
+    std::int64_t expiry,
+    std::string_view expected_hex,
+    std::string_view command_hex)
+{
+    bash.write_to_pipe(
+        std::format("{} place {} {} {} {}", bash.token_hex(), request, expiry, expected_hex, command_hex));
+    bash.type(kReplaceTrigger);
+    return next_placement(bash);
+}
+
+TEST(Placement, BashPlacesTheCommandOverTheExpectedLineWithTheCursorAtTheEnd)
+{
+    for (const char* bashrc : {"set -o emacs\n", "set -o vi\n"})
+    {
+        IntegratedBash bash(std::string{bashrc});
+        bash.type("show the largest files");
+        ASSERT_TRUE(bash.wait_for("largest files"));
+        const auto placed = bash.place_line("show the largest files", CommandLine::create("ls -lS").value(), 5s);
+        ASSERT_TRUE(placed.has_value() && placed->has_value()) << bashrc;
+        EXPECT_EQ(
+            **placed, (PlacementMessage{
+                          .request = 1,
+                          .result = PlacementResult::Placed,
+                          .mode = std::string_view(bashrc).find("vi") != std::string_view::npos ? EditingMode::Vi
+                                                                                                : EditingMode::Emacs,
+                          .line = "ls -lS",
+                          .cursor = 6}));
+        const auto read = bash.read_line(5s);
+        ASSERT_TRUE(read.has_value() && read->has_value());
+        EXPECT_EQ((*read)->line, "ls -lS") << "placed, and not run";
+    }
+}
+
+TEST(Placement, BashRefusesWhenTheLineIsNotTheExpectedOne)
+{
+    IntegratedBash bash(std::nullopt);
+    bash.type("show files edited");
+    ASSERT_TRUE(bash.wait_for("edited"));
+    const auto refused = bash.place_line("show files", CommandLine::create("ls").value(), 5s);
+    ASSERT_TRUE(refused.has_value() && refused->has_value());
+    EXPECT_EQ((*refused)->result, PlacementResult::Changed);
+    EXPECT_EQ((*refused)->line, "show files edited") << "the line is the user's";
+}
+
+TEST(Placement, BashServesEachRequestOnceRefusesAnExpiredOrMalformedOneAndQueuedInput)
+{
+    IntegratedBash bash(std::nullopt);
+    bash.type("q");
+    ASSERT_TRUE(bash.wait_for("q"));
+    const std::int64_t later = expiry_in(10s);
+    EXPECT_EQ(
+        place_raw(bash, "5", later, hex("q"), hex("ls")),
+        "placement;request=5;outcome=placed;mode=emacs;line=" + hex("ls") + ";point=2");
+    // Again, and with an earlier number: each was served, or is out of date.
+    EXPECT_EQ(
+        place_raw(bash, "5", later, hex("ls"), hex("pwd")),
+        "placement;request=5;outcome=used;mode=emacs;line=" + hex("ls") + ";point=2");
+    EXPECT_EQ(
+        place_raw(bash, "4", later, hex("ls"), hex("pwd")),
+        "placement;request=4;outcome=used;mode=emacs;line=" + hex("ls") + ";point=2");
+    EXPECT_EQ(
+        place_raw(bash, "6", expiry_in(-1s), hex("ls"), hex("pwd")),
+        "placement;request=6;outcome=expired;mode=emacs;line=" + hex("ls") + ";point=2");
+    for (const auto& [request, expected, command] : {
+             std::tuple{"7", std::string("6c7"), hex("pwd")},
+             std::tuple{"8", hex("ls"), std::string("XY")},
+             std::tuple{"9", hex("ls"), std::string("")},
+         })
+    {
+        EXPECT_EQ(
+            place_raw(bash, request, later, expected, command),
+            std::format("placement;request={};outcome=invalid;mode=emacs;line={};point=2", request, hex("ls")));
+    }
+    // A key typed behind the replace key: the user is typing, so nothing is placed.
+    bash.write_to_pipe(std::format("{} place 10 {} {} {}", bash.token_hex(), later, hex("ls"), hex("pwd")));
+    bash.type(std::string(kReplaceTrigger) + "x");
+    EXPECT_EQ(next_placement(bash), "placement;request=10;outcome=typing;mode=emacs;line=" + hex("ls") + ";point=2");
+    const auto read = bash.read_line(5s);
+    ASSERT_TRUE(read.has_value() && read->has_value());
+    EXPECT_EQ((*read)->line, "lsx");
+}
+
+TEST(Placement, BashIgnoresAPlaceCommandWithoutTheToken)
+{
+    IntegratedBash bash(std::nullopt);
+    bash.type("q");
+    ASSERT_TRUE(bash.wait_for("q"));
+    bash.write_to_pipe(std::format("{} place 1 {} {} {}", std::string(32, '0'), expiry_in(10s), hex("q"), hex("ls")));
+    bash.type(kReplaceTrigger);
+    bash.type("z");
+    ASSERT_TRUE(bash.wait_for("qz"));
+    const auto read = bash.read_line(5s);
+    ASSERT_TRUE(read.has_value() && read->has_value());
+    EXPECT_EQ((*read)->line, "qz");
+}
+
+TEST(Placement, TheRestoreSequencePutsTheQuestionBackOnlyOverTheUneditedSuggestion)
+{
+    for (const char* bashrc : {"set -o emacs\n", "set -o vi\n"})
+    {
+        IntegratedBash bash = bash_with_restore(std::string{bashrc});
+        bash.type("show files");
+        ASSERT_TRUE(bash.wait_for("show files"));
+        ASSERT_TRUE(bash.place_line("show files", CommandLine::create("ls -lS").value(), 5s).value().has_value());
+        bash.type(kRestoreSequence);
+        auto read = bash.read_line(5s);
+        ASSERT_TRUE(read.has_value() && read->has_value());
+        EXPECT_EQ((*read)->line, "show files") << bashrc;
+
+        // Placed again, then edited: the restore keeps the user's line, and forgets the
+        // question, so a later restore changes nothing either.
+        ASSERT_TRUE(bash.place_line("show files", CommandLine::create("ls -lS").value(), 5s).value().has_value());
+        bash.type("x");
+        bash.type(kRestoreSequence);
+        read = bash.read_line(5s);
+        ASSERT_TRUE(read.has_value() && read->has_value());
+        EXPECT_EQ((*read)->line, "ls -lSx") << bashrc;
+        bash.type("\x7f");
+        bash.type(kRestoreSequence);
+        read = bash.read_line(5s);
+        ASSERT_TRUE(read.has_value() && read->has_value());
+        EXPECT_EQ((*read)->line, "ls -lS") << bashrc << ": forgotten after the first restore";
+    }
+}
+
+TEST(Placement, BashForgetsTheQuestionAtTheNextPrompt)
+{
+    IntegratedBash bash = bash_with_restore();
+    bash.type("say hi");
+    ASSERT_TRUE(bash.wait_for("say hi"));
+    ASSERT_TRUE(bash.place_line("say hi", CommandLine::create("echo pla\"\"ced").value(), 5s).value().has_value());
+    bash.type("\r");
+    ASSERT_TRUE(bash.wait_for("placed\r\n")) << ::testing::PrintToString(bash.shown());
+    // The same text, typed: not a suggestion of this prompt.
+    bash.type("echo pla\"\"ced");
+    bash.type(kRestoreSequence);
+    const auto read = bash.read_line(5s);
+    ASSERT_TRUE(read.has_value() && read->has_value());
+    EXPECT_EQ((*read)->line, "echo pla\"\"ced");
 }
 
 } // namespace

@@ -117,7 +117,7 @@ Decided 2026-12-13 (D-33). Not implemented.
 
 ## SUG — Suggestions on the command line
 
-Decided 2026-12-13 (D-23); keys and the return to the question revised the same day (D-40). Not implemented.
+Decided 2026-12-13 (D-23); keys and the return to the question revised the same day (D-40). Partly implemented: placement, the status and the return to the question (SUG-1, SUG-7 to SUG-10, row 31). The indicator, cycling and Esc after placement (SUG-2 to SUG-6, SUG-11) are not.
 
 | ID | Requirement |
 |---|---|

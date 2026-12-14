@@ -283,6 +283,53 @@ std::optional<readline::BashLineMessage> IntegratedBash::wait_for_reply()
     return std::nullopt;
 }
 
+std::optional<readline::PlacementMessage> IntegratedBash::wait_for_placement()
+{
+    while (const std::optional<readline::Clock::time_point> deadline = line_access_.deadline())
+    {
+        if (!payloads_.empty())
+        {
+            const std::string payload = std::move(payloads_.front());
+            payloads_.pop_front();
+            const std::optional<AuthenticatedPayload> authenticated = token_.authenticate(payload);
+            if (authenticated)
+            {
+                std::optional<readline::PlacementMessage> reply =
+                    line_access_.handle_placement(*authenticated, readline::Clock::now());
+                if (reply)
+                {
+                    return reply;
+                }
+            }
+            continue;
+        }
+        if (readline::Clock::now() >= *deadline || !pump(until(*deadline)))
+        {
+            line_access_.check_timeout(*deadline);
+        }
+    }
+    return std::nullopt;
+}
+
+std::expected<std::optional<readline::PlacementMessage>, readline::LineError> IntegratedBash::place_line(
+    std::string_view expected,
+    const CommandLine& command,
+    std::chrono::milliseconds timeout)
+{
+    const readline::KeySender keys = [this](std::string_view bytes)
+    {
+        type(bytes);
+        return true;
+    };
+    std::expected<void, readline::LineError> started =
+        line_access_.start_place(token_, expected, command, keys, readline::Clock::now(), timeout);
+    if (!started)
+    {
+        return std::unexpected(started.error());
+    }
+    return wait_for_placement();
+}
+
 std::expected<std::optional<readline::BashLineMessage>, readline::LineError> IntegratedBash::read_line(
     std::chrono::milliseconds timeout)
 {

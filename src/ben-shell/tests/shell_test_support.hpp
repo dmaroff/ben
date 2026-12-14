@@ -137,6 +137,13 @@ public:
         const CommandLine& line,
         std::chrono::milliseconds timeout);
 
+    // Places `command` through `LineAccess`, as the core does, over the line `expected`,
+    // waiting for bash's reply. Nothing if the request timed out or bash's output ended.
+    std::expected<std::optional<readline::PlacementMessage>, readline::LineError> place_line(
+        std::string_view expected,
+        const CommandLine& command,
+        std::chrono::milliseconds timeout);
+
     // Collects payloads for `duration`, authenticated as the core authenticates them.
     Collected collect(std::chrono::milliseconds duration);
 
@@ -192,6 +199,8 @@ private:
     bool pump(std::chrono::milliseconds remaining);
     // Feeds payloads to the pending line request until it ends.
     std::optional<readline::BashLineMessage> wait_for_reply();
+    // Feeds payloads to the pending placement until it ends.
+    std::optional<readline::PlacementMessage> wait_for_placement();
 
     SessionDir dir_;
     std::filesystem::path fifo_;

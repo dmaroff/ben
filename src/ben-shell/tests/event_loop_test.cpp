@@ -12,7 +12,9 @@
 #include <condition_variable>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <mutex>
+#include <sstream>
 #include <stop_token>
 #include <thread>
 
@@ -476,6 +478,8 @@ public:
                     result_ = core.run(events_);
                     ask_outcome_ = core.ask_outcome();
                     ask_conflict_ = core.ask_conflict();
+                    placement_outcome_ = core.placement_outcome();
+                    restore_window_open_ = core.restore_window_open();
                     // As `run` does before the core is destroyed, so a worker cannot wait on a
                     // full queue.
                     events_.close();
@@ -560,6 +564,12 @@ public:
         return wait_on_screen(harness_.screen, shown_, text, from);
     }
 
+    // Reads the screen for `duration`.
+    void watch(std::chrono::milliseconds duration)
+    {
+        shown_ += drain(harness_.screen, 0, duration);
+    }
+
     // Waits for the core's thread to end, reading the screen meanwhile.
     void finish()
     {
@@ -596,6 +606,16 @@ public:
     [[nodiscard]] bool ask_conflict() const
     {
         return ask_conflict_;
+    }
+    // How the last placement ended, and whether the restore window was still open, once the
+    // core has finished.
+    [[nodiscard]] const std::optional<PlacementOutcome>& placement_outcome() const
+    {
+        return placement_outcome_;
+    }
+    [[nodiscard]] bool restore_window_open() const
+    {
+        return restore_window_open_;
     }
 
     // The answers the core wrote to the command pipe, which here is a plain file.
@@ -651,6 +671,8 @@ private:
     std::optional<std::expected<void, IoError>> result_;
     std::optional<AskOutcome> ask_outcome_;
     bool ask_conflict_ = false;
+    std::optional<PlacementOutcome> placement_outcome_;
+    bool restore_window_open_ = false;
     std::atomic<WindowSize> size_ = WindowSize{.rows = 24, .columns = 80};
     std::atomic<bool> finished_ = false;
     // Declared last, so it is joined before the members it uses are destroyed.
@@ -1539,6 +1561,69 @@ std::string sent_until_forwarded(LiveCore& core, char probe = 'z')
     return sent;
 }
 
+// A `place` command the core wrote to the command pipe: `<token> place <request> <expiry>
+// <expected hex> <command hex>`.
+struct PlaceCommand
+{
+    std::string request;
+    std::uint64_t expiry = 0;
+    std::string expected;
+    std::string command;
+};
+
+// Waits until the core has written `count` place commands, and returns the last.
+std::optional<PlaceCommand> wait_for_place(const LiveCore& core, std::size_t count = 1)
+{
+    const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        const std::string answers = core.answers();
+        std::size_t found = 0;
+        std::size_t last = std::string::npos;
+        for (std::size_t at = answers.find(" place "); at != std::string::npos; at = answers.find(" place ", at + 1))
+        {
+            ++found;
+            last = at;
+        }
+        if (found >= count)
+        {
+            std::istringstream fields(answers.substr(last, answers.find('\n', last) - last));
+            std::string kind;
+            PlaceCommand place;
+            fields >> kind >> place.request >> place.expiry >> place.expected >> place.command;
+            return place;
+        }
+        std::this_thread::sleep_for(10ms);
+    }
+    return std::nullopt;
+}
+
+// Plays bash's reply to `place`: `outcome`, in editing mode `mode`, leaving `line`.
+void reply_to_place(
+    LiveCore& core,
+    const PlaceCommand& place,
+    std::string_view outcome,
+    std::string_view line,
+    std::string_view mode = "emacs")
+{
+    core.push(output(
+        "", {core.message(
+                std::format(
+                    "placement;request={};outcome={};mode={};line={};point={}", place.request, outcome, mode,
+                    to_hex(line), line.size()))}));
+}
+
+// Waits for the core's `count`th placement, checks that it places `command` over `line`, and
+// plays bash's acknowledgement.
+void acknowledge_placement(LiveCore& core, std::string_view line, std::string_view command, std::size_t count = 1)
+{
+    const std::optional<PlaceCommand> place = wait_for_place(core, count);
+    ASSERT_TRUE(place) << core.answers();
+    EXPECT_EQ(place->expected, to_hex(line));
+    EXPECT_EQ(place->command, to_hex(command));
+    reply_to_place(core, *place, "placed", command);
+}
+
 TEST(AskCore, TheConfirmedLineIsSentUnchangedWithTheFingerprintAndTheShortcutNeverReachesBash)
 {
     const CommandProvider provider(commands_reply(
@@ -1548,6 +1633,7 @@ TEST(AskCore, TheConfirmedLineIsSentUnchangedWithTheFingerprintAndTheShortcutNev
     // Text, the shortcut, and keys after it, in one read.
     ask(core, 1, "list files\0held\r"s, "list files");
     ASSERT_TRUE(provider.wait_for_requests(1));
+    acknowledge_placement(core, "list files", "ls -lt");
     const std::string sent = sent_until_forwarded(core);
     core.push(event::OutputClosed{});
     core.finish();
@@ -1556,15 +1642,16 @@ TEST(AskCore, TheConfirmedLineIsSentUnchangedWithTheFingerprintAndTheShortcutNev
     ASSERT_EQ(requests.size(), 1U);
     EXPECT_EQ(requests[0].line(), "list files");
     EXPECT_EQ(requests[0].fingerprint(), ai::MachineFingerprint()) << "the session's fingerprint, here unknown";
-    EXPECT_TRUE(sent.starts_with("list files\x18\x06")) << ::testing::PrintToString(sent);
-    EXPECT_EQ(sent.find('\0'), std::string::npos) << "the shortcut itself never reaches bash";
-    EXPECT_EQ(sent.find("held"), std::string::npos) << "keys held after the shortcut are dropped";
+    // The shortcut's sequence, then the replace key that makes bash take the placement.
+    EXPECT_EQ(sent, "list files\x18\x06\x18\x02z") << ::testing::PrintToString(sent);
     EXPECT_NE(core.answers().find(" focus 1\n"), std::string::npos);
-    // Only the placeable command is kept. Nothing is placed: no line command is written.
+    // Only the placeable command is kept, and the first is placed, never executed.
     EXPECT_EQ(
         core.ask_outcome(),
         std::optional<AskOutcome>(ask_outcome::Suggested{.suggestions = {suggestion("ls -lt", "Newest first")}}));
-    EXPECT_EQ(core.answers().find(" replace "), std::string::npos);
+    EXPECT_EQ(
+        core.placement_outcome(), std::optional<PlacementOutcome>(placement_outcome::Placed{.command = "ls -lt"}));
+    EXPECT_EQ(core.answers().find(" replace "), std::string::npos) << "never an unconditional replace";
     EXPECT_EQ(core.shown().find(kBell), std::string::npos) << "a placeable command rings no bell";
 }
 
@@ -1580,7 +1667,12 @@ TEST(AskCore, KeysTypedWhileTheRequestIsPendingAreDiscardedEnterIncluded)
     core.type("\x03\x04\0"s);
     EXPECT_EQ(core.sent_to_bash(300ms), "ls\x18\x06");
     provider.release();
+    // Discarded until bash has acknowledged the placement, too.
+    ASSERT_TRUE(wait_for_place(core));
+    core.type("echo typed while placing\r");
+    acknowledge_placement(core, "ls", "ls");
     const std::string after = sent_until_forwarded(core);
+    EXPECT_EQ(after.find("typed"), std::string::npos) << ::testing::PrintToString(after);
     EXPECT_EQ(after.find("rm"), std::string::npos) << ::testing::PrintToString(after);
     EXPECT_EQ(after.find("pasted"), std::string::npos);
     EXPECT_EQ(after.find('\r'), std::string::npos);
@@ -1619,19 +1711,23 @@ TEST(AskCore, NothingToPlaceRingsTheBellAndTheLineStays)
     {
         ai::CommandReplyResult reply;
         AskOutcome outcome;
+        // The status below the prompt (SUG-7).
+        std::string_view status;
     };
     const Case cases[] = {
         {std::unexpected(ai::ProviderError{.message = "could not reach Anthropic"}),
-         ask_outcome::Failed{.message = "could not reach Anthropic"}},
+         ask_outcome::Failed{.message = "could not reach Anthropic"}, "The request failed: could not reach Anthropic"},
+        // The reason is the AI's, untrusted: what could move the cursor is dropped.
         {ai::CommandReply{
              .source = ai::reply_source::LocalStandIn{},
-             .outcome = ai::command_reply::Unable{.reason = "Which directory?"}},
-         ask_outcome::Unable{.reason = "Which directory?"}},
+             .outcome = ai::command_reply::Unable{.reason = "Which \x1b[2Jdirectory?\r\n"}},
+         ask_outcome::Unable{.reason = "Which \x1b[2Jdirectory?\r\n"},
+         "No command suggested: Which [2Jdirectory?\033[39m"},
         // Every command fails `CommandLine`: the request is kept as it was (AIR-6).
         {commands_reply(
              {{.command = "ls\nrm -rf ~", .description = "Two lines"},
               {.command = std::string(5000, 'x'), .description = "Too long"}}),
-         ask_outcome::Suggested{.suggestions = {}}},
+         ask_outcome::Suggested{.suggestions = {}}, "No suggested command could be placed."},
     };
     for (const Case& test : cases)
     {
@@ -1639,10 +1735,12 @@ TEST(AskCore, NothingToPlaceRingsTheBellAndTheLineStays)
         LiveCore core(&provider);
         ask(core, 1, "list files\0"s, "list files");
         ASSERT_TRUE(core.wait_for(kBell));
+        ASSERT_TRUE(core.wait_for(test.status)) << ::testing::PrintToString(core.shown());
         core.push(event::OutputClosed{});
         core.finish();
         EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(test.outcome));
-        EXPECT_EQ(core.answers().find(" replace "), std::string::npos) << "the line is never touched";
+        EXPECT_EQ(core.answers().find(" place "), std::string::npos) << "the line is never touched";
+        EXPECT_EQ(core.placement_outcome(), std::nullopt);
     }
 }
 
@@ -1666,6 +1764,7 @@ TEST(AskCore, AltEnterIsTheShortcutOnlyWhenConfigured)
     LiveCore core(&provider, nullptr, {}, AiShortcut::AltEnter);
     ask(core, 1, "list files\x1b\r", "list files");
     ASSERT_TRUE(provider.wait_for_requests(1));
+    acknowledge_placement(core, "list files", "ls");
     const std::string sent = sent_until_forwarded(core);
     EXPECT_TRUE(sent.starts_with("list files\x18\x06")) << ::testing::PrintToString(sent);
     EXPECT_EQ(sent.find('\r'), std::string::npos) << "Enter never reaches bash";
@@ -1697,6 +1796,12 @@ TEST(AskCore, TheThinkingLineIsShownWhilePendingAndRemovedWhenTheReplyComes)
     ask_and_wait(core, provider, 1, "show me the largest files");
     const std::size_t shown_at = core.shown().rfind(kThinkingText);
     provider.release();
+    // Still shown while bash places the command.
+    const std::optional<PlaceCommand> place = wait_for_place(core);
+    ASSERT_TRUE(place);
+    core.watch(100ms);
+    EXPECT_EQ(core.shown().find(kThinkingRemoved, shown_at), std::string::npos) << "kept until acknowledged";
+    reply_to_place(core, *place, "placed", "ls -lS");
     ASSERT_TRUE(core.wait_for(kThinkingRemoved, shown_at)) << core.shown();
     const std::string sent = sent_until_forwarded(core);
     core.push(event::OutputClosed{});
@@ -1704,7 +1809,8 @@ TEST(AskCore, TheThinkingLineIsShownWhilePendingAndRemovedWhenTheReplyComes)
     EXPECT_EQ(core.shown().find(kThinkingText, shown_at + 1), std::string::npos) << "not drawn again";
     EXPECT_EQ(core.shown().find(kBell), std::string::npos);
     EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(core.ask_outcome().value()));
-    EXPECT_EQ(core.answers().find(" replace "), std::string::npos) << "the line is not touched";
+    EXPECT_EQ(
+        core.placement_outcome(), std::optional<PlacementOutcome>(placement_outcome::Placed{.command = "ls -lS"}));
 }
 
 TEST(AskCore, AnErrorOrATimeoutRemovesTheThinkingLineAndRingsTheBell)
@@ -1782,7 +1888,10 @@ TEST(AskCore, ANewRequestStartsAtOnceWhileACancelledOneIsStillEnding)
     provider.release();
     provider.release();
     ASSERT_EQ(provider.wait_for_returns(2), 1) << "only the first was asked to stop";
+    acknowledge_placement(core, "show me the largest files", "ls -lS");
     const std::string sent = sent_until_forwarded(core);
+    EXPECT_EQ(core.answers().find(" place ", core.answers().find(" place ") + 1), std::string::npos)
+        << "placed once, for the second request";
     core.push(event::OutputClosed{});
     core.finish();
     EXPECT_EQ(provider.requests().size(), 2U);
@@ -1810,6 +1919,7 @@ TEST(AskCore, RepeatedCancellingLeavesTheShortcutWorkingAndRingsNoBell)
     provider.release();
     ask_and_wait(core, provider, 4, "show me the largest files");
     ASSERT_EQ(provider.wait_for_returns(4), 3);
+    acknowledge_placement(core, "show me the largest files", "ls -lS");
     const std::string sent = sent_until_forwarded(core);
     core.push(event::OutputClosed{});
     core.finish();
@@ -1831,6 +1941,8 @@ TEST(AskCore, WhicheverOfEscapeAndTheReplyComesFirstDecides)
         {
             core.push(event::CommandReply{.id = 1, .result = reply});
             core.type("\x1b");
+            // The placement has been sent and cannot be taken back: Escape is discarded.
+            acknowledge_placement(core, "list files", "ls -lS");
         }
         else
         {
@@ -1843,16 +1955,16 @@ TEST(AskCore, WhicheverOfEscapeAndTheReplyComesFirstDecides)
         core.finish();
         if (reply_first)
         {
-            // The request is over; Escape is an ordinary key.
             EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(core.ask_outcome().value()));
-            EXPECT_EQ(sent, "list files\x18\x06\x1bz") << ::testing::PrintToString(sent);
+            EXPECT_EQ(sent, "list files\x18\x06\x18\x02z") << ::testing::PrintToString(sent);
+            EXPECT_TRUE(std::holds_alternative<placement_outcome::Placed>(core.placement_outcome().value()));
         }
         else
         {
             EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Cancelled{}));
             EXPECT_EQ(sent, "list files\x18\x06z") << ::testing::PrintToString(sent);
+            EXPECT_EQ(core.answers().find(" place "), std::string::npos);
         }
-        EXPECT_EQ(core.answers().find(" replace "), std::string::npos);
     }
 }
 
@@ -1865,23 +1977,37 @@ TEST(AskCore, EscapeRacingARealReplyHasOneConsistentOutcome)
         LiveCore core(&provider);
         ask(core, 1, "list files\0"s, "list files");
         core.type("\x1b");
-        const std::string sent = sent_until_forwarded(core);
+        // Types until a key reaches bash, acknowledging the placement if one is sent.
+        std::string sent;
+        bool acknowledged = false;
+        const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+        while (sent.find('z') == std::string::npos && std::chrono::steady_clock::now() < deadline)
+        {
+            if (!acknowledged && sent.find("\x18\x02") != std::string::npos)
+            {
+                acknowledge_placement(core, "list files", "ls -lS");
+                acknowledged = true;
+            }
+            core.type("z");
+            sent += core.sent_to_bash(50ms);
+        }
         core.push(event::OutputClosed{});
         core.finish();
         const AskOutcome outcome = core.ask_outcome().value();
-        // Either the reply came first and Escape reached bash, or Escape cancelled and the
-        // reply was ignored. Nothing else, and the line is never touched.
+        // Either the reply came first and Escape was discarded while the command was placed, or
+        // Escape cancelled and the reply was ignored. Nothing else; Escape never reaches bash.
         if (std::holds_alternative<ask_outcome::Cancelled>(outcome))
         {
             EXPECT_EQ(sent, "list files\x18\x06z") << round;
+            EXPECT_EQ(core.answers().find(" place "), std::string::npos) << round;
         }
         else
         {
             EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(outcome)) << round;
-            EXPECT_EQ(sent, "list files\x18\x06\x1bz") << round;
+            EXPECT_EQ(sent, "list files\x18\x06\x18\x02z") << round;
+            EXPECT_TRUE(acknowledged) << round;
         }
         EXPECT_EQ(core.shown().find(kBell), std::string::npos) << round;
-        EXPECT_EQ(core.answers().find(" replace "), std::string::npos) << round;
     }
 }
 
@@ -1915,6 +2041,7 @@ TEST(AskCore, KeySequencesAndPastesWhilePendingAreDiscardedWithoutCancelling)
     EXPECT_EQ(core.sent_to_bash(300ms), "list files\x18\x06");
     provider.release();
     ASSERT_EQ(provider.wait_for_returns(1), 0) << "not cancelled";
+    acknowledge_placement(core, "list files", "ls");
     const std::string sent = sent_until_forwarded(core);
     core.push(event::OutputClosed{});
     core.finish();
@@ -1963,6 +2090,7 @@ TEST(AskCore, AResizeDrawsTheThinkingLineAgainAtTheNewWidth)
     provider.release();
     ASSERT_EQ(provider.wait_for_returns(1), 0);
     const std::size_t replied = core.shown().size();
+    acknowledge_placement(core, "list files", "ls");
     ASSERT_TRUE(core.wait_for(kThinkingRemoved, replied));
     // Once the request is over, a resize draws nothing.
     core.resize(WindowSize{.rows = 24, .columns = 60});
@@ -1970,6 +2098,202 @@ TEST(AskCore, AResizeDrawsTheThinkingLineAgainAtTheNewWidth)
     core.push(event::OutputClosed{});
     core.finish();
     EXPECT_EQ(core.shown().find(kThinkingText, replied), std::string::npos);
+}
+
+// Plays bash through an AI shortcut for "list files" whose reply is placed as "ls -lt", and
+// acknowledged, so the restore window is open.
+void ask_and_place(LiveCore& core, const CommandProvider& provider, int id = 1)
+{
+    ask(core, id, "list files\0"s, "list files");
+    ASSERT_TRUE(provider.wait_for_requests(static_cast<std::size_t>(id)));
+    acknowledge_placement(core, "list files", "ls -lt", static_cast<std::size_t>(id));
+    // The probe that shows keys reach bash again, sent on: the window stays open.
+    ASSERT_EQ(sent_until_forwarded(core), "list files\x18\x06\x18\x02z");
+}
+
+TEST(AskCore, TheFirstUpOrDownAfterAPlacementPutsTheQuestionBackFirst)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    // Up and Down, in normal and application-cursor form.
+    for (const std::string_view arrow : {"\x1b[A", "\x1bOA", "\x1b[B", "\x1bOB"})
+    {
+        LiveCore core(&provider);
+        ask_and_place(core, provider);
+        core.type(arrow);
+        EXPECT_EQ(core.sent_to_bash(), std::string(readline::kRestoreSequence) + std::string(arrow))
+            << "in one write, before the arrow";
+        // Only the first: bash has forgotten the question by now.
+        core.type(arrow);
+        core.type("\x1b[A");
+        EXPECT_EQ(core.sent_to_bash(), std::string(arrow) + "\x1b[A");
+        core.push(event::OutputClosed{});
+        core.finish();
+        EXPECT_FALSE(core.restore_window_open());
+        EXPECT_EQ(core.shown().find(kBell), std::string::npos);
+    }
+}
+
+TEST(AskCore, MovingTheCursorOrEditingKeepsTheRestoreWindowBashDecidesWhatWasEdited)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    LiveCore core(&provider);
+    ask_and_place(core, provider);
+    // Left, a typed character, and an arrow inside a paste: forwarded as they are.
+    core.type("\x1b[D");
+    core.type("x");
+    core.type("\x1b[200~");
+    core.type("\x1b[A");
+    core.type("\x1b[201~");
+    // Two arrows in one read are not Up: forwarded as they are.
+    core.type("\x1b[A\x1b[A");
+    EXPECT_EQ(core.sent_to_bash(), "\x1b[Dx\x1b[200~\x1b[A\x1b[201~\x1b[A\x1b[A");
+    core.type("\x1b[B");
+    EXPECT_EQ(core.sent_to_bash(), std::string(readline::kRestoreSequence) + "\x1b[B");
+    core.push(event::OutputClosed{});
+    core.finish();
+}
+
+TEST(AskCore, EnterAPromptACommandStartOrTheShortcutCloseTheRestoreWindow)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    const std::function<void(LiveCore&)> closers[] = {
+        [](LiveCore& core)
+        {
+            core.type("\r");
+        },
+        [](LiveCore& core)
+        {
+            core.push(output("", {core.message("start")}));
+        },
+        [](LiveCore& core)
+        {
+            core.push(output("$ ", {core.message("prompt")}));
+        },
+    };
+    for (const auto& close : closers)
+    {
+        LiveCore core(&provider);
+        ask_and_place(core, provider);
+        close(core);
+        core.push(output("$ ", {core.message("prompt")}));
+        core.type("\x1b[A");
+        const std::string sent = core.sent_to_bash();
+        EXPECT_TRUE(sent.ends_with("\x1b[A")) << ::testing::PrintToString(sent);
+        EXPECT_EQ(sent.find(readline::kRestoreSequence), std::string::npos) << ::testing::PrintToString(sent);
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+    {
+        // A new request: bash forgets the question when the shortcut reaches it.
+        const CommandProvider unable(
+            ai::CommandReply{
+                .source = ai::reply_source::LocalStandIn{}, .outcome = ai::command_reply::Unable{.reason = "No."}});
+        LiveCore core(&unable);
+        core.push(output("$ ", {core.message("ask-available"), core.message("prompt")}));
+        ask(core, 1, "list files\0"s, "list files");
+        ASSERT_TRUE(core.wait_for("No command suggested"));
+        core.type("\x1b[A");
+        EXPECT_EQ(core.sent_to_bash(), "list files\x18\x06\x1b[A");
+        core.push(event::OutputClosed{});
+        core.finish();
+        EXPECT_FALSE(core.restore_window_open());
+    }
+}
+
+TEST(AskCore, ARefusedPlacementRingsTheBellShowsWhyAndKeepsTheLine)
+{
+    const std::pair<std::string_view, std::string_view> refusals[] = {
+        {"changed", "The line changed, so the suggestion was not placed."},
+        {"typing", "Keys were typed, so the suggestion was not placed."},
+        {"expired", "The suggestion was not placed."},
+    };
+    for (const auto& [outcome, status] : refusals)
+    {
+        const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+        LiveCore core(&provider);
+        ask(core, 1, "list files\0"s, "list files");
+        const std::optional<PlaceCommand> place = wait_for_place(core);
+        ASSERT_TRUE(place);
+        reply_to_place(core, *place, outcome, "list files edited");
+        ASSERT_TRUE(core.wait_for(kBell)) << outcome;
+        ASSERT_TRUE(core.wait_for(status)) << outcome;
+        // No restore: there is no suggestion to replace.
+        core.type("\x1b[A");
+        EXPECT_EQ(core.sent_to_bash(), "list files\x18\x06\x18\x02\x1b[A");
+        core.push(event::OutputClosed{});
+        core.finish();
+        EXPECT_TRUE(std::holds_alternative<placement_outcome::Refused>(core.placement_outcome().value())) << outcome;
+    }
+}
+
+TEST(AskCore, AnUnconfirmedPlacementIsReportedNotRetriedAndSuspendsPlacements)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    LiveCore core(&provider);
+    ask(core, 1, "list files\0"s, "list files");
+    ASSERT_TRUE(wait_for_place(core));
+    // Bash never replies.
+    ASSERT_TRUE(core.wait_for("Placement not confirmed.")) << core.shown();
+    EXPECT_NE(core.shown().find(kBell), std::string::npos);
+    EXPECT_EQ(sent_until_forwarded(core), "list files\x18\x06\x18\x02z") << "keys reach bash again";
+    // A late acknowledgement changes nothing.
+    reply_to_place(core, *wait_for_place(core), "placed", "ls -lt");
+    // The next request is answered, but nothing more is sent to bash's line.
+    const std::size_t before = core.shown().size();
+    ask(core, 2, "list files\0"s, "list files");
+    ASSERT_TRUE(core.wait_for("line requests are suspended", before)) << core.shown().substr(before);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.requests().size(), 2U);
+    EXPECT_TRUE(std::holds_alternative<placement_outcome::NotSent>(core.placement_outcome().value()));
+    EXPECT_EQ(core.answers().find(" place ", core.answers().find(" place ") + 1), std::string::npos) << "never retried";
+    EXPECT_FALSE(core.restore_window_open());
+}
+
+TEST(AskCore, NothingIsPlacedOnceBashHasLeftThePromptTheRequestCameFrom)
+{
+    for (const std::string_view message : {"start", "prompt"})
+    {
+        const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}), true);
+        LiveCore core(&provider);
+        ask_and_wait(core, provider, 1, "list files");
+        core.push(output("", {core.message(message)}));
+        if (message == "start")
+        {
+            core.push(output("$ ", {core.message("prompt")}));
+        }
+        provider.release();
+        ASSERT_TRUE(core.wait_for("The suggestion was not placed")) << message;
+        core.push(event::OutputClosed{});
+        core.finish();
+        EXPECT_EQ(core.answers().find(" place "), std::string::npos) << message;
+        EXPECT_TRUE(std::holds_alternative<placement_outcome::NotSent>(core.placement_outcome().value()));
+    }
+}
+
+TEST(AskCore, AStatusFollowsBashsOutputAtThePromptUntilAKeyIsTyped)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    LiveCore core(&provider);
+    ask(core, 1, "list files\0"s, "list files");
+    reply_to_place(core, *wait_for_place(core), "changed", "list files");
+    constexpr std::string_view kStatus = "The line changed, so the suggestion was not placed.";
+    ASSERT_TRUE(core.wait_for(kStatus));
+    // Readline's redraw after bash's handler: the status is drawn again below it.
+    std::size_t before = core.shown().size();
+    core.push(output("\r$ list files"));
+    ASSERT_TRUE(core.wait_for("$ list files", before));
+    ASSERT_TRUE(core.wait_for(kStatus, before)) << "drawn again";
+    EXPECT_LT(core.shown().find("$ list files", before), core.shown().find(kStatus, before));
+    // A key: its echo removes the status, for good.
+    core.type("a");
+    before = core.shown().size();
+    core.push(output("a"));
+    ASSERT_TRUE(core.wait_for("a", before));
+    core.watch(200ms);
+    EXPECT_EQ(core.shown().find(kStatus, before), std::string::npos);
+    core.push(event::OutputClosed{});
+    core.finish();
 }
 
 // A core with bash, as `run` sets it up, with the AI shortcut configured and requests
@@ -2011,6 +2335,8 @@ public:
                     result_ = core.run(events_);
                     ask_outcome_ = core.ask_outcome();
                     ask_conflict_ = core.ask_conflict();
+                    placement_outcome_ = core.placement_outcome();
+                    restore_window_open_ = core.restore_window_open();
                     events_.close();
                 }
                 finished_ = true;
@@ -2092,6 +2418,16 @@ public:
     {
         return ask_conflict_;
     }
+    // How the last placement ended, and whether the restore window was still open, once the
+    // core has finished.
+    [[nodiscard]] const std::optional<PlacementOutcome>& placement_outcome() const
+    {
+        return placement_outcome_;
+    }
+    [[nodiscard]] bool restore_window_open() const
+    {
+        return restore_window_open_;
+    }
 
 private:
     SessionDir dir_;
@@ -2106,6 +2442,8 @@ private:
     std::optional<std::expected<void, IoError>> result_;
     std::optional<AskOutcome> ask_outcome_;
     bool ask_conflict_ = false;
+    std::optional<PlacementOutcome> placement_outcome_;
+    bool restore_window_open_ = false;
     std::atomic<WindowSize> size_ = WindowSize{.rows = 24, .columns = 80};
     std::atomic<bool> finished_ = false;
     // Declared last, so both threads are joined before the members they use are destroyed.
@@ -2117,11 +2455,22 @@ private:
 // `kAskedLineRan`, which only running it would display.
 constexpr std::string_view kAskedLine = "echo as\"\"ked-line";
 constexpr std::string_view kAskedLineRan = "asked-line";
+// The command the provider suggests, and what running it displays, likewise.
+constexpr std::string_view kSuggested = "echo sug\"\"gested-command";
+constexpr std::string_view kSuggestedRan = "suggested-command\r\n";
+
+// A reply whose first command is `kSuggested`.
+ai::CommandReplyResult suggested_reply()
+{
+    return commands_reply(
+        {{.command = std::string(kSuggested), .description = "Shows a marker"},
+         {.command = "ls", .description = "Second"}});
+}
 
 // Long enough for bash to have run a line it was given.
 constexpr std::chrono::milliseconds kRunWait = 500ms;
 
-TEST(AskWithBash, CtrlSpaceSendsTheLineInEveryKeymapAndNeverRunsIt)
+TEST(AskWithBash, CtrlSpaceSendsTheLineAndPlacesTheFirstSuggestionInEveryKeymapAndNeverRunsIt)
 {
     struct Case
     {
@@ -2138,7 +2487,7 @@ TEST(AskWithBash, CtrlSpaceSendsTheLineInEveryKeymapAndNeverRunsIt)
     };
     for (const Case& test : cases)
     {
-        const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+        const CommandProvider provider(suggested_reply());
         AskSession session(provider, test.bashrc);
         if (test.before_key.empty())
         {
@@ -2159,33 +2508,46 @@ TEST(AskWithBash, CtrlSpaceSendsTheLineInEveryKeymapAndNeverRunsIt)
         // The session's fingerprint, completed by bash's own version report.
         EXPECT_EQ(request.fingerprint().bash_version().find("5."), 0U) << request.fingerprint().bash_version();
 
+        // The first suggestion replaces the request on the line (SUG-1), and nothing runs.
+        ASSERT_TRUE(session.wait_for(kSuggested)) << test.name << ": " << session.shown();
         session.watch(kRunWait);
         EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << test.name << ": the line never ran";
-        // The line is still bash's, unchanged: Enter runs it as the user's own command.
-        EXPECT_TRUE(session.enter_until(kAskedLineRan)) << test.name << ": " << session.shown();
+        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << test.name << ": not executed";
+        // Enter runs it as the user's own command.
+        EXPECT_TRUE(session.enter_until(kSuggestedRan)) << test.name << ": " << session.shown();
         session.finish();
         EXPECT_EQ(provider.requests().size(), 1U) << test.name;
         EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(session.ask_outcome().value())) << test.name;
+        EXPECT_EQ(
+            session.placement_outcome(),
+            std::optional<PlacementOutcome>(placement_outcome::Placed{.command = std::string(kSuggested)}))
+            << test.name;
+        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << test.name;
     }
 }
 
 TEST(AskWithBash, EnterRightAfterTheShortcutIsDiscardedAndRunsNothing)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    const CommandProvider provider(suggested_reply(), true);
     AskSession session(provider);
     session.type(std::string(kAskedLine) + "\0\r"s);
     ASSERT_TRUE(provider.wait_for_requests(1));
+    // Typed while processing: discarded, never replayed into the placed command (SUG-8).
     session.type("\r");
+    session.type(" garbage\r");
     session.watch(kRunWait);
     provider.release();
+    ASSERT_TRUE(session.wait_for(kSuggested)) << session.shown();
     session.watch(kRunWait);
     EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << session.shown();
-    EXPECT_TRUE(session.enter_until(kAskedLineRan));
+    EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << session.shown();
+    EXPECT_TRUE(session.enter_until(kSuggestedRan));
+    EXPECT_EQ(session.shown().find("garbage"), std::string::npos) << session.shown();
 }
 
 TEST(AskWithBash, RepeatedShortcutsSendTheLineOnceForEachRequest)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    const CommandProvider provider(suggested_reply());
     AskSession session(provider);
     // Twice in one read: the second is held with the keys after the first, and dropped.
     session.type(std::string(kAskedLine) + "\0\0"s);
@@ -2200,9 +2562,11 @@ TEST(AskWithBash, RepeatedShortcutsSendTheLineOnceForEachRequest)
         session.watch(100ms);
     }
     ASSERT_GE(provider.requests().size(), 2U);
-    EXPECT_EQ(provider.requests().at(1).line(), kAskedLine);
+    // The line on bash's prompt by then: the placed suggestion.
+    EXPECT_EQ(provider.requests().at(1).line(), kSuggested);
     EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos);
-    EXPECT_TRUE(session.enter_until(kAskedLineRan));
+    EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos);
+    EXPECT_TRUE(session.enter_until(kSuggestedRan));
 }
 
 TEST(AskWithBash, ALineThatCannotBeSentIsKeptAndNothingIsSent)
@@ -2272,6 +2636,8 @@ TEST(AskWithBash, AUserBindingOfTheKeyOrTheSequenceIsKeptAndReported)
         "bind '\"\\C-@\": \"[user-binding]\"'\n",
         "bind -m vi-insert '\"\\C-@\": \"[user-binding]\"'\nset -o vi\n",
         "bind -m vi-command '\"\\C-x\\C-f\": \"[user-sequence]\"'\n",
+        // The restore sequence is Ben's too.
+        "bind -m vi-insert '\"\\C-x\\C-n\": \"[user-restore]\"'\n",
     };
     for (const char* bashrc : bashrcs)
     {
@@ -2316,6 +2682,7 @@ TEST(AskWithBash, TheHandlerIsBoundInEveryKeymapAndTheSettingIsNotPassedOn)
             return found;
         };
         EXPECT_EQ(count("\"\\C-x\\C-f\" \"__ben_ask\""), 3U) << session.shown();
+        EXPECT_EQ(count("\"\\C-x\\C-n\" \"__ben_restore\""), 3U) << session.shown();
         EXPECT_EQ(count(test.key), 3U) << session.shown();
         session.finish();
     }
@@ -2361,7 +2728,7 @@ TEST(AskWithBash, EscapeCancelsInEveryKeymapKeepsTheLineAndTheShortcutWorksAgain
     };
     for (const Case& test : cases)
     {
-        const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}), true);
+        const CommandProvider provider(suggested_reply(), true);
         AskSession session(provider, test.bashrc);
         session.type(kAskedLine);
         ASSERT_TRUE(session.wait_for(kAskedLine)) << test.name;
@@ -2386,10 +2753,10 @@ TEST(AskWithBash, EscapeCancelsInEveryKeymapKeepsTheLineAndTheShortcutWorksAgain
         EXPECT_EQ(provider.requests().at(1).line(), kAskedLine) << test.name << ": the line is unchanged";
         provider.release();
         ASSERT_EQ(provider.wait_for_returns(2), 1) << test.name;
+        ASSERT_TRUE(session.wait_for(kSuggested)) << test.name << ": placed for the second request";
         session.watch(kRunWait);
         EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << test.name;
-        // Still the user's line: Enter runs it.
-        EXPECT_TRUE(session.enter_until(kAskedLineRan)) << test.name << ": " << session.shown();
+        EXPECT_TRUE(session.enter_until(kSuggestedRan)) << test.name << ": " << session.shown();
         session.finish();
         EXPECT_TRUE(std::holds_alternative<ask_outcome::Suggested>(session.ask_outcome().value())) << test.name;
     }
@@ -2397,7 +2764,7 @@ TEST(AskWithBash, EscapeCancelsInEveryKeymapKeepsTheLineAndTheShortcutWorksAgain
 
 TEST(AskWithBash, TheThinkingLineFollowsReadlinesRedrawAfterAResize)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}), true);
+    const CommandProvider provider(suggested_reply(), true);
     AskSession session(provider);
     session.type(std::string(kAskedLine) + "\0"s);
     ASSERT_TRUE(provider.wait_for_requests(1));
@@ -2412,9 +2779,193 @@ TEST(AskWithBash, TheThinkingLineFollowsReadlinesRedrawAfterAResize)
     EXPECT_LT(after.rfind(kThinkingRemoved), after.rfind(kThinkingText));
     provider.release();
     ASSERT_EQ(provider.wait_for_returns(1), 0);
+    ASSERT_TRUE(session.wait_for(kSuggested, before));
     session.watch(kRunWait);
     EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos);
-    EXPECT_TRUE(session.enter_until(kAskedLineRan)) << session.shown();
+    EXPECT_TRUE(session.enter_until(kSuggestedRan)) << session.shown();
+}
+
+// The return to the question (SUG-10, TEST-44), with real bash in every keymap.
+
+// History entries for Up to move to: an older and a newer command, run before the request.
+// Readline redraws only the part of a line that changed, so each starts differently from the
+// next line shown: each is then drawn whole, and its marker can be waited for.
+constexpr std::string_view kHistory = "echo hist\"\"ory-one\rprintf '%s\\n' hist\"\"ory-two\r";
+
+// An editing mode, and what is typed after the placement to be in it.
+struct Keymap
+{
+    const char* name;
+    const char* bashrc;
+    // Typed once the command is placed: Escape enters vi command mode.
+    std::string_view after_placement;
+};
+
+constexpr Keymap kKeymaps[] = {
+    {"emacs", "set -o emacs\n", ""},
+    {"vi-insert", "set -o vi\n", ""},
+    {"vi-command", "set -o vi\n", "\x1b"},
+};
+
+// Runs the history commands, asks with `kAskedLine`, and waits until `kSuggested` is placed,
+// then types `keymap.after_placement`.
+void ask_and_place_in(AskSession& session, const CommandProvider& provider, const Keymap& keymap)
+{
+    session.type(kHistory);
+    ASSERT_TRUE(session.wait_for("history-two\r\n")) << keymap.name;
+    const std::size_t before = session.shown().size();
+    session.type(std::string(kAskedLine) + "\0"s);
+    ASSERT_TRUE(provider.wait_for_requests(1)) << keymap.name;
+    ASSERT_TRUE(session.wait_for(kSuggested, before)) << keymap.name << ": " << session.shown();
+    session.watch(200ms);
+    if (!keymap.after_placement.empty())
+    {
+        session.type(keymap.after_placement);
+        // Past readline's key sequence timeout, so Escape is not taken as Meta.
+        session.watch(800ms);
+    }
+}
+
+TEST(AskWithBash, UpAndDownLeadBackToTheQuestionInEveryKeymap)
+{
+    struct Arrows
+    {
+        const char* name;
+        std::string_view up;
+        std::string_view down;
+    };
+    const Arrows arrows[] = {
+        {"normal", "\x1b[A", "\x1b[B"},
+        {"application", "\x1bOA", "\x1bOB"},
+    };
+    for (const Keymap& keymap : kKeymaps)
+    {
+        for (const Arrows& keys : arrows)
+        {
+            const CommandProvider provider(suggested_reply());
+            AskSession session(provider, std::string(keymap.bashrc));
+            ask_and_place_in(session, provider, keymap);
+            const std::size_t before = session.shown().size();
+            // Up twice and Down twice: through the history and back to the unfinished line.
+            session.type(keys.up);
+            ASSERT_TRUE(session.wait_for("ory-two", before)) << keymap.name << " " << keys.name;
+            session.type(keys.up);
+            ASSERT_TRUE(session.wait_for("ory-one", before)) << keymap.name << " " << keys.name;
+            const std::size_t up_twice = session.shown().size();
+            session.type(keys.down);
+            session.type(keys.down);
+            ASSERT_TRUE(session.wait_for(kAskedLine, up_twice))
+                << keymap.name << " " << keys.name << ": " << ::testing::PrintToString(session.shown().substr(before));
+            session.watch(kRunWait);
+            // The question is back: Enter runs it, and the suggestion never ran.
+            EXPECT_TRUE(session.enter_until(kAskedLineRan)) << keymap.name << " " << keys.name;
+            session.finish();
+            EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name << " " << keys.name;
+            EXPECT_FALSE(session.restore_window_open());
+        }
+    }
+}
+
+TEST(AskWithBash, DownAloneRestoresTheQuestionInEveryKeymap)
+{
+    for (const Keymap& keymap : kKeymaps)
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc));
+        ask_and_place_in(session, provider, keymap);
+        const std::size_t before = session.shown().size();
+        session.type("\x1b[B");
+        ASSERT_TRUE(session.wait_for(kAskedLine, before)) << keymap.name << ": " << session.shown().substr(before);
+        session.watch(kRunWait);
+        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << keymap.name << ": nothing runs";
+        // Down again: the window is closed, and readline has nothing below.
+        session.type("\x1b[B");
+        session.watch(200ms);
+        EXPECT_TRUE(session.enter_until(kAskedLineRan)) << keymap.name;
+        session.finish();
+        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name;
+    }
+}
+
+TEST(AskWithBash, CursorMovementThenUpAndDownStillLeadBackToTheQuestion)
+{
+    for (const Keymap& keymap : kKeymaps)
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc));
+        ask_and_place_in(session, provider, keymap);
+        const std::size_t before = session.shown().size();
+        // Left, Home and End move the cursor without changing the line.
+        session.type("\x1b[D");
+        session.type("\x1b[H");
+        session.type("\x1b[F");
+        session.type("\x1b[A");
+        ASSERT_TRUE(session.wait_for("ory-two", before)) << keymap.name;
+        const std::size_t up = session.shown().size();
+        session.type("\x1b[B");
+        ASSERT_TRUE(session.wait_for(kAskedLine, up)) << keymap.name;
+        session.watch(kRunWait);
+        EXPECT_TRUE(session.enter_until(kAskedLineRan)) << keymap.name;
+        session.finish();
+        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name;
+    }
+}
+
+TEST(AskWithBash, AnEditedSuggestionIsKeptThroughUpAndDown)
+{
+    const Keymap keymaps[] = {kKeymaps[0], kKeymaps[1]};
+    for (const Keymap& keymap : keymaps)
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc));
+        ask_and_place_in(session, provider, keymap);
+        // The user's edit makes the line theirs: it is never replaced.
+        session.type(" edi\"\"ted");
+        ASSERT_TRUE(session.wait_for("edi\"\"ted")) << keymap.name;
+        const std::size_t before = session.shown().size();
+        session.type("\x1b[A");
+        ASSERT_TRUE(session.wait_for("ory-two", before)) << keymap.name;
+        const std::size_t up = session.shown().size();
+        session.type("\x1b[B");
+        ASSERT_TRUE(session.wait_for("edi\"\"ted", up)) << keymap.name;
+        session.watch(kRunWait);
+        EXPECT_TRUE(session.enter_until("suggested-command edited\r\n")) << keymap.name << ": " << session.shown();
+        session.finish();
+        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << keymap.name;
+    }
+}
+
+TEST(AskWithBash, WithHistorySearchOnUpTheSearchUsesTheQuestionAndDownShowsIt)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(
+        provider, std::string("bind '\"\\e[A\": history-search-backward'\nbind '\"\\e[B\": history-search-forward'\n"));
+    const Keymap emacs = kKeymaps[0];
+    ask_and_place_in(session, provider, emacs);
+    const std::size_t before = session.shown().size();
+    // No entry starts with the question: the line stays the question.
+    session.type("\x1b[A");
+    session.type("\x1b[B");
+    ASSERT_TRUE(session.wait_for(kAskedLine, before)) << session.shown().substr(before);
+    session.watch(kRunWait);
+    EXPECT_TRUE(session.enter_until(kAskedLineRan));
+    session.finish();
+    EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos);
+}
+
+TEST(AskWithBash, TheQuestionNeverEntersTheHistory)
+{
+    for (const Keymap& keymap : {kKeymaps[0], kKeymaps[1]})
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc));
+        ask_and_place_in(session, provider, keymap);
+        // The suggestion, run by the user, is in the history; the question never ran.
+        ASSERT_TRUE(session.enter_until(kSuggestedRan)) << keymap.name;
+        session.type("echo \"[$(history | grep -c 'ked-li''ne')/$(history | grep -c 'gested-com''mand')]\"\r");
+        EXPECT_TRUE(session.wait_for("[0/1]")) << keymap.name << ": " << session.shown();
+        session.finish();
+    }
 }
 
 } // namespace
