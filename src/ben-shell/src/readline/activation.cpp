@@ -268,14 +268,15 @@ MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_p
             }
         }
     }
-    else if (std::holds_alternative<activation_message::Toggled>(message))
+    else if (const auto* toggled_message = std::get_if<activation_message::Toggled>(&message))
     {
         // Only for the AI shortcut's hold, before any activation: the handler that toggles
         // sends nothing else. A toggle from a key Ben did not hold changes nothing here.
         if (Holding* holding = std::get_if<Holding>(&state_);
             holding != nullptr && holding->target == Target::Ask && !holding->answered)
         {
-            resolution::Toggled toggled{.held = std::move(holding->held), .paste = holding->paste};
+            resolution::Toggled toggled{
+                .held = std::move(holding->held), .paste = holding->paste, .shown = toggled_message->shown};
             state_ = Idle{};
             decision.resolution = std::move(toggled);
         }

@@ -228,11 +228,13 @@ struct Discarded
 
 // The AI shortcut toggled the line in bash, which asked nothing of Ben. The bytes held after
 // the key were typed after the toggle: the core handles them now, in order, with the paste
-// state as it was when the hold began, as if they had just been typed.
+// state as it was when the hold began, as if they had just been typed. `shown` is the line
+// bash left: over a restored command, the core drops Enter from the held keys (D-28).
 struct Toggled
 {
     std::string held;
     PasteTracker paste;
+    Shown shown = Shown::Question;
     bool operator==(const Toggled&) const = default;
 };
 

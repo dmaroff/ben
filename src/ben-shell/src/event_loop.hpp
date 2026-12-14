@@ -78,10 +78,10 @@
 // The AI shortcut over the placed command, or over the question it replaced, swaps the two
 // back and forth (SUG-10, D-43). Bash decides, by comparing the line itself with both, and
 // swaps them without a request; Ben only ends its hold when bash says `toggled`, and handles
-// the keys held meanwhile as if just typed. Bash keeps the command placed last, so after
-// cycling the toggle brings back the one selected, and suggestion mode resumes with it. Any
-// other line is a new request, whose reply replaces the suggestions. Up and Down are always
-// bash's own.
+// the keys held meanwhile as if just typed, except Enter when the command comes back: typed
+// before the command was on the screen, it is dropped, with the bell (D-28). Bash keeps the command placed last, so
+// after cycling the toggle brings back the one selected, and suggestion mode resumes with it. Any other line is a new
+// request, whose reply replaces the suggestions. Up and Down are always bash's own.
 //
 // Cancelling is immediate and does not wait for the provider. The request's worker is asked
 // to stop, which ends its network transfer soon after where it can, and is set aside; its

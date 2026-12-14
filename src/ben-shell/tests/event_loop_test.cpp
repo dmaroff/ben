@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1700,6 +1701,54 @@ TEST(AskCore, AHeldPasteIsStillAPasteAfterTheToggle)
     EXPECT_EQ(provider.requests().size(), 1U);
 }
 
+// D-28: Enter held behind the shortcut was typed before a restored command was on the screen,
+// and never runs it. Other held keys, and Enter inside a paste, follow the toggle as typed.
+TEST(AskCore, EnterHeldBehindTheShortcutNeverRunsARestoredCommand)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    LiveCore core(&provider);
+    ask_and_place(core, provider);
+    // To the question, nothing held.
+    core.type("\0"s);
+    core.push(output("", {core.message("toggled;id=2;shown=question")}));
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
+    const std::size_t before = core.shown().size();
+    // Back to the command with CR, text and LF held: the text follows, Enter in neither form.
+    core.type("\0\r a\n"s);
+    core.push(output("", {core.message("toggled;id=3;shown=command")}));
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06 a");
+    ASSERT_TRUE(core.wait_for(kBell, before)) << "a dropped Enter rings the bell";
+    // An Enter typed once the toggle has been handled is the user's: it runs the line.
+    core.type("\r");
+    EXPECT_EQ(core.sent_to_bash(), "\r");
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.requests().size(), 1U);
+}
+
+TEST(AskCore, EnterInsideAHeldPasteStaysAndOverTheQuestionIsKept)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    LiveCore core(&provider);
+    ask_and_place(core, provider);
+    core.type("\0"s);
+    core.push(output("", {core.message("toggled;id=2;shown=question")}));
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
+    // A pasted line break is text the paste inserts; the Enter after the paste is dropped.
+    core.type("\0\x1b[200~a\nb\x1b[201~\r"s);
+    core.push(output("", {core.message("toggled;id=3;shown=command")}));
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06\x1b[200~a\nb\x1b[201~");
+    ASSERT_TRUE(core.wait_for(kBell)) << "the Enter after the paste was dropped";
+    const auto bells = std::ranges::count(core.shown(), '\x07');
+    // Over the question, the user's own line, held keys are replayed unchanged.
+    core.type("\0\r"s);
+    core.push(output("", {core.message("toggled;id=4;shown=question")}));
+    EXPECT_EQ(core.sent_to_bash(), "\x18\x06\r");
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(std::ranges::count(core.shown(), '\x07'), bells) << "no second bell";
+}
+
 TEST(AskCore, TheShortcutCancelsAPendingRequestLikeEscape)
 {
     const CommandProvider provider(commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true);
@@ -2991,6 +3040,34 @@ TEST(AskWithBash, TheShortcutTogglesTheQuestionAndTheCommandInEveryKeymapWithout
         session.finish();
         EXPECT_EQ(provider.requests().size(), 1U) << keymap.name << ": no request for a toggle";
         EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name;
+    }
+}
+
+// D-28: Ctrl+] and Enter in one read over the question restore the command and never run it;
+// a fresh Enter, once the command is shown, does.
+TEST(AskWithBash, EnterRightAfterTheToggleNeverRunsTheRestoredCommandInEveryKeymap)
+{
+    for (const Keymap& keymap : kKeymaps)
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc));
+        ask_and_place_in(session, provider, keymap);
+        std::size_t before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kAskedLine, before)) << keymap.name;
+        session.watch(200ms);
+        // The exact sequence that ran the command before the fix.
+        before = session.shown().size();
+        session.type("\0\r"s);
+        ASSERT_TRUE(session.wait_for(kSuggested, before)) << keymap.name << ": " << session.shown();
+        session.watch(kRunWait);
+        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name << ": not executed";
+        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << keymap.name;
+        EXPECT_NE(session.shown().find(kBell, before), std::string::npos) << keymap.name << ": the bell";
+        // The deliberate Enter runs the command shown.
+        EXPECT_TRUE(session.enter_until(kSuggestedRan)) << keymap.name << ": " << session.shown();
+        session.finish();
+        EXPECT_EQ(provider.requests().size(), 1U) << keymap.name;
     }
 }
 

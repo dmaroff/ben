@@ -69,6 +69,23 @@ std::string_view refusal_text(readline::PlacementResult result)
     }
 }
 
+// `bytes` without Enter (CR or LF) outside a paste, following the paste state from `paste`.
+// Enter inside a paste is text the paste inserts, and stays.
+std::string without_enter(std::string_view bytes, readline::PasteTracker paste)
+{
+    std::string kept;
+    for (const char byte : bytes)
+    {
+        paste.observe(std::string_view(&byte, 1));
+        if ((byte == '\r' || byte == '\n') && !paste.in_paste())
+        {
+            continue;
+        }
+        kept.push_back(byte);
+    }
+    return kept;
+}
+
 // The provider's name, as the model dialog shows it.
 std::string provider_name(ChatProvider provider)
 {
@@ -530,9 +547,24 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
     if (auto* toggled = std::get_if<readline::resolution::Toggled>(&resolution))
     {
         // Bash swapped the question and the suggestion itself (SUG-10). The keys typed
-        // after the shortcut come after the toggle, as if just typed.
+        // after the shortcut come after the toggle, as if just typed, except Enter over a
+        // restored command: it was typed before the command was on the screen, so it is
+        // dropped, with the bell, and never runs it (D-28). An Enter typed once the toggle has
+        // been handled is the user's, and runs the line.
         paste_ = toggled->paste;
-        const std::string held = std::move(toggled->held);
+        std::string held = std::move(toggled->held);
+        if (toggled->shown == readline::Shown::Command)
+        {
+            std::string kept = without_enter(held, paste_);
+            if (kept.size() != held.size())
+            {
+                if (std::expected<void, IoError> rung = write_screen(kBell); !rung)
+                {
+                    return rung;
+                }
+                held = std::move(kept);
+            }
+        }
         return shell_input(held);
     }
     auto* granted = std::get_if<readline::resolution::Granted>(&resolution);

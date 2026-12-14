@@ -616,10 +616,11 @@ TEST(Handoff, AToggleGivesTheHeldKeysBackWithThePasteStateOfTheirStart)
     driver.type("ls\0ab"s);
     driver.type("\x1b[200~c");
     EXPECT_EQ(driver.forwarded, "ls\x18\x06");
-    driver.receive(activation_message::Toggled{.id = 1});
+    driver.receive(activation_message::Toggled{.id = 1, .shown = Shown::Command});
     // Not in a paste when the hold began, though the held keys started one.
     EXPECT_TRUE(driver.paste.in_paste());
-    const Resolution toggled = resolution::Toggled{.held = "ab\x1b[200~c", .paste = PasteTracker{}};
+    const Resolution toggled =
+        resolution::Toggled{.held = "ab\x1b[200~c", .paste = PasteTracker{}, .shown = Shown::Command};
     EXPECT_EQ(driver.resolutions, std::vector{toggled});
     EXPECT_TRUE(driver.answers.empty()) << "a toggle needs no answer";
     // Input passes through again.
