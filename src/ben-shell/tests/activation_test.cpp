@@ -26,9 +26,7 @@ void PrintTo(const Resolution& resolution, std::ostream* stream)
 {
     if (const auto* chat = std::get_if<resolution::Granted>(&resolution))
     {
-        const char* target = chat->target == Target::Chat          ? "Chat, "
-                             : chat->target == Target::ModelDialog ? "ModelDialog, "
-                                                                   : "Ask, ";
+        const char* target = chat->target == Target::ModelDialog ? "ModelDialog, " : "Ask, ";
         *stream << "Granted(" << target << ::testing::PrintToString(chat->held);
         if (chat->line)
         {
@@ -51,11 +49,11 @@ using namespace ben::shell;
 using namespace ben::shell::readline;
 using namespace std::chrono_literals;
 using namespace std::string_literals;
-using ben::shell::testing::Activation;
 using ben::shell::testing::IntegratedBash;
 using ben::shell::testing::read_file;
 
-const std::string kKey(1, kActivationKey);
+// Alt+M, the key whose handoff these tests drive. The AI shortcut has its own tests below.
+const std::string kKey = "\x1bm";
 
 // At least as long as any hold.
 constexpr Clock::duration kSecond = 1s;
@@ -75,7 +73,6 @@ std::optional<ActivationMessage> parse(const SessionToken& token, std::string_vi
 TEST(ActivationMessage, IsParsedOnlyInItsExactForm)
 {
     const SessionToken token = SessionToken::generate().value();
-    EXPECT_EQ(parse(token, "activation-available"), ActivationMessage(activation_message::Available{}));
     EXPECT_EQ(parse(token, "model-activation-available"), ActivationMessage(activation_message::ModelAvailable{}));
     EXPECT_EQ(parse(token, "activate;id=7"), ActivationMessage(activation_message::Activate{.id = 7}));
     EXPECT_EQ(parse(token, "focused;id=7"), ActivationMessage(activation_message::Focused{.id = 7}));
@@ -96,6 +93,7 @@ TEST(ActivationMessage, IsParsedOnlyInItsExactForm)
           "activate;id=4294967296",
           "activate;id=-1",
           "activate;id= 7",
+          "activation-available",
           "activation-available;x",
           ";id=7",
           "activate;id=7\n",
@@ -176,7 +174,7 @@ struct Driver
 
     Driver()
     {
-        static_cast<void>(handoff.message(activation_message::Available{}, now));
+        static_cast<void>(handoff.message(activation_message::ModelAvailable{}, now));
     }
 
     void type(std::string_view bytes)
@@ -226,21 +224,19 @@ Resolution discarded(DiscardReason reason)
     return resolution::Discarded{.reason = reason};
 }
 
-TEST(Handoff, HeldInputGoesToChatOnATimelyMatchingConfirmation)
+TEST(Handoff, HeldInputGoesToTheDialogOnATimelyMatchingConfirmation)
 {
     Driver driver;
     // Text, the key and what follows arrive in one read.
-    driver.type(
-        "ls -l\x1d"
-        "echo hi\r");
-    EXPECT_EQ(driver.forwarded, "ls -l\x1d") << "forwarded up to and including the key";
+    driver.type("ls -l" + kKey + "echo hi\r");
+    EXPECT_EQ(driver.forwarded, "ls -l" + kKey) << "forwarded up to and including the key";
     driver.receive(activation_message::Activate{.id = 1});
     driver.type("x");
     driver.receive(activation_message::Focused{.id = 1});
 
     EXPECT_EQ(driver.answers, std::vector{focus(1)});
-    EXPECT_EQ(driver.resolutions, granted_to(Target::Chat, "echo hi\rx"));
-    EXPECT_EQ(driver.forwarded, "ls -l\x1d") << "nothing held reached bash";
+    EXPECT_EQ(driver.resolutions, granted_to(Target::ModelDialog, "echo hi\rx"));
+    EXPECT_EQ(driver.forwarded, "ls -l" + kKey) << "nothing held reached bash";
     EXPECT_EQ(driver.handoff.deadline(), std::nullopt) << "the hold has ended";
 }
 
@@ -342,16 +338,14 @@ TEST(Handoff, HeldInputNeverReachesBashWhenTheHandoffFails)
     for (const Case& test : cases)
     {
         Driver driver;
-        driver.type(
-            "\x1d"
-            "echo hi\r");
+        driver.type(kKey + "echo hi\r");
         test.end_hold(driver);
         EXPECT_EQ(driver.resolutions, std::vector{discarded(test.reason)}) << test.name;
         EXPECT_EQ(driver.forwarded, kKey) << test.name << ": nothing held reached bash";
         // Later input passes through again, and is not mistaken for the held input.
         driver.wait(kSecond);
         driver.type("z");
-        EXPECT_EQ(driver.forwarded, "\x1dz") << test.name;
+        EXPECT_EQ(driver.forwarded, kKey + "z") << test.name;
     }
 }
 
@@ -371,7 +365,7 @@ TEST(Handoff, OverflowingInputIsDiscardedUntilTheHoldWouldHaveEnded)
 
     driver.wait(kActivationTimeout);
     driver.type("z");
-    EXPECT_EQ(driver.forwarded, "\x1dz") << "input passes through again";
+    EXPECT_EQ(driver.forwarded, kKey + "z") << "input passes through again";
 }
 
 TEST(Handoff, ExactlyTheLimitIsHeld)
@@ -381,7 +375,7 @@ TEST(Handoff, ExactlyTheLimitIsHeld)
     EXPECT_TRUE(driver.resolutions.empty());
     driver.receive(activation_message::Activate{.id = 1});
     driver.receive(activation_message::Focused{.id = 1});
-    EXPECT_EQ(driver.resolutions, granted_to(Target::Chat, std::string(kMaxHeldBytes, 'a')));
+    EXPECT_EQ(driver.resolutions, granted_to(Target::ModelDialog, std::string(kMaxHeldBytes, 'a')));
 }
 
 TEST(Handoff, TheKeyPassesThroughWhenNoHoldCanStart)
@@ -399,12 +393,8 @@ TEST(Handoff, TheKeyPassesThroughWhenNoHoldCanStart)
     for (Driver* driver : {&not_bound, &not_at_prompt, &in_paste})
     {
         const std::size_t before = driver->forwarded.size();
-        driver->type(
-            "\x1d"
-            "echo hi\r");
-        EXPECT_EQ(
-            driver->forwarded.substr(before), "\x1d"
-                                              "echo hi\r");
+        driver->type(kKey + "echo hi\r");
+        EXPECT_EQ(driver->forwarded.substr(before), kKey + "echo hi\r");
         EXPECT_EQ(driver->handoff.deadline(), std::nullopt) << "no hold started";
         // An activation bash reports anyway is declined.
         driver->receive(activation_message::Activate{.id = 1});
@@ -412,12 +402,10 @@ TEST(Handoff, TheKeyPassesThroughWhenNoHoldCanStart)
     }
 }
 
-// A driver for which bash has bound Alt+M as well as `Ctrl+]`.
+// A driver for which bash has bound Alt+M.
 Driver model_driver()
 {
-    Driver driver;
-    static_cast<void>(driver.handoff.message(activation_message::ModelAvailable{}, driver.now));
-    return driver;
+    return Driver();
 }
 
 TEST(Handoff, AltMInOneReadOpensTheModelDialogWithTheKeysAfterIt)
@@ -437,8 +425,9 @@ TEST(Handoff, AltMStartsNoHoldWhenSplitPastedUnboundOrAfterAnotherEscape)
     Driver split = model_driver();
     split.type("\x1b");
     split.type("mx");
-    // Only `Ctrl+]` is bound.
+    // Bash has not bound Alt+M.
     Driver not_bound;
+    not_bound.handoff = Handoff();
     not_bound.type("\x1bmx");
     // Inside a bracketed paste.
     Driver in_paste = model_driver();
@@ -460,13 +449,17 @@ TEST(Handoff, AltMStartsNoHoldWhenSplitPastedUnboundOrAfterAnotherEscape)
     }
 }
 
-TEST(Handoff, CtrlRightBracketStillOpensChatWhenAltMIsBound)
+TEST(Handoff, CtrlRightBracketOpensNothingUnlessItIsTheAiShortcut)
 {
+    // The Chat preview's key is gone: with another AI shortcut, `Ctrl+]` is an ordinary key.
     Driver driver = model_driver();
+    driver.handoff.set_ai_shortcut(AiShortcut::F5);
+    static_cast<void>(driver.handoff.message(activation_message::AskAvailable{}, driver.now));
     driver.type("\x1dq");
+    EXPECT_EQ(driver.forwarded, "\x1dq");
+    EXPECT_EQ(driver.handoff.deadline(), std::nullopt) << "no hold started";
     driver.receive(activation_message::Activate{.id = 1});
-    driver.receive(activation_message::Focused{.id = 1});
-    EXPECT_EQ(driver.resolutions, granted_to(Target::Chat, "q"));
+    EXPECT_EQ(driver.answers, std::vector{decline(1)});
 }
 
 // A driver for which bash has bound the AI shortcut, `shortcut`.
@@ -482,11 +475,6 @@ Driver ask_driver(AiShortcut shortcut = AiShortcut::CtrlSpace)
 activation_message::Focused ask_confirmation(std::uint32_t id, std::string line)
 {
     return activation_message::Focused{.id = id, .at_line_end = false, .line = std::move(line), .point = 0};
-}
-
-Resolution asked(std::string line)
-{
-    return resolution::Granted{.target = Target::Ask, .held = "", .at_line_end = false, .line = std::move(line)};
 }
 
 TEST(Handoff, CtrlSpaceIsForwardedAsTheAskSequenceAndNeverAsItself)
@@ -505,25 +493,32 @@ TEST(Handoff, CtrlSpaceIsForwardedAsTheAskSequenceAndNeverAsItself)
     EXPECT_EQ(driver.forwarded, "list files\x18\x06");
 }
 
-TEST(Handoff, AltEnterInOneReadIsForwardedAsTheAskSequenceWhenConfigured)
+TEST(Handoff, EverySupportedShortcutInOneReadIsForwardedAsTheAskSequence)
 {
-    Driver driver = ask_driver(AiShortcut::AltEnter);
-    driver.type("list files\x1b\r");
-    EXPECT_EQ(driver.forwarded, "list files\x18\x06") << "neither ESC nor CR reaches bash";
-    driver.receive(activation_message::Activate{.id = 1});
-    driver.receive(ask_confirmation(1, "list files"));
-    EXPECT_EQ(driver.resolutions, std::vector{asked("list files")});
-
-    // Only the configured key is the shortcut: NUL is then an ordinary key.
-    Driver ctrl_space = ask_driver(AiShortcut::AltEnter);
-    ctrl_space.type("a\0b"s);
-    EXPECT_EQ(ctrl_space.forwarded, "a\0b"s);
-    Driver alt_enter = ask_driver(AiShortcut::CtrlSpace);
-    alt_enter.type("a\x1b\r");
-    EXPECT_EQ(alt_enter.forwarded, "a\x1b\r");
-    for (Driver* other : {&ctrl_space, &alt_enter})
+    for (const AiShortcutKey& key : kAiShortcuts)
     {
-        EXPECT_EQ(other->handoff.deadline(), std::nullopt) << "no hold started";
+        Driver driver = ask_driver(key.shortcut);
+        driver.type("list files" + std::string(key.bytes) + "x");
+        EXPECT_EQ(driver.forwarded, "list files\x18\x06") << key.name << ": no byte of the key reaches bash";
+        driver.receive(activation_message::Activate{.id = 1});
+        driver.receive(ask_confirmation(1, "list files"));
+        const Resolution granted =
+            resolution::Granted{.target = Target::Ask, .held = "x", .at_line_end = false, .line = "list files"};
+        EXPECT_EQ(driver.resolutions, std::vector{granted}) << key.name;
+
+        // Only the configured key is the shortcut: every other one is an ordinary key.
+        for (const AiShortcutKey& other : kAiShortcuts)
+        {
+            if (other.shortcut == key.shortcut)
+            {
+                continue;
+            }
+            Driver unconfigured = ask_driver(key.shortcut);
+            const std::string typed = "a" + std::string(other.bytes) + "b";
+            unconfigured.type(typed);
+            EXPECT_EQ(unconfigured.forwarded, typed) << key.name << " configured, " << other.name << " typed";
+            EXPECT_EQ(unconfigured.handoff.deadline(), std::nullopt) << "no hold started";
+        }
     }
 }
 
@@ -544,15 +539,13 @@ TEST(Handoff, TheAiShortcutPassesThroughUnchangedWhenItCannotBeRecognized)
     cases.back().driver.at_prompt = false;
     // Inside a bracketed paste.
     cases.push_back({.name = "in a paste", .driver = ask_driver(), .keys = "\x1b[200~a\0b"s});
-    cases.push_back(
-        {.name = "Alt+Enter in a paste", .driver = ask_driver(AiShortcut::AltEnter), .keys = "\x1b[200~a\x1b\rb"});
-    // Escape and Enter typed one after the other, in two reads.
-    cases.push_back({.name = "Alt+Enter split", .driver = ask_driver(AiShortcut::AltEnter), .keys = ""});
-    cases.back().driver.type("a\x1b");
-    cases.back().keys = "\rb";
-    // `ESC ESC CR`: Alt+Esc, then Enter.
-    cases.push_back(
-        {.name = "after another escape", .driver = ask_driver(AiShortcut::AltEnter), .keys = "a\x1b\x1b\rb"});
+    cases.push_back({.name = "F5 in a paste", .driver = ask_driver(AiShortcut::F5), .keys = "\x1b[200~a\x1b[15~b"});
+    // A function key's sequence split across two reads, as a slow connection could split it.
+    cases.push_back({.name = "F5 split", .driver = ask_driver(AiShortcut::F5), .keys = ""});
+    cases.back().driver.type("a\x1b[1");
+    cases.back().keys = "5~b";
+    // `ESC ESC [15~`: Alt+F5, not F5.
+    cases.push_back({.name = "after another escape", .driver = ask_driver(AiShortcut::F5), .keys = "a\x1b\x1b[15~b"});
 
     for (Case& test : cases)
     {
@@ -610,11 +603,11 @@ TEST(Handoff, AConfirmationThatDoesNotMatchTheKeyIsAmbiguous)
     ask.type("ls\0x"s);
     ask.receive(activation_message::Activate{.id = 1});
     ask.receive(activation_message::Focused{.id = 1, .at_line_end = true});
-    Driver chat;
-    chat.type("\x1dx");
-    chat.receive(activation_message::Activate{.id = 1});
-    chat.receive(ask_confirmation(1, "ls"));
-    for (Driver* driver : {&ask, &chat})
+    Driver model;
+    model.type(std::string(kKey) + "x");
+    model.receive(activation_message::Activate{.id = 1});
+    model.receive(ask_confirmation(1, "ls"));
+    for (Driver* driver : {&ask, &model})
     {
         EXPECT_EQ(driver->resolutions, std::vector{discarded(DiscardReason::Ambiguous)});
         EXPECT_EQ(driver->forwarded.find('x'), std::string::npos) << "held keys never reach bash";
@@ -666,12 +659,11 @@ void expect_version_report(IntegratedBash& bash)
     EXPECT_TRUE(fields->starts_with("version=")) << *fields;
 }
 
-// Starts bash with the activation key requested, and waits for its first prompt.
+// Starts bash, which binds Alt+M, and waits for its first prompt.
 std::unique_ptr<IntegratedBash> start_bash(const std::optional<std::string>& bashrc = std::nullopt)
 {
-    auto bash = std::make_unique<IntegratedBash>(bashrc, ben::shell::testing::deliver_token, Activation::Requested);
+    auto bash = std::make_unique<IntegratedBash>(bashrc);
     expect_version_report(*bash);
-    expect_message(*bash, "activation-available");
     expect_message(*bash, "model-activation-available");
     expect_message(*bash, "prompt");
     return bash;
@@ -697,7 +689,7 @@ TEST(ActivationWithBash, AConfirmedHandoffLeavesBashAtItsPromptWithTheLineUnchan
     bash->send_answer(focus(1));
     EXPECT_EQ(bash->next_fields(kConfirmationWait), std::optional<std::string>("focused;id=1;at-end"))
         << "a timely, matching confirmation";
-    // Chat takes `kHeldKeys`. Readline is back at the prompt, with its line unchanged.
+    // The dialog takes `kHeldKeys`. Readline is back at the prompt, with its line unchanged.
     expect_kept_line_unchanged(*bash);
 }
 
@@ -710,7 +702,7 @@ TEST(ActivationWithBash, BashDeclinesTheHandoffWhenInputIsQueuedBehindTheKey)
     expect_message(*bash, "activate;id=1");
     bash->send_answer(focus(1));
     expect_message(*bash, "declined;id=1");
-    // No Chat. Input already forwarded follows normal terminal behaviour: bash runs it.
+    // No dialog. Input already forwarded follows normal terminal behaviour: bash runs it.
     expect_message(*bash, "start");
     EXPECT_TRUE(bash->wait_for(kHeldKeysRan)) << "shown: " << bash->shown();
 }
@@ -758,7 +750,7 @@ TEST(ActivationWithBash, ReadlineReportsTheKeyOnlyWhenItReadsItAtThePrompt)
     ASSERT_TRUE(bash->wait_for("cat -v"));
     static_cast<void>(bash->collect(kSettle));
     bash->type("x" + kKey + "y\r");
-    EXPECT_TRUE(bash->wait_for("x^]y")) << "cat should receive the key";
+    EXPECT_TRUE(bash->wait_for("x^[my")) << "cat should receive the key";
     bash->type("\x04");
     EXPECT_TRUE(bash->collect(kSettle).other.empty()) << "no activation for cat's key";
 
@@ -778,40 +770,24 @@ TEST(ActivationWithBash, WithoutBracketedPasteAPastedKeyStartsTheHandoff)
     expect_message(*bash, "activate;id=1");
     bash->send_answer(focus(1));
     expect_message(*bash, "focused;id=1;at-end");
-    // Chat takes the rest of the paste. Nothing pasted after the key runs.
+    // The dialog takes the rest of the paste. Nothing pasted after the key runs.
     expect_kept_line_unchanged(*bash);
 }
 
-TEST(ActivationWithBash, ABindingOfTheUsersOwnIsKept)
+TEST(ActivationWithBash, CtrlRightBracketIsNoLongerBoundForChat)
 {
-    // A binding in one keymap keeps the key unbound in all of them.
-    IntegratedBash bash(
-        "bind '\"\\C-]\": \"[user-macro]\"'\n", ben::shell::testing::deliver_token, Activation::Requested);
+    // Without an AI shortcut, `Ctrl+]` keeps readline's own binding, and bash reports nothing.
+    IntegratedBash bash(std::nullopt);
     expect_version_report(bash);
     expect_message(bash, "model-activation-available");
     expect_message(bash, "prompt");
-    bash.type(kKey);
-    EXPECT_TRUE(bash.wait_for("[user-macro]")) << "the user's macro should still run";
-    EXPECT_TRUE(bash.collect(kSettle).other.empty());
+    bash.type("bind -m emacs -p | grep -F '\"\\C-]\"'\r");
+    EXPECT_TRUE(bash.wait_for("character-search")) << "shown: " << bash.shown();
+    bash.type("\x1d");
+    EXPECT_TRUE(bash.collect(kSettle).other.empty()) << "no activation for Ctrl+]";
 }
 
-TEST(ActivationWithBash, TheKeyIsBoundOnlyOnRequest)
-{
-    {
-        IntegratedBash bash(std::nullopt);
-        expect_version_report(bash);
-        expect_message(bash, "model-activation-available");
-        expect_message(bash, "prompt");
-        bash.type(kKey);
-        EXPECT_TRUE(bash.collect(kSettle).other.empty());
-    }
-    // When requested, the request is not passed on to programs.
-    const auto bash = start_bash();
-    bash->type("echo \"[${BEN_ACTIVATION-unset}]\"\r");
-    EXPECT_TRUE(bash->wait_for("[unset]")) << "shown: " << bash->shown();
-}
-
-TEST(ActivationWithBash, AltMIsBoundWithoutTheChatPreviewAndReportedAtThePrompt)
+TEST(ActivationWithBash, AltMIsReportedAtThePrompt)
 {
     IntegratedBash bash(std::nullopt);
     expect_version_report(bash);

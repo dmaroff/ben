@@ -2,7 +2,7 @@
 
 **AI-assisted. Human-controlled.**
 
-Ben is an intelligent Bash shell, written in C++23: Bash, taken a step further with AI built into the command line. It is not a chat application wrapped around Bash. You keep using Bash exactly as before. When you don't know the command, type what you want in plain words at the prompt and press Ctrl+Space instead of Enter, and Ben puts a recommended Bash command on that same line, ready to review, edit and run. You stay in charge of what runs.
+Ben is an intelligent Bash shell, written in C++23: Bash, taken a step further with AI built into the command line. It is not a chat application wrapped around Bash. You keep using Bash exactly as before. When you don't know the command, type what you want in plain words at the prompt and press Ctrl+] instead of Enter, and Ben puts a recommended Bash command on that same line, ready to review, edit and run. You stay in charge of what runs.
 
 Ben is not an autonomous agent. It never runs commands on its own.
 
@@ -21,7 +21,7 @@ The AI helps you build commands. It is an advisor, not an operator. Ben's own sc
 > Ben is in early development. Most of what follows is planned. See [Status](#status).
 
 - **Your shell, unchanged.** Ben runs your shell (bash) inside a terminal session. Commands, aliases, `~/.bashrc`, and full-screen programs such as `vim` and `less` work as usual.
-- **Commands from plain words.** Type what you want where you would type a command, for example `β ~/projects $ list files by modification date`, and press `Ctrl+Space`. Enter still runs the line in Bash as always.
+- **Commands from plain words.** Type what you want where you would type a command, for example `β ~/projects $ list files by modification date`, and press `Ctrl+]`. Enter still runs the line in Bash as always. You can choose another key: see [Settings](#settings).
 - **A moment to think.** Your request stays on the line while `Thinking, please wait...` shows beneath the prompt. Keys you type meanwhile, Enter included, are ignored, so nothing runs by accident. Bash keeps running, and `Esc` cancels, leaving your request on the line.
 - **The command on your line.** Ben replaces your request with the best command, for example `ls -lt`, where you can read it, edit it, run it with Enter, or delete it. Beneath the prompt, `Suggestion 1 of 3 · Ctrl+↑/↓ to cycle` tells you there are alternatives, ranked best first. Up and Down still browse your Bash history, and coming back down shows your request again, not the suggestion. Ben never presses Enter for you, and never runs a command itself.
 - **Commands that fit your system.** Ben tells the AI a few facts about your machine, such as your Linux distribution and Bash version, so it suggests commands that work there. See [Your Data Stays Yours](#your-data-stays-yours).
@@ -31,7 +31,7 @@ Ben may later help with troubleshooting from your command history and with scrip
 
 ## Your Data Stays Yours
 
-When you press `Ctrl+Space`, Ben sends your configured AI provider exactly two things from your machine, with Ben's fixed instructions:
+When you press the AI shortcut (`Ctrl+]` unless you chose another key), Ben sends your configured AI provider exactly two things from your machine, with Ben's fixed instructions:
 
 1. **The line you typed**, as it is.
 2. **A small description of your system**, the same for every request in a session:
@@ -44,7 +44,7 @@ When you press `Ctrl+Space`, Ben sends your configured AI provider exactly two t
    | CPU architecture | `x86_64` |
    | Bash version | `5.3.9(1)-release` |
 
-Pressing `Ctrl+Space` is your permission to send those two things, for that one request. Nothing else goes with them: not your user name, host name or IP address, not your environment variables, working directory or files, not your command history or output, and not your earlier requests or Ben's earlier answers. Ben reads the system description from the operating system itself, and the Bash version from the Bash running in your session, without running other programs.
+Pressing the AI shortcut is your permission to send those two things, for that one request. Nothing else goes with them: not your user name, host name or IP address, not your environment variables, working directory or files, not your command history or output, and not your earlier requests or Ben's earlier answers. Ben reads the system description from the operating system itself, and the Bash version from the Bash running in your session, without running other programs.
 
 Run `ben fingerprint` to see the description exactly as it would be sent. It reads no settings and sends nothing. Outside a Ben session no Bash is running in it, so it shows `Bash: unknown`.
 
@@ -74,9 +74,9 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 | Local session database | Implemented, not yet connected |
 | Local text embeddings | Implemented, not yet connected |
 | Command history and output capture | Planned |
-| Commands from plain words with `Ctrl+Space`, placed on the command line, `Ctrl+Up` and `Ctrl+Down` to cycle | In progress: `Ctrl+Space` (or `Alt+Enter`, if configured) sends the line and the fingerprint, and Ben checks the reply. `Thinking, please wait...` shows beneath the prompt meanwhile, and `Esc` cancels. The best command replaces your request on the line, never run; Up and Down lead back to your request. When no command can be offered, the bell rings and a short status beneath the prompt says why. No `Suggestion n of m` or cycling yet |
+| Commands from plain words with `Ctrl+]`, placed on the command line, `Ctrl+Up` and `Ctrl+Down` to cycle | In progress: `Ctrl+]`, or the key you chose, sends the line and the fingerprint, and Ben checks the reply. `Thinking, please wait...` shows beneath the prompt meanwhile, and `Esc` cancels. The best command replaces your request on the line, never run; Up and Down lead back to your request. When no command can be offered, the bell rings and a short status beneath the prompt says why. No `Suggestion n of m` or cycling yet |
 | AI integration | Implemented: Anthropic, used by Ben Setup and the Chat preview |
-| Chat preview (deferred) | Ben's earlier, separate chat screen, off unless turned on. Kept in the code, but no longer the direction. See [The Chat preview (deferred)](#the-chat-preview-deferred) |
+| Chat preview (deferred) | Ben's earlier, separate chat screen. Kept in the code, but no longer the direction, and no key opens it. See [The Chat preview (deferred)](#the-chat-preview-deferred) |
 | Command history, troubleshooting with it, scripts | Deferred |
 | Windows and macOS support | Planned |
 
@@ -115,9 +115,11 @@ Ben Setup needs a terminal. Without one, for example in a script, `ben` lists wh
 
 ## Settings
 
-`ben --help` lists Ben's commands. `ben get <property>` prints a saved setting, or `<Not Set>`, and `ben set <property> [value]` saves one in `$XDG_CONFIG_HOME/ben/settings.toml`, by default `~/.config/ben/settings.toml`, asking for the value if you leave it out. The file and its directories are created on the first save. The properties are `provider` (`anthropic`, or `local`, a stand-in for testing that needs no API key), `default-model`, `ai-shortcut` (`Ctrl+Space` or `Alt+Enter`) and `api-key`. `ben get api-key` never shows the key: it prints `<Not Set>`, or `<Set>` with the key's last four characters, such as `<Set> (ends in a7K2)`, so you can tell which key is saved.
+`ben --help` lists Ben's commands. `ben get <property>` prints a saved setting, or `<Not Set>`, and `ben set <property> [value]` saves one in `$XDG_CONFIG_HOME/ben/settings.toml`, by default `~/.config/ben/settings.toml`, asking for the value if you leave it out. The file and its directories are created on the first save. The properties are `provider` (`anthropic`, or `local`, a stand-in for testing that needs no API key), `default-model`, `ai-shortcut` (`Ctrl+]`, `Ctrl+Space`, `Ctrl+^`, or `F2` to `F9`) and `api-key`. `ben get api-key` never shows the key: it prints `<Not Set>`, or `<Set>` with the key's last four characters, such as `<Set> (ends in a7K2)`, so you can tell which key is saved.
 
-**Required and optional settings.** `provider`, `default-model` and `ai-shortcut` must be in `settings.toml`, and the API key in the credential store unless the provider is `local`. Ben does not start while one is missing or invalid, and nothing stands in for it: Ben names the setting and the command that fixes it, such as `ben set ai-shortcut Ctrl+Space`. New settings files get `ai-shortcut = "Ctrl+Space"` automatically; existing files are never changed for you. `ben --help`, `ben get`, `ben set` and `ben fingerprint` always work, so you can inspect and repair the file. The prompt mark's colour below is optional.
+**Required and optional settings.** `provider`, `default-model` and `ai-shortcut` must be in `settings.toml`, and the API key in the credential store unless the provider is `local`. Ben does not start while one is missing or invalid, and nothing stands in for it: Ben names the setting and the command that fixes it, such as `ben set ai-shortcut Ctrl+]`. New settings files get `ai-shortcut = "Ctrl+]"` automatically; existing files are never changed for you. `ben --help`, `ben get`, `ben set` and `ben fingerprint` always work, so you can inspect and repair the file. The prompt mark's colour below is optional.
+
+**Choosing the AI shortcut.** `ben set ai-shortcut F5` saves a key directly; a value that is not one of the supported keys is refused, and the message lists them. Run `ben set ai-shortcut` on its own for a menu that shows your current key: choose `Use default (Ctrl+])`, or `Choose another shortcut...` for the list. Up and Down move, Enter saves, and Esc goes back or, in the first menu, leaves without saving. The new key applies to Ben sessions started afterwards. Ben offers only keys that were checked to arrive intact in common terminals and never to run your line: `Ctrl+]`, `Ctrl+Space`, `Ctrl+^`, and `F2` to `F9`. `Alt+Enter` is no longer offered, because in vi mode it could run the line.
 
 While Ben is running, a small `β` in front of your Bash prompt shows that the shell runs inside Ben. Where your locale cannot show `β`, Ben shows `-B` instead. Its colour can be changed in `settings.toml`:
 
@@ -146,36 +148,18 @@ The box is drawn on a screen of its own, so your shell's screen is hidden while 
 | Key | Where | What it does | Status |
 |---|---|---|---|
 | `Enter` | Bash prompt | Bash runs the line, as always | |
-| `Ctrl+Space` | Bash prompt | Sends the line to the AI as a request for a command; Bash never sees it, and the line is never run. The best command then replaces it on the line | Implemented |
+| `Ctrl+]` | Bash prompt | The AI shortcut, unless you chose another key: sends the line to the AI as a request for a command; Bash never sees it, and the line is never run. The best command then replaces it on the line | Implemented |
 | `Ctrl+Down` / `Ctrl+Up` | While `Suggestion n of m` is shown | Next or previous suggestion, wrapping round, wherever the cursor is. Moving the cursor keeps the suggestions; editing the command makes it yours and ends them. At other times the keys go to Bash | Planned |
 | `Up` / `Down` | Bash prompt | Bash's history, as always. After a suggestion is placed, coming back down shows your request, not the suggestion, and `Down` alone puts your request back at once. A suggestion you have edited stays as you left it | Implemented |
 | `Esc` | While `Thinking, please wait...` is shown | Cancels the request, in every editing mode, and leaves your request on the line | Implemented |
 | `Esc` | While `Suggestion n of m` is shown, in emacs mode | Puts your request back. In vi mode, Esc keeps its usual meaning, and `Down` puts your request back | Planned |
 | `Alt+M` | Bash prompt | Shows or changes the AI model | Implemented |
-| `Ctrl+]` | Bash prompt, with `BEN_CHAT_PREVIEW=1` | Opens the deferred Chat preview | Deferred |
 
-While a program is running, every one of these keys goes to the program. If you have bound `Ctrl+Space` or `Alt+M` yourself in bash, your binding is kept, and Ben tells you that its feature is unavailable. `Ctrl+Up` and `Ctrl+Down` are Ben's only while a suggestion is shown; your own bindings of them work at all other times. Some input methods, `tmux` setups and macOS use `Ctrl+Space` themselves; if it does nothing, run `ben set ai-shortcut Alt+Enter` to use `Alt+Enter` instead. On macOS, `Alt+M` will need "Use Option as Meta", and Mission Control takes `Ctrl+Up` and `Ctrl+Down` unless you turn its shortcuts off. `Ctrl+Left` and `Ctrl+Right` always keep moving by word in Bash.
+While a program is running, every one of these keys goes to the program. If you have bound the AI shortcut or `Alt+M` yourself in bash, your binding is kept, and Ben tells you that its feature is unavailable. Readline's own defaults for these keys, such as `character-search` on `Ctrl+]`, do not count as yours; outside Ben, and while a program such as `telnet` runs, the keys work as before. `Ctrl+Up` and `Ctrl+Down` are Ben's only while a suggestion is shown; your own bindings of them work at all other times. If the AI shortcut does nothing, your terminal, desktop or `tmux` may be taking it first (input methods and macOS often use `Ctrl+Space`, for example); run `ben set ai-shortcut` to choose another key. On macOS, `Alt+M` will need "Use Option as Meta", and Mission Control takes `Ctrl+Up` and `Ctrl+Down` unless you turn its shortcuts off. `Ctrl+Left` and `Ctrl+Right` always keep moving by word in Bash.
 
 ## The Chat preview (deferred)
 
-The Chat preview was Ben's first way of asking questions. Ben has since chosen a different direction, commands on the Bash line, and conversations are outside its current scope. The preview stays in the code for now, unchanged, and may be removed. It is off unless you start Ben with `BEN_CHAT_PREVIEW=1`:
-
-```bash
-BEN_CHAT_PREVIEW=1 ben
-```
-
-At the Bash prompt, press `Ctrl+]` to open Chat. While a program is running, the key goes to the program instead. Type a question and press Enter. Your question is sent with the conversation so far, your earlier questions and the replies with their suggested commands, and nothing from your shell. The oldest exchanges are left out once the conversation passes about 50,000 characters. Chat's title says where questions go: to Anthropic with your saved model, or nowhere if `provider` is set to `local`, which answers with a fixed test reply.
-
-- **Editing:** Left, Right, Home, End, Backspace and Delete edit the question.
-- **Choices:** Tab moves to the suggested commands. Up, Down or `1` to `3` highlight one, Enter shows the whole command, and Tab returns to your question.
-- **Scrolling:** Page Up and Page Down scroll the conversation.
-- **Leaving:** Escape or `Ctrl+]` returns you to the shell, exactly where you left it. Your conversation and unsent question are kept until Ben exits, also when you change the model with `Alt+M`. Nothing is saved to disk.
-
-Limits of the preview:
-- Commands are shown, not placed on your command line.
-- A request cannot be cancelled.
-- There is no key yet to start a new conversation or clear it.
-- Wide characters, such as emoji, can upset the layout.
+The Chat preview was Ben's first way of asking questions, on a separate screen. Ben has since chosen a different direction, commands on the Bash line, and conversations are outside its current scope. Its code stays for now, unchanged, and may be removed, but no key opens it any more: `Ctrl+]` is now the AI shortcut, and `BEN_CHAT_PREVIEW` no longer does anything.
 
 ## Documentation
 

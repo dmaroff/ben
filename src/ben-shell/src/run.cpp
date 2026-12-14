@@ -58,9 +58,8 @@ private:
     const StopSignal& stop_;
 };
 
-// Who answers the AI shortcut's requests, and Chat's questions when the preview is on: the
-// provider the settings name. It is created before the event queue and the core, so it
-// outlives both, and the core's workers with them.
+// Who answers the AI shortcut's requests: the provider the settings name. It is created
+// before the event queue and the core, so it outlives both, and the core's workers with them.
 //
 // A model chosen in the model dialog gets a provider of its own. The ones it replaces are
 // kept until the session ends, so a question sent before the change finishes with the
@@ -146,14 +145,6 @@ private:
     SessionProvider& provider_;
 };
 
-// Whether the Chat preview was asked for, with `BEN_CHAT_PREVIEW=1`. Read before any thread
-// starts.
-bool chat_preview_requested()
-{
-    const char* value = std::getenv("BEN_CHAT_PREVIEW");
-    return value != nullptr && std::string_view(value) == "1";
-}
-
 // What the model dialog's border is drawn with, from Ben's locale, which bash inherits.
 Charset dialog_charset()
 {
@@ -207,8 +198,8 @@ std::expected<bool, std::string> relay(
     EventQueue events(kEventCapacity);
     // The token now lives only in the core, inside `LineAccess`'s requests.
     Core core(std::move(*pty_input), STDOUT_FILENO, std::move(token), readline::LineAccess(pipe));
-    // The AI shortcut's requests, and Chat's questions, are answered by the chosen provider,
-    // on the core's workers. Its replies come back through the same queue as everything else.
+    // The AI shortcut's requests are answered by the chosen provider, on the core's workers. Its replies come back
+    // through the same queue as everything else.
     if (const ai::Provider* chosen = provider.get())
     {
         core.set_assistant(Assistant{.provider = chosen, .replies = events});
@@ -263,10 +254,6 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
         return std::unexpected(to_string(version.error()));
     }
 
-    // The Chat preview is opt-in: only `BEN_CHAT_PREVIEW=1` asks bash to bind its key and
-    // gives Chat a provider.
-    const bool chat_preview = chat_preview_requested();
-
     std::expected<WindowSize, IoError> size = terminal_size();
     if (!size)
     {
@@ -306,7 +293,7 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
         return std::unexpected(token_file.error().message);
     }
 
-    const ChildCommand command = bash_command(*script, *pipe, *token_file, settings, chat_preview);
+    const ChildCommand command = bash_command(*script, *pipe, *token_file, settings);
     // Declared after the session directory, so bash is stopped before the directory is
     // removed.
     std::expected<ShellSession, std::string> session = ShellSession::spawn(*size, command);

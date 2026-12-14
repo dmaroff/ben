@@ -348,6 +348,105 @@ int set_api_key(KeyStore& store, const KeyReader& read_key, std::ostream& output
     return 0;
 }
 
+std::string use_default_shortcut_label()
+{
+    return std::format("Use default ({})", ben::shell::ai_shortcut_key(ben::shell::kDefaultAiShortcut).name);
+}
+
+int choose_ai_shortcut(
+    const std::filesystem::path& path,
+    const MenuChooser& choose,
+    std::ostream& output,
+    std::ostream& errors)
+{
+    std::expected<ConfigFile, ConfigError> file = ConfigFile::load(path);
+    if (!file)
+    {
+        errors << "ben: " << to_string(file.error()) << '\n';
+        return kExitError;
+    }
+    const std::optional<ben::shell::AiShortcut> current = file->get(Property::AiShortcut).and_then(ai_shortcut_from);
+    const std::string current_name =
+        current ? std::string(ben::shell::ai_shortcut_key(*current).name) : std::string(kNotSet);
+    const std::string title = std::format("AI shortcut (currently {})", current_name);
+
+    std::vector<std::string> names;
+    std::size_t highlighted = 0;
+    for (const ben::shell::AiShortcutKey& key : ben::shell::kAiShortcuts)
+    {
+        if (current == key.shortcut)
+        {
+            highlighted = names.size();
+            names.push_back(std::format("{} (current)", key.name));
+        }
+        else
+        {
+            names.emplace_back(key.name);
+        }
+    }
+
+    // The menu's outcome other than a choice: nothing is saved.
+    auto stopped = [&errors](const MenuResult& result)
+    {
+        errors << "ben: " << kCancelled << '\n';
+        const auto* signalled = std::get_if<menu_result::Signalled>(&result);
+        return signalled != nullptr ? 128 + signalled->signal : kExitError;
+    };
+
+    std::size_t first_choice = 0;
+    std::optional<ben::shell::AiShortcut> chosen;
+    while (!chosen)
+    {
+        std::expected<MenuResult, std::string> first =
+            choose(title, {use_default_shortcut_label(), std::string(kChooseAnotherShortcut)}, first_choice);
+        if (!first)
+        {
+            errors << "ben: " << first.error() << '\n';
+            return kExitError;
+        }
+        const auto* first_chosen = std::get_if<menu_result::Chosen>(&*first);
+        if (first_chosen == nullptr)
+        {
+            return stopped(*first);
+        }
+        if (first_chosen->index == 0)
+        {
+            chosen = ben::shell::kDefaultAiShortcut;
+            break;
+        }
+        std::expected<MenuResult, std::string> second = choose(title, names, highlighted);
+        if (!second)
+        {
+            errors << "ben: " << second.error() << '\n';
+            return kExitError;
+        }
+        if (const auto* second_chosen = std::get_if<menu_result::Chosen>(&*second))
+        {
+            chosen = ben::shell::kAiShortcuts.at(second_chosen->index).shortcut;
+        }
+        else if (std::holds_alternative<menu_result::Back>(*second))
+        {
+            // Esc: back to the first menu, at the choice that led here.
+            first_choice = 1;
+        }
+        else
+        {
+            return stopped(*second);
+        }
+    }
+
+    if (std::expected<void, ConfigError> saved =
+            file->set(Property::AiShortcut, ben::shell::ai_shortcut_key(*chosen).name);
+        !saved)
+    {
+        errors << "ben: " << to_string(saved.error()) << '\n';
+        return kExitError;
+    }
+    output << "Saved " << name(Property::AiShortcut) << " in " << path.string()
+           << ". It applies to Ben sessions started from now on.\n";
+    return 0;
+}
+
 int configure(
     const Command& command,
     const std::filesystem::path& path,

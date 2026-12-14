@@ -66,10 +66,6 @@ std::optional<ActivationMessage> parse_ask_confirmation(std::uint32_t id, std::s
 std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPayload& payload)
 {
     const std::string_view fields = payload.fields();
-    if (fields == "activation-available")
-    {
-        return activation_message::Available{};
-    }
     if (fields == "model-activation-available")
     {
         return activation_message::ModelAvailable{};
@@ -138,14 +134,14 @@ InputDecision Handoff::input(std::string_view bytes, PasteTracker& paste, bool a
         {
             if (at_prompt && ask_available_ && !after_enter_ && !paste.in_paste())
             {
-                const bool ctrl_space = ai_shortcut_ == AiShortcut::CtrlSpace && byte == kCtrlSpace;
-                // `ESC CR` in this read, and not `ESC ESC CR`.
-                const bool alt_enter = ai_shortcut_ == AiShortcut::AltEnter && byte == '\x1b' &&
-                                       index + 1 < bytes.size() && bytes[index + 1] == '\r' &&
-                                       (index == 0 || bytes[index - 1] != '\x1b');
-                if (ctrl_space || alt_enter)
+                // The whole key in this read. A key that starts with `ESC` must not follow
+                // another `ESC`, which readline would take as Alt with the key.
+                const std::string_view key = ai_shortcut_key(ai_shortcut_).bytes;
+                const bool shortcut = bytes.substr(index).starts_with(key) &&
+                                      (!key.starts_with('\x1b') || index == 0 || bytes[index - 1] != '\x1b');
+                if (shortcut)
                 {
-                    if (alt_enter)
+                    for (std::size_t rest = 1; rest < key.size(); ++rest)
                     {
                         ++index;
                         paste.observe(bytes.substr(index, 1));
@@ -173,12 +169,12 @@ InputDecision Handoff::input(std::string_view bytes, PasteTracker& paste, bool a
             // `ESC m` in this read, and not `ESC ESC m`, which readline reads differently.
             const bool model_key = byte == kModelKey && index > 0 && bytes[index - 1] == '\x1b' &&
                                    (index < 2 || bytes[index - 2] != '\x1b');
-            if ((byte == kActivationKey && available_) || (model_key && model_available_))
+            if (model_key && model_available_)
             {
                 state_ = Holding{
                     .held = {},
                     .deadline = now + kActivationTimeout,
-                    .target = model_key ? Target::ModelDialog : Target::Chat,
+                    .target = Target::ModelDialog,
                     .answered = std::nullopt,
                 };
             }
@@ -203,11 +199,7 @@ InputDecision Handoff::input(std::string_view bytes, PasteTracker& paste, bool a
 MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_point now)
 {
     MessageDecision decision;
-    if (std::holds_alternative<activation_message::Available>(message))
-    {
-        available_ = true;
-    }
-    else if (std::holds_alternative<activation_message::ModelAvailable>(message))
+    if (std::holds_alternative<activation_message::ModelAvailable>(message))
     {
         model_available_ = true;
     }

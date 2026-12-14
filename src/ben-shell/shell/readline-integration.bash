@@ -10,12 +10,12 @@
 # program started from the shell inherits them:
 #   BEN_SESSION_TOKEN_FILE  a one-time file holding the token. Deleted once read.
 #   BEN_COMMAND_FIFO        the named pipe that carries Ben's commands.
-#   BEN_ACTIVATION          "1" to bind the activation key (opt-in, see the end of this
-#                           file). Ben removes it unless it asks for the key itself.
 #   BEN_HINT_SGR            the colour of Ben's prompt mark, as SGR parameters (digits and
 #                           ";"), or empty for none. Without it, there is no mark.
-#   BEN_AI_SHORTCUT         the AI shortcut: "ctrl-space" or "alt-enter". Anything else, or
-#                           nothing, binds no AI shortcut.
+#   BEN_AI_SHORTCUT         the AI shortcut in readline's notation, from Ben's list of
+#                           supported keys: \C-], \C-@, \C-^, or \eOQ to \e[20~ for F2 to F9.
+#                           Anything else, or nothing, binds no AI shortcut.
+#   BEN_AI_SHORTCUT_NAME    the shortcut's name, such as Ctrl+], for the conflict message.
 # Everything else Ben defines in bash is named __ben_*.
 #
 # Ben writes one command per line to the pipe, then presses a key:
@@ -36,7 +36,7 @@
 # is not read; Ben removes it with the session directory.
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
     printf 'ben: shell integration disabled: bash %s is older than 4.4\n' "$BASH_VERSION" >&2
-    unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION BEN_HINT_SGR BEN_AI_SHORTCUT
+    unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_HINT_SGR BEN_AI_SHORTCUT BEN_AI_SHORTCUT_NAME
     if [ -r "$HOME/.bashrc" ]; then
         . "$HOME/.bashrc"
     fi
@@ -76,22 +76,28 @@ __ben_take_token() {
 
 __ben_session_token=
 __ben_command_fifo=${BEN_COMMAND_FIFO-}
-__ben_activation_requested=${BEN_ACTIVATION-}
 __ben_mark_wanted=${BEN_HINT_SGR+1}
 __ben_mark_style=${BEN_HINT_SGR-}
 # Only digits and ";" may reach PS1, where anything else could be expanded.
 [[ $__ben_mark_style =~ ^[0-9\;]*$ ]] || __ben_mark_style=
+# The key goes into a `bind` command, so only the forms of Ben's supported keys are taken.
 __ben_ai_shortcut=${BEN_AI_SHORTCUT-}
-[[ $__ben_ai_shortcut == ctrl-space || $__ben_ai_shortcut == alt-enter ]] || __ben_ai_shortcut=
+__ben_ai_shortcut_name=${BEN_AI_SHORTCUT_NAME-}
+__ben_pattern='^(\\C-[]@^]|\\eO[QRS]|\\e\[1[5789]~|\\e\[20~)$'
+[[ $__ben_ai_shortcut =~ $__ben_pattern ]] || __ben_ai_shortcut=
+__ben_pattern='^[]^+[:alnum:]]{1,16}$'
+[[ $__ben_ai_shortcut_name =~ $__ben_pattern ]] || __ben_ai_shortcut=
+unset __ben_pattern
 # Not exported, even if automatic export (set -a) is on.
-export -n __ben_session_token __ben_command_fifo __ben_activation_requested \
-    __ben_mark_wanted __ben_mark_style __ben_ai_shortcut
+export -n __ben_session_token __ben_command_fifo __ben_mark_wanted __ben_mark_style \
+    __ben_ai_shortcut __ben_ai_shortcut_name
 if ! __ben_take_token; then
     printf 'ben: shell integration disabled: %s\n' "$__ben_setup_error" >&2
 fi
 # Read-only, so ~/.bashrc cannot change or unset it. Empty if setup failed.
 readonly __ben_session_token
-unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_ACTIVATION BEN_HINT_SGR BEN_AI_SHORTCUT __ben_setup_error
+unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_HINT_SGR BEN_AI_SHORTCUT BEN_AI_SHORTCUT_NAME \
+    __ben_setup_error
 unset -f __ben_take_token
 
 # Reports this bash's version to Ben, once, for the machine fingerprint (FP-1). Sent before
@@ -347,8 +353,8 @@ __ben_start() {
     printf '\033]7777;token=%s;start\007' "$__ben_session_token"
 }
 
-# The activation key (Ctrl+], temporary for the Chat preview) and its handoff to Ben. For
-# activation n, the handler:
+# The activation handoff to Ben, for Alt+M; the AI shortcut's handler below uses the same
+# handshake. For activation n, the handler:
 #   1. sends `activate;id=n`;
 #   2. waits for Ben's answer in the pipe, `<token> focus n` or `<token> decline n`,
 #      skipping any other line, such as an answer that came too late for an earlier one;
@@ -424,29 +430,33 @@ __ben_ask() {
 
 # Binds the AI shortcut and Ben's private sequence to the ask handler, and the restore
 # sequence `\C-x\C-n` to `__ben_restore`, in every keymap, but only if no keymap has a binding
-# of the user's own for any of them; emacs's default `set-mark` for Ctrl+Space is not one. Otherwise nothing is bound, the user's bindings stay, and the
-# script says so once and tells Ben. Once bound, tells Ben, which translates the key only
-# when it has been told.
+# of the user's own for any of them. A binding of the key to `set-mark`, `character-search`
+# or `self-insert` is not counted as the user's: those are readline's defaults for the
+# supported keys (Ctrl+Space and Ctrl+] in emacs, Ctrl+] and Ctrl+^ in vi-insert; the
+# function keys have none). Otherwise nothing is bound, the user's
+# bindings stay, and the script says so once and tells Ben. Once bound, tells Ben, which
+# translates the key only when it has been told.
 __ben_install_ask() {
-    local keymap bound key name
-    case $__ben_ai_shortcut in
-        ctrl-space) key='\C-@' name=Ctrl+Space ;;
-        alt-enter) key='\e\C-m' name=Alt+Enter ;;
-        *) return ;;
-    esac
+    local keymap bound line key=$__ben_ai_shortcut name=$__ben_ai_shortcut_name
+    [[ -n $key ]] || return
     for keymap in emacs vi-insert vi-command; do
         bound=$( { bind -m "$keymap" -p; bind -m "$keymap" -s
             bind -m "$keymap" -X; } 2>/dev/null |
             grep -F -e "\"$key\"" -e '"\C-x\C-f"' -e '"\C-x\C-n"')
-        if [[ -n $bound && $bound != '"\C-@": set-mark' ]]; then
-            printf '%s\n' "ben: the AI shortcut $name is unavailable: your Bash configuration" \
-                "binds $key, \\C-x\\C-f or \\C-x\\C-n, which it needs. Your bindings are kept. The" \
-                'ai-shortcut setting can choose another key.' >&2
-            local -
-            set +x
-            printf '\033]7777;token=%s;ask-conflict\007' "$__ben_session_token"
-            return
-        fi
+        while IFS= read -r line; do
+            case $line in
+                '' | "\"$key\": set-mark" | "\"$key\": character-search" | "\"$key\": self-insert") ;;
+                *)
+                    printf '%s\n' "ben: the AI shortcut $name is unavailable: your Bash configuration" \
+                        "binds $key, \\C-x\\C-f or \\C-x\\C-n, which it needs. Your bindings are kept. The" \
+                        'ai-shortcut setting can choose another key.' >&2
+                    local -
+                    set +x
+                    printf '\033]7777;token=%s;ask-conflict\007' "$__ben_session_token"
+                    return
+                    ;;
+            esac
+        done <<< "$bound"
     done
     for keymap in emacs vi-insert vi-command; do
         bind -m "$keymap" -x '"\C-x\C-f": __ben_ask'
@@ -458,30 +468,10 @@ __ben_install_ask() {
     printf '\033]7777;token=%s;ask-available\007' "$__ben_session_token"
 }
 
-# Binds the activation key in every keymap, but only if none has a binding of the user's
-# own: each must have the default (`character-search` in emacs, `self-insert` in vi-insert)
-# or none. Otherwise nothing is bound, and the user's bindings stay. Once bound, tells Ben,
-# which holds input after the key only when it has been told.
-__ben_install_activation() {
-    local keymap bound
-    for keymap in emacs vi-insert vi-command; do
-        bound=$( { bind -m "$keymap" -p; bind -m "$keymap" -s
-            bind -m "$keymap" -X; } 2>/dev/null | grep -F '"\C-]"')
-        [[ -z $bound || $bound == '"\C-]": character-search' ||
-            $bound == '"\C-]": self-insert' ]] || return
-    done
-    for keymap in emacs vi-insert vi-command; do
-        bind -m "$keymap" -x '"\C-]": __ben_activate'
-    done
-    local -
-    set +x
-    printf '\033]7777;token=%s;activation-available\007' "$__ben_session_token"
-}
-
 # Binds Alt+M (`\em`), which opens Ben's model dialog, in every keymap, but only if no
 # keymap has a binding of the user's own for it; readline has none by default. It uses the
-# same handoff as the activation key. Bound whether or not the Chat preview is on. Once
-# bound, tells Ben, which holds input after the key only when it has been told.
+# activation handoff. Once bound, tells Ben, which holds input after the key only when it
+# has been told.
 __ben_install_model_key() {
     local keymap bound
     for keymap in emacs vi-insert vi-command; do
@@ -523,8 +513,7 @@ export -n __ben_max_line_bytes __ben_command_fd __ben_command_fifo __ben_activat
     __ben_answer_timeout __ben_question __ben_suggestion __ben_last_place
 export -nf __ben_read_latest_command __ben_is_authentic __ben_encode_line __ben_print_line \
     __ben_send_line __ben_replace_line __ben_prompt __ben_mark_prompt __ben_start \
-    __ben_install_hooks __ben_await_answer __ben_activate __ben_install_activation \
-    __ben_install_model_key __ben_ask __ben_install_ask __ben_place __ben_decode_hex \
+    __ben_install_hooks __ben_await_answer __ben_activate __ben_install_model_key __ben_ask __ben_install_ask __ben_place __ben_decode_hex \
     __ben_now_microseconds __ben_restore
 
 # Bound in every keymap: `bind -x` without `-m` binds only the current one, so users of vi
@@ -536,12 +525,8 @@ if [ -n "${__ben_command_fd-}" ]; then
     done
     unset __ben_keymap
     __ben_install_hooks
-    # Opt-in while the Chat preview is temporary.
-    if [[ $__ben_activation_requested == 1 ]]; then
-        __ben_install_activation
-    fi
     __ben_install_model_key
     __ben_install_ask
 fi
-unset -f __ben_install_hooks __ben_install_activation __ben_install_model_key __ben_install_ask
-unset __ben_activation_requested __ben_ai_shortcut
+unset -f __ben_install_hooks __ben_install_model_key __ben_install_ask
+unset __ben_ai_shortcut __ben_ai_shortcut_name

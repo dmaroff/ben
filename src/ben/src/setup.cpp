@@ -133,7 +133,7 @@ public:
             return std::unexpected(missing_ai_shortcut(path_));
         }
         // A new file is created with the default when setup saves.
-        ai_shortcut_ = shortcut ? *ai_shortcut_from(*shortcut) : ben::shell::AiShortcut::CtrlSpace;
+        ai_shortcut_ = shortcut ? *ai_shortcut_from(*shortcut) : ben::shell::kDefaultAiShortcut;
         hint_color_ = file->hint_color().value_or(ben::shell::kDefaultHintColor);
         if (const std::optional<std::string_view> provider = file->get(Property::Provider))
         {
@@ -445,7 +445,7 @@ private:
     std::optional<std::string> saved_model_;
     // From the file, which setup does not change.
     ben::shell::Rgb hint_color_ = ben::shell::kDefaultHintColor;
-    ben::shell::AiShortcut ai_shortcut_ = ben::shell::AiShortcut::CtrlSpace;
+    ben::shell::AiShortcut ai_shortcut_ = ben::shell::kDefaultAiShortcut;
 
     std::optional<ben::ai::ApiKey> key_;
     // Whether `key_` was typed in this run, rather than the saved key.

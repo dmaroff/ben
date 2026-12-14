@@ -96,5 +96,12 @@ int main(int argc, char** argv)
         std::cerr << "ben: " << ben::app::to_string(path.error()) << '\n';
         return ben::app::kExitError;
     }
+    // `ben set ai-shortcut` without a value offers the supported keys in a menu on a
+    // terminal. Without one, the value is read from standard input, as for other settings.
+    if (const auto* set = std::get_if<ben::app::command::Set>(&*command);
+        set != nullptr && set->property == ben::app::Property::AiShortcut && !set->value && ben::app::can_run_setup())
+    {
+        return ben::app::choose_ai_shortcut(*path, ben::app::choose, std::cout, std::cerr);
+    }
     return ben::app::configure(*command, *path, std::cin, std::cout, std::cerr);
 }

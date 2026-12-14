@@ -14,6 +14,9 @@ namespace ben::shell
 namespace
 {
 
+// `Ctrl+]`, which closed Chat as it opened it.
+constexpr char kCloseKey = '\x1d';
+
 // The longest message, in characters.
 constexpr std::size_t kMaxInputChars = 2000;
 // The most lines of conversation kept. Older ones are dropped.
@@ -260,7 +263,7 @@ ChatAction ChatPreview::input(std::string_view bytes, readline::Clock::time_poin
 
         const bool in_paste = paste_.in_paste();
         const bool enter = byte == '\r' || byte == '\n';
-        if (byte == readline::kActivationKey && !in_paste)
+        if (byte == kCloseKey && !in_paste)
         {
             return chat_action::Close{.consumed = index + 1};
         }

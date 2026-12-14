@@ -105,8 +105,7 @@ std::string marked_bashrc(std::string_view locale, std::string_view rest)
 TEST(PromptMark, InAUtf8LocaleBetaInBensColourComesRightBeforeThePrompt)
 {
     IntegratedBash bash(
-        marked_bashrc("C.UTF-8", "PS1='user$ '\n"), ben::shell::testing::deliver_token,
-        ben::shell::testing::Activation::NotRequested, std::string(kTrueColor));
+        marked_bashrc("C.UTF-8", "PS1='user$ '\n"), ben::shell::testing::deliver_token, std::string(kTrueColor));
     EXPECT_TRUE(bash.wait_for(printed_mark(kTrueColor, kBeta) + "user$ ")) << "shown: " << bash.shown();
     // Each prompt replaces the mark of the one before.
     for (int command = 0; command < 3; ++command)
@@ -125,8 +124,7 @@ TEST(PromptMark, ReadlineCountsTheMarkAsTheColumnsItTakes)
     for (const auto& [locale, symbol] : {std::pair<std::string_view, std::string_view>{"C.UTF-8", kBeta}, {"C", "-B"}})
     {
         IntegratedBash bash(
-            marked_bashrc(locale, "PS1='u$ '\n"), ben::shell::testing::deliver_token,
-            ben::shell::testing::Activation::NotRequested, std::string(kTrueColor));
+            marked_bashrc(locale, "PS1='u$ '\n"), ben::shell::testing::deliver_token, std::string(kTrueColor));
         const std::size_t prompt_columns = (symbol == kBeta ? 1 : 2) + std::string_view(" u$ ").size();
         bash.type(std::string(80 - prompt_columns - 1, 'x'));
         bash.collect_for(kSettle);
@@ -140,9 +138,7 @@ TEST(PromptMark, ReadlineCountsTheMarkAsTheColumnsItTakes)
 
 TEST(PromptMark, WithoutAUtf8LocaleTheMarkIsAscii)
 {
-    IntegratedBash bash(
-        marked_bashrc("C", "PS1='user$ '\n"), ben::shell::testing::deliver_token,
-        ben::shell::testing::Activation::NotRequested, "90");
+    IntegratedBash bash(marked_bashrc("C", "PS1='user$ '\n"), ben::shell::testing::deliver_token, "90");
     EXPECT_TRUE(bash.wait_for(printed_mark("90", "-B") + "user$ ")) << "shown: " << bash.shown();
     EXPECT_EQ(bash.shown().find(kBeta), std::string::npos);
 }
@@ -150,8 +146,7 @@ TEST(PromptMark, WithoutAUtf8LocaleTheMarkIsAscii)
 TEST(PromptMark, ChangingTheLocaleSwapsTheMarkWithoutRepeatingIt)
 {
     IntegratedBash bash(
-        marked_bashrc("C.UTF-8", "PS1='user$ '\n"), ben::shell::testing::deliver_token,
-        ben::shell::testing::Activation::NotRequested, std::string(kTrueColor));
+        marked_bashrc("C.UTF-8", "PS1='user$ '\n"), ben::shell::testing::deliver_token, std::string(kTrueColor));
     bash.type("LC_ALL=C\r");
     EXPECT_TRUE(bash.wait_for(printed_mark(kTrueColor, "-B") + "user$ ")) << "shown: " << bash.shown();
     bash.type("count_marks\r");
@@ -165,7 +160,7 @@ TEST(PromptMark, APromptRebuiltByTheUsersHookIsMarkedOnce)
 {
     IntegratedBash bash(
         marked_bashrc("C.UTF-8", "PROMPT_COMMAND='PS1=\"rebuilt-$((++n))$ \"'\n"), ben::shell::testing::deliver_token,
-        ben::shell::testing::Activation::NotRequested, std::string(kTrueColor));
+        std::string(kTrueColor));
     EXPECT_TRUE(bash.wait_for(printed_mark(kTrueColor, kBeta) + "rebuilt-1$ ")) << "shown: " << bash.shown();
     bash.type("true\r");
     EXPECT_TRUE(bash.wait_for(printed_mark(kTrueColor, kBeta) + "rebuilt-2$ ")) << "shown: " << bash.shown();
@@ -175,9 +170,7 @@ TEST(PromptMark, APromptRebuiltByTheUsersHookIsMarkedOnce)
 
 TEST(PromptMark, LeadingNewlinesStayFirstSoTheMarkIsOnThePromptsLine)
 {
-    IntegratedBash bash(
-        marked_bashrc("C.UTF-8", "PS1='\\n\\nuser$ '\n"), ben::shell::testing::deliver_token,
-        ben::shell::testing::Activation::NotRequested, "");
+    IntegratedBash bash(marked_bashrc("C.UTF-8", "PS1='\\n\\nuser$ '\n"), ben::shell::testing::deliver_token, "");
     // Readline prints the newlines of a prompt its own way, so only the last is matched.
     EXPECT_TRUE(bash.wait_for("\n" + printed_mark("", kBeta) + "user$ ")) << "shown: " << bash.shown();
     bash.type("[[ $PS1 == '\\n\\n'$'\\xce\\xb2'' user$ ' ]] && echo lead-kept-$((1 + 1))\r");
@@ -188,7 +181,7 @@ TEST(PromptMark, AStyleThatIsNotSgrParametersIsIgnoredAndNeverExpanded)
 {
     IntegratedBash bash(
         marked_bashrc("C.UTF-8", "PS1='user$ '\n"), ben::shell::testing::deliver_token,
-        ben::shell::testing::Activation::NotRequested, "1m$(touch ~/expanded)`touch ~/expanded`");
+        "1m$(touch ~/expanded)`touch ~/expanded`");
     EXPECT_TRUE(bash.wait_for(printed_mark("", kBeta) + "user$ ")) << "shown: " << bash.shown();
     bash.type("true\r");
     bash.type("count_marks\r");
@@ -203,9 +196,7 @@ TEST(PromptMark, WithoutAStyleFromBenThereIsNoMarkAndTheVariableIsNotInherited)
     bash.type("count_marks; echo \"[${BEN_HINT_SGR-unset}]\"\r");
     EXPECT_TRUE(bash.wait_for("marks beta=0 ascii=0\r\n[unset]\r\n")) << "shown: " << bash.shown();
 
-    IntegratedBash marked(
-        marked_bashrc("C.UTF-8", "PS1='user$ '\n"), ben::shell::testing::deliver_token,
-        ben::shell::testing::Activation::NotRequested, "90");
+    IntegratedBash marked(marked_bashrc("C.UTF-8", "PS1='user$ '\n"), ben::shell::testing::deliver_token, "90");
     marked.type("echo \"[${BEN_HINT_SGR-unset}]\"; env | grep -c __ben_mark\r");
     EXPECT_TRUE(marked.wait_for("[unset]\r\n0\r\n")) << "shown: " << marked.shown();
 }

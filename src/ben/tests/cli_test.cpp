@@ -205,7 +205,7 @@ TEST(Cli, ALaunchNeedsEveryRequiredSettingAndSaysHowToSetEachUp)
 
     EXPECT_EQ(
         no_shortcut, path.string() + ": the required setting `ai-shortcut` is missing.\n"
-                                     "Run `ben set ai-shortcut Ctrl+Space` to add it.");
+                                     "Run `ben set ai-shortcut Ctrl+]` to add it.");
 
     // Each missing setting, in order. With no provider, the key's need is unknown, and the
     // store is not read: Anthropic is never assumed (D-39).
@@ -221,8 +221,10 @@ TEST(Cli, ALaunchNeedsEveryRequiredSettingAndSaysHowToSetEachUp)
     EXPECT_NE(check("default-model = [", key).error().at(0).find("is not valid TOML"), std::string::npos);
     // An invalid value is the file's error, which names the supported keys.
     EXPECT_EQ(
-        check(anthropic + model + "ai-shortcut = \"Ctrl+]\"\n", key).error(),
-        Problems{path.string() + ": `ai-shortcut` must be `Ctrl+Space` or `Alt+Enter`"});
+        check(anthropic + model + "ai-shortcut = \"Alt+Enter\"\n", key).error(),
+        Problems{
+            path.string() +
+            ": `ai-shortcut` must be one of: Ctrl+], Ctrl+Space, Ctrl+^, F2, F3, F4, F5, F6, F7, F8, F9"});
 
     auto settings = check(complete, key);
     ASSERT_TRUE(settings);
@@ -230,8 +232,7 @@ TEST(Cli, ALaunchNeedsEveryRequiredSettingAndSaysHowToSetEachUp)
     EXPECT_EQ(settings->model, "claude-haiku-5-5");
     EXPECT_EQ(settings->api_key->secret(), "sk-ant-test");
     EXPECT_EQ(settings->ai_shortcut, ben::shell::AiShortcut::CtrlSpace);
-    EXPECT_EQ(
-        check(anthropic + model + "ai-shortcut = \"alt+enter\"\n", key)->ai_shortcut, ben::shell::AiShortcut::AltEnter);
+    EXPECT_EQ(check(anthropic + model + "ai-shortcut = \"f5\"\n", key)->ai_shortcut, ben::shell::AiShortcut::F5);
 
     // The local stand-in needs no key, and does not read the store, but still needs the
     // model and the shortcut.
@@ -798,7 +799,7 @@ TEST(BenExecutable, GetAndSetUseTheSettingsFileInTheXdgConfigDirectory)
     EXPECT_EQ(run.status, 0) << run.errors;
     const fs::path path = config_home / kConfigDirectoryName / kConfigFileName;
     EXPECT_EQ(run.output, std::format("Saved provider in {}.\n", path.string()));
-    EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"Ctrl+Space\"\n");
+    EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"Ctrl+]\"\n");
     EXPECT_FALSE(fs::exists(home));
     EXPECT_EQ(run_ben({"get", "provider"}, dir.path(), home, "", config_home.string()).output, "local\n");
     // Without it, the file under the home directory, which does not exist.
@@ -822,15 +823,33 @@ TEST(BenExecutable, GetAndSetUseTheSettingsFileInTheHomeDirectory)
     // The new file got the default shortcut with its first setting.
     EXPECT_EQ(
         read(settings_in(dir.path())),
-        "default-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+Space\"\nprovider = \"local\"\n");
+        "default-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+]\"\nprovider = \"local\"\n");
     EXPECT_EQ(run_ben({"get", "default-model"}, dir.path(), home).output, "claude-haiku-5-5\n");
-    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "Ctrl+Space\n");
-    run = run_ben({"set", "ai-shortcut", "alt + ENTER"}, dir.path(), home);
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "Ctrl+]\n");
+    run = run_ben({"set", "ai-shortcut", "ctrl + SPACE"}, dir.path(), home);
     EXPECT_EQ(run.status, 0) << run.errors;
-    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "Alt+Enter\n");
-    run = run_ben({"set", "ai-shortcut", "Ctrl+]"}, dir.path(), home);
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "Ctrl+Space\n");
+    run = run_ben({"set", "ai-shortcut", "f9"}, dir.path(), home);
+    EXPECT_EQ(run.status, 0) << run.errors;
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "F9\n");
+    // A value outside the list is refused, and the file keeps the last one.
+    for (const char* value : {"Alt+Enter", "F1", "F10", "Ctrl+_"})
+    {
+        run = run_ben({"set", "ai-shortcut", value}, dir.path(), home);
+        EXPECT_EQ(run.status, kExitError) << value;
+        EXPECT_EQ(
+            run.errors,
+            "ben: `ai-shortcut` must be one of: Ctrl+], Ctrl+Space, Ctrl+^, F2, F3, F4, F5, F6, F7, F8, F9\n")
+            << value;
+    }
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "F9\n");
+    // Without a terminal, `set` without a value reads one, which is checked the same way.
+    run = run_ben({"set", "ai-shortcut"}, dir.path(), home, "f3\n");
+    EXPECT_EQ(run.status, 0) << run.errors;
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "F3\n");
+    run = run_ben({"set", "ai-shortcut"}, dir.path(), home, "Alt+Enter\n");
     EXPECT_EQ(run.status, kExitError);
-    EXPECT_EQ(run.errors, "ben: `ai-shortcut` must be `Ctrl+Space` or `Alt+Enter`\n");
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "F3\n");
 
     // An invalid value or file: the settings error status, and the file is kept.
     run = run_ben({"set", "default-model", "claude haiku"}, dir.path(), home);
@@ -898,7 +917,7 @@ TEST(BenExecutable, ALaunchReportsEachMissingSettingAndExitsWithAnError)
     EXPECT_TRUE(run.errors.starts_with("ben: cannot use the OS credential store: ")) << run.errors;
     EXPECT_TRUE(run.errors.ends_with(
         std::format(
-            "\nben: {}: the required setting `ai-shortcut` is missing.\nRun `ben set ai-shortcut Ctrl+Space` to "
+            "\nben: {}: the required setting `ai-shortcut` is missing.\nRun `ben set ai-shortcut Ctrl+]` to "
             "add it.\n",
             settings_in(dir.path()).string())))
         << run.errors;
@@ -917,7 +936,9 @@ TEST(BenExecutable, ALaunchReportsEachMissingSettingAndExitsWithAnError)
     EXPECT_EQ(run.status, kExitError);
     EXPECT_EQ(
         run.errors,
-        std::format("ben: {}: `ai-shortcut` must be `Ctrl+Space` or `Alt+Enter`\n", settings_in(dir.path()).string()));
+        std::format(
+            "ben: {}: `ai-shortcut` must be one of: Ctrl+], Ctrl+Space, Ctrl+^, F2, F3, F4, F5, F6, F7, F8, F9\n",
+            settings_in(dir.path()).string()));
 
     write(settings_in(dir.path()), "default-model = [\n");
     run = run_ben({}, dir.path(), dir.path().string());
@@ -987,6 +1008,188 @@ TEST(BenExecutable, OnlyTheExactMarkerRefusesALaunch)
         EXPECT_EQ(run.status, kExitError);
         EXPECT_EQ(run.errors, missing) << (environment.empty() ? "(unset)" : environment[0]);
     }
+}
+
+// Plays the menus of `ben set ai-shortcut`: each call records what was shown and gives the
+// next of `results`.
+struct FakeMenus
+{
+    struct Shown
+    {
+        std::string title;
+        std::vector<std::string> labels;
+        std::size_t selected = 0;
+    };
+
+    std::vector<std::expected<MenuResult, std::string>> results;
+    std::vector<Shown> shown;
+
+    [[nodiscard]] MenuChooser chooser()
+    {
+        return [this](std::string_view title, const std::vector<std::string>& labels, std::size_t selected)
+        {
+            shown.push_back(Shown{.title = std::string(title), .labels = labels, .selected = selected});
+            if (shown.size() > results.size())
+            {
+                ADD_FAILURE() << "an unexpected menu: " << title;
+                return std::expected<MenuResult, std::string>(menu_result::Cancelled{});
+            }
+            return results.at(shown.size() - 1);
+        };
+    }
+};
+
+// The first menu's choices, and the full list with `current` marked.
+const std::vector<std::string> kFirstMenu = {"Use default (Ctrl+])", "Choose another shortcut..."};
+std::vector<std::string> shortcut_list(std::string_view current = {})
+{
+    std::vector<std::string> labels;
+    for (const ben::shell::AiShortcutKey& key : ben::shell::kAiShortcuts)
+    {
+        labels.push_back(key.name == current ? std::format("{} (current)", key.name) : std::string(key.name));
+    }
+    return labels;
+}
+
+const std::string kShortcutError =
+    "`ai-shortcut` must be one of: Ctrl+], Ctrl+Space, Ctrl+^, F2, F3, F4, F5, F6, F7, F8, F9";
+
+TEST(ChooseAiShortcut, TheListIsTheSharedOneAndTheFirstMenuNamesTheDefault)
+{
+    EXPECT_EQ(use_default_shortcut_label(), kFirstMenu[0]);
+    EXPECT_EQ(kChooseAnotherShortcut, kFirstMenu[1]);
+    EXPECT_EQ(
+        shortcut_list(),
+        (std::vector<std::string>{"Ctrl+]", "Ctrl+Space", "Ctrl+^", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9"}));
+}
+
+TEST(ChooseAiShortcut, UseDefaultSavesCtrlRightBracket)
+{
+    const TestDir dir("choose-default");
+    const fs::path path = dir.path() / kConfigFileName;
+    write(path, "provider = \"local\"\nai-shortcut = \"F5\"\n");
+    FakeMenus menus{.results = {MenuResult(menu_result::Chosen{.index = 0})}, .shown = {}};
+    std::ostringstream output;
+    std::ostringstream errors;
+
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), 0);
+    ASSERT_EQ(menus.shown.size(), 1U);
+    EXPECT_EQ(menus.shown[0].title, "AI shortcut (currently F5)");
+    EXPECT_EQ(menus.shown[0].labels, kFirstMenu);
+    EXPECT_EQ(menus.shown[0].selected, 0U);
+    EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"Ctrl+]\"\n");
+    EXPECT_EQ(
+        output.str(),
+        std::format("Saved ai-shortcut in {}. It applies to Ben sessions started from now on.\n", path.string()));
+    EXPECT_EQ(errors.str(), "");
+}
+
+TEST(ChooseAiShortcut, AnotherShortcutIsChosenFromTheListWithTheCurrentOneHighlightedAndMarked)
+{
+    const TestDir dir("choose-another");
+    const fs::path path = dir.path() / kConfigFileName;
+    write(path, "# mine\nai-shortcut = \"Ctrl+Space\"\n");
+    FakeMenus menus{
+        .results = {MenuResult(menu_result::Chosen{.index = 1}), MenuResult(menu_result::Chosen{.index = 6})},
+        .shown = {}};
+    std::ostringstream output;
+    std::ostringstream errors;
+
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), 0);
+    ASSERT_EQ(menus.shown.size(), 2U);
+    EXPECT_EQ(menus.shown[1].title, "AI shortcut (currently Ctrl+Space)");
+    EXPECT_EQ(menus.shown[1].labels, shortcut_list("Ctrl+Space"));
+    EXPECT_EQ(menus.shown[1].selected, 1U);
+    EXPECT_EQ(read(path), "# mine\nai-shortcut = \"F5\"\n");
+    EXPECT_EQ(errors.str(), "");
+}
+
+TEST(ChooseAiShortcut, WithoutASavedShortcutTheTitleSaysSoAndANewFileHoldsTheChoice)
+{
+    const TestDir dir("choose-new");
+    const fs::path path = dir.path() / kConfigFileName;
+    FakeMenus menus{
+        .results = {MenuResult(menu_result::Chosen{.index = 1}), MenuResult(menu_result::Chosen{.index = 3})},
+        .shown = {}};
+    std::ostringstream output;
+    std::ostringstream errors;
+
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), 0);
+    ASSERT_EQ(menus.shown.size(), 2U);
+    EXPECT_EQ(menus.shown[0].title, "AI shortcut (currently <Not Set>)");
+    EXPECT_EQ(menus.shown[1].labels, shortcut_list());
+    EXPECT_EQ(menus.shown[1].selected, 0U);
+    EXPECT_EQ(read(path), "ai-shortcut = \"F2\"\n");
+}
+
+TEST(ChooseAiShortcut, EscInTheListGoesBackAndEscThenSavesNothing)
+{
+    const TestDir dir("choose-escape");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::string contents = "ai-shortcut = \"F9\"\n";
+    write(path, contents);
+    FakeMenus menus{
+        .results =
+            {MenuResult(menu_result::Chosen{.index = 1}), MenuResult(menu_result::Back{}),
+             MenuResult(menu_result::Back{})},
+        .shown = {}};
+    std::ostringstream output;
+    std::ostringstream errors;
+
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), kExitError);
+    ASSERT_EQ(menus.shown.size(), 3U);
+    EXPECT_EQ(menus.shown[2].labels, kFirstMenu);
+    EXPECT_EQ(menus.shown[2].selected, 1U) << "back at the choice that led to the list";
+    EXPECT_EQ(read(path), contents);
+    EXPECT_EQ(output.str(), "");
+    EXPECT_EQ(errors.str(), "ben: cancelled; nothing was saved.\n");
+}
+
+TEST(ChooseAiShortcut, CtrlCASignalOrAMenuErrorSavesNothing)
+{
+    const TestDir dir("choose-cancel");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::string contents = "ai-shortcut = \"F9\"\n";
+    const std::string cancelled = "ben: cancelled; nothing was saved.\n";
+    const struct
+    {
+        std::vector<std::expected<MenuResult, std::string>> results;
+        int status;
+        std::string error;
+    } cases[] = {
+        {{MenuResult(menu_result::Cancelled{})}, kExitError, cancelled},
+        {{MenuResult(menu_result::Chosen{.index = 1}), MenuResult(menu_result::Cancelled{})}, kExitError, cancelled},
+        {{MenuResult(menu_result::Signalled{.signal = SIGTERM})}, 128 + SIGTERM, cancelled},
+        {{std::unexpected(std::string("the terminal cannot be used"))},
+         kExitError,
+         "ben: the terminal cannot be used\n"},
+    };
+    for (const auto& test : cases)
+    {
+        write(path, contents);
+        FakeMenus menus{.results = test.results, .shown = {}};
+        std::ostringstream output;
+        std::ostringstream errors;
+        EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), test.status) << test.error;
+        EXPECT_EQ(read(path), contents);
+        EXPECT_EQ(output.str(), "");
+        EXPECT_EQ(errors.str(), test.error);
+    }
+}
+
+TEST(ChooseAiShortcut, ABrokenFileIsReportedBeforeAnyMenu)
+{
+    const TestDir dir("choose-broken");
+    const fs::path path = dir.path() / kConfigFileName;
+    write(path, "ai-shortcut = \"Alt+Enter\"\n");
+    FakeMenus menus;
+    std::ostringstream output;
+    std::ostringstream errors;
+
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), kExitError);
+    EXPECT_TRUE(menus.shown.empty());
+    EXPECT_EQ(read(path), "ai-shortcut = \"Alt+Enter\"\n");
+    EXPECT_EQ(errors.str(), std::format("ben: {}: {}\n", path.string(), kShortcutError));
 }
 
 } // namespace

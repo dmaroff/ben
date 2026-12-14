@@ -7,10 +7,13 @@
 
 #include "ben/ai.hpp"
 
+#include <array>
 #include <cstdint>
 #include <iosfwd>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 
 namespace ben::shell
 {
@@ -24,14 +27,87 @@ enum class ChatProvider
     Local,
 };
 
-// The key that sends the Bash line for command generation (`ai-shortcut`, CFG-10, D-38).
+// The keys that may send the Bash line for command generation (`ai-shortcut`, CFG-10, D-42).
+// The list is fixed: each key was measured in xterm, Konsole, `tmux` and `screen`, arrives
+// in one read, sends no `CR`, `LF` or other byte that could submit the line in any keymap,
+// and differs from every other key Ben acts on. `kAiShortcuts` describes each one.
 enum class AiShortcut
 {
-    // NUL, one byte. The default written into new settings files.
+    // `0x1D`, which Ctrl+5 also sends. The default written into new settings files.
+    CtrlBracket,
+    // NUL, which Ctrl+2 and Ctrl+@ also send.
     CtrlSpace,
-    // `ESC CR` in one read, only when configured, with the limits ARCHITECTURE.md lists.
-    AltEnter,
+    // `0x1E`, which Ctrl+6 also sends.
+    CtrlCaret,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
 };
+
+// One supported AI shortcut.
+struct AiShortcutKey
+{
+    AiShortcut shortcut;
+    // As the settings file, `ben set` and the menu spell it.
+    std::string_view name;
+    // What the terminal sends: Ben recognizes exactly these bytes, in one read.
+    std::string_view bytes;
+    // The same key in readline's notation, for bash's binding (`bind -x`).
+    std::string_view readline;
+};
+
+// Every supported AI shortcut, in the order the menu shows them: the one source of the
+// names, the bytes and the bindings. F1, F10, F11 and F12 are left out because terminals
+// and desktops commonly take them (help, the menu bar, full screen, drop-down terminals);
+// Alt+Enter because its `ESC CR` runs the line in vi modes if it reaches bash; Ctrl+\ because
+// it sends SIGQUIT to a running program; Ctrl+_ because it is readline's undo; Alt with a
+// letter because readline binds most of them and vi modes take `ESC` and the letter apart.
+inline constexpr std::array kAiShortcuts = {
+    AiShortcutKey{.shortcut = AiShortcut::CtrlBracket, .name = "Ctrl+]", .bytes = "\x1d", .readline = "\\C-]"},
+    AiShortcutKey{
+        .shortcut = AiShortcut::CtrlSpace,
+        .name = "Ctrl+Space",
+        .bytes = std::string_view("\0", 1),
+        .readline = "\\C-@"},
+    AiShortcutKey{.shortcut = AiShortcut::CtrlCaret, .name = "Ctrl+^", .bytes = "\x1e", .readline = "\\C-^"},
+    AiShortcutKey{.shortcut = AiShortcut::F2, .name = "F2", .bytes = "\x1bOQ", .readline = "\\eOQ"},
+    AiShortcutKey{.shortcut = AiShortcut::F3, .name = "F3", .bytes = "\x1bOR", .readline = "\\eOR"},
+    AiShortcutKey{.shortcut = AiShortcut::F4, .name = "F4", .bytes = "\x1bOS", .readline = "\\eOS"},
+    AiShortcutKey{.shortcut = AiShortcut::F5, .name = "F5", .bytes = "\x1b[15~", .readline = "\\e[15~"},
+    AiShortcutKey{.shortcut = AiShortcut::F6, .name = "F6", .bytes = "\x1b[17~", .readline = "\\e[17~"},
+    AiShortcutKey{.shortcut = AiShortcut::F7, .name = "F7", .bytes = "\x1b[18~", .readline = "\\e[18~"},
+    AiShortcutKey{.shortcut = AiShortcut::F8, .name = "F8", .bytes = "\x1b[19~", .readline = "\\e[19~"},
+    AiShortcutKey{.shortcut = AiShortcut::F9, .name = "F9", .bytes = "\x1b[20~", .readline = "\\e[20~"},
+};
+
+// The AI shortcut of a new settings file and of `ben set ai-shortcut`'s first choice.
+inline constexpr AiShortcut kDefaultAiShortcut = AiShortcut::CtrlBracket;
+
+// The entry of `kAiShortcuts` for `shortcut`.
+[[nodiscard]] constexpr const AiShortcutKey& ai_shortcut_key(AiShortcut shortcut)
+{
+    for (const AiShortcutKey& key : kAiShortcuts)
+    {
+        if (key.shortcut == shortcut)
+        {
+            return key;
+        }
+    }
+    std::unreachable();
+}
+
+// The shortcut `text` names: a name from `kAiShortcuts`, compared without regard to case,
+// with optional spaces around `+`, so `ctrl + space` is Ctrl+Space. Nothing for any other
+// text.
+[[nodiscard]] std::optional<AiShortcut> ai_shortcut_from_name(std::string_view text);
+
+// The names of every supported shortcut, for messages: `Ctrl+], Ctrl+Space, ..., F9`.
+[[nodiscard]] std::string ai_shortcut_names();
 
 // A colour: red, green and blue, 0 to 255 each.
 struct Rgb
@@ -56,13 +132,13 @@ struct ChatSettings
     Rgb hint_color = kDefaultHintColor;
     // Read from the settings file, where it is required (D-39). The initializer only keeps
     // the aggregate complete: no setting is ever filled in from it.
-    AiShortcut ai_shortcut = AiShortcut::CtrlSpace;
+    AiShortcut ai_shortcut = kDefaultAiShortcut;
 };
 
 // `Anthropic` or `Local`.
 std::ostream& operator<<(std::ostream& stream, ChatProvider provider);
 
-// `Ctrl+Space` or `Alt+Enter`, as the settings file spells it.
+// The shortcut's name, as the settings file spells it.
 std::ostream& operator<<(std::ostream& stream, AiShortcut shortcut);
 
 // The settings for diagnostics, with the key hidden:

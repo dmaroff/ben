@@ -78,21 +78,8 @@ std::string hint_style(Rgb color, const ChildCommand& command)
     return "90";
 }
 
-std::string_view ai_shortcut_name(AiShortcut shortcut)
-{
-    switch (shortcut)
-    {
-        case AiShortcut::CtrlSpace:
-            return "ctrl-space";
-        case AiShortcut::AltEnter:
-            return "alt-enter";
-    }
-    std::unreachable();
-}
-
 void bash_environment(ChildCommand& command, const ChatSettings& settings)
 {
-    command.environment.erase("BEN_CHAT_PREVIEW");
     if (settings.provider == ChatProvider::Anthropic)
     {
         command.environment.erase("ANTHROPIC_API_KEY");
@@ -103,8 +90,7 @@ ChildCommand bash_command(
     const std::filesystem::path& script,
     const std::filesystem::path& pipe,
     const std::filesystem::path& token_file,
-    const ChatSettings& settings,
-    bool chat_preview)
+    const ChatSettings& settings)
 {
     ChildCommand command = ChildCommand::inherit(std::string(kBash));
     command.arguments = {"--init-file", script.string()};
@@ -116,20 +102,11 @@ ChildCommand bash_command(
         command.directory = std::move(directory);
     }
     bash_environment(command, settings);
-    // The Chat preview is opt-in: only `BEN_CHAT_PREVIEW=1` asks bash to bind its key. An
-    // inherited value must not turn the key on.
-    if (chat_preview)
-    {
-        command.environment.insert_or_assign("BEN_ACTIVATION", "1");
-    }
-    else
-    {
-        command.environment.erase("BEN_ACTIVATION");
-    }
     command.environment.insert_or_assign(std::string(kHintStyleEnvVar), hint_style(settings.hint_color, command));
-    // Always set, so an inherited value never chooses the key.
-    command.environment.insert_or_assign(
-        std::string(kAiShortcutEnvVar), std::string(ai_shortcut_name(settings.ai_shortcut)));
+    // Always set, from the one list of supported keys, so an inherited value never chooses the key.
+    const AiShortcutKey& shortcut = ai_shortcut_key(settings.ai_shortcut);
+    command.environment.insert_or_assign(std::string(kAiShortcutEnvVar), std::string(shortcut.readline));
+    command.environment.insert_or_assign(std::string(kAiShortcutNameEnvVar), std::string(shortcut.name));
     command.environment.insert_or_assign(std::string(kTokenFileEnvVar), token_file.string());
     // Bash and every program it runs inherit the marker, so a `ben` started there refuses to
     // start (SH-12). Set in the child's copy of the environment only, never in Ben's own.

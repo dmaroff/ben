@@ -38,10 +38,8 @@ TEST(BashStartup, WithAnthropicSelectedBashNeverInheritsAnApiKey)
         ChildCommand command;
         command.program = "bash";
         command.environment["ANTHROPIC_API_KEY"] = "dummy";
-        command.environment["BEN_CHAT_PREVIEW"] = "1";
         ben::shell::bash_environment(command, settings(provider));
         EXPECT_EQ(command.environment_value("ANTHROPIC_API_KEY"), inherited);
-        EXPECT_EQ(command.environment_value("BEN_CHAT_PREVIEW"), std::nullopt);
     }
 }
 
@@ -49,30 +47,13 @@ TEST(BashStartup, CommandRunsTheIntegrationScriptWithThePipeAndTokenFile)
 {
     const ChildCommand command = ben::shell::bash_command(
         "/run/s/readline-integration.bash", "/run/s/commands.fifo", "/run/s/session-token",
-        settings(ChatProvider::Local), false);
+        settings(ChatProvider::Local));
     EXPECT_EQ(command.program, "bash");
     EXPECT_EQ(command.arguments, (std::vector<std::string>{"--init-file", "/run/s/readline-integration.bash"}));
     EXPECT_EQ(command.environment_value("BEN_COMMAND_FIFO"), "/run/s/commands.fifo");
     EXPECT_EQ(command.environment_value("BEN_SESSION_TOKEN_FILE"), "/run/s/session-token");
     EXPECT_EQ(command.directory, std::filesystem::current_path());
     EXPECT_TRUE(command.environment_value("SHELL").has_value());
-}
-
-TEST(BashStartup, TheActivationKeyIsRequestedOnlyForTheChatPreview)
-{
-    // Inherited values never turn the key on, and are never passed on.
-    ::setenv("BEN_ACTIVATION", "1", 1);
-    ::setenv("BEN_CHAT_PREVIEW", "1", 1);
-    const ChildCommand without =
-        ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", settings(ChatProvider::Local), false);
-    const ChildCommand with =
-        ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", settings(ChatProvider::Anthropic), true);
-    ::unsetenv("BEN_ACTIVATION");
-    ::unsetenv("BEN_CHAT_PREVIEW");
-    EXPECT_EQ(without.environment_value("BEN_ACTIVATION"), std::nullopt);
-    EXPECT_EQ(without.environment_value("BEN_CHAT_PREVIEW"), std::nullopt);
-    EXPECT_EQ(with.environment_value("BEN_ACTIVATION"), "1");
-    EXPECT_EQ(with.environment_value("BEN_CHAT_PREVIEW"), std::nullopt);
 }
 
 // The hint style for `color` with these terminal variables, the rest unset.
@@ -141,7 +122,7 @@ TEST(BashStartup, TheHintColourIsPassedAsAStyleAndAnInheritedOneIsReplaced)
     ::unsetenv("NO_COLOR");
     ChatSettings colored = settings(ChatProvider::Local);
     colored.hint_color = {.red = 1, .green = 2, .blue = 3};
-    const ChildCommand command = ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", colored, false);
+    const ChildCommand command = ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", colored);
     ::unsetenv("BEN_HINT_SGR");
     const std::pair<const char*, const std::optional<std::string>*> restore[] = {
         {"TERM", &term}, {"COLORTERM", &colorterm}, {"NO_COLOR", &no_color}};
@@ -160,17 +141,25 @@ TEST(BashStartup, TheHintColourIsPassedAsAStyleAndAnInheritedOneIsReplaced)
     EXPECT_EQ(settings(ChatProvider::Local).hint_color, ben::shell::kDefaultHintColor);
 }
 
-TEST(BashStartup, TheAiShortcutIsPassedAndAnInheritedOneIsReplaced)
+TEST(BashStartup, TheAiShortcutIsPassedFromTheListAndAnInheritedOneIsReplaced)
 {
-    ::setenv("BEN_AI_SHORTCUT", "alt-enter", 1);
-    ChatSettings alt_enter = settings(ChatProvider::Local);
-    alt_enter.ai_shortcut = ben::shell::AiShortcut::AltEnter;
+    ::setenv("BEN_AI_SHORTCUT", "\\e\\C-m", 1);
+    ::setenv("BEN_AI_SHORTCUT_NAME", "Alt+Enter", 1);
     const ChildCommand inherited =
-        ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", settings(ChatProvider::Local), false);
-    const ChildCommand configured = ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", alt_enter, false);
+        ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", settings(ChatProvider::Local));
     ::unsetenv("BEN_AI_SHORTCUT");
-    EXPECT_EQ(inherited.environment_value("BEN_AI_SHORTCUT"), "ctrl-space");
-    EXPECT_EQ(configured.environment_value("BEN_AI_SHORTCUT"), "alt-enter");
+    ::unsetenv("BEN_AI_SHORTCUT_NAME");
+    // The settings' default, not the inherited value.
+    EXPECT_EQ(inherited.environment_value("BEN_AI_SHORTCUT"), "\\C-]");
+    EXPECT_EQ(inherited.environment_value("BEN_AI_SHORTCUT_NAME"), "Ctrl+]");
+    for (const ben::shell::AiShortcutKey& key : ben::shell::kAiShortcuts)
+    {
+        ChatSettings configured = settings(ChatProvider::Local);
+        configured.ai_shortcut = key.shortcut;
+        const ChildCommand command = ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", configured);
+        EXPECT_EQ(command.environment_value("BEN_AI_SHORTCUT"), key.readline) << key.name;
+        EXPECT_EQ(command.environment_value("BEN_AI_SHORTCUT_NAME"), key.name);
+    }
 }
 
 TEST(BashStartup, BashIsMarkedAsBensShellWithoutChangingBensOwnEnvironment)
@@ -189,7 +178,7 @@ TEST(BashStartup, BashIsMarkedAsBensShellWithoutChangingBensOwnEnvironment)
             ::setenv(name.c_str(), inherited, 1);
         }
         const ChildCommand command =
-            ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", settings(ChatProvider::Local), false);
+            ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", settings(ChatProvider::Local));
         EXPECT_EQ(command.environment_value(name), "1") << (inherited == nullptr ? "(unset)" : inherited);
         const char* own = std::getenv(name.c_str());
         if (inherited == nullptr)

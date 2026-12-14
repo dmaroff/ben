@@ -97,50 +97,6 @@ std::expected<std::optional<std::string>, std::error_code> read_file(const std::
     }
 }
 
-// `text` in lower case, for the ASCII letters.
-std::string ascii_lower(std::string_view text)
-{
-    std::string lower(text);
-    for (char& character : lower)
-    {
-        if (character >= 'A' && character <= 'Z')
-        {
-            character = static_cast<char>(character - 'A' + 'a');
-        }
-    }
-    return lower;
-}
-
-// `Ctrl+Space` or `Alt+Enter`, spelled in any case, with any spaces next to the `+`.
-std::optional<ben::shell::AiShortcut> parse_ai_shortcut(std::string_view text)
-{
-    const std::size_t plus = text.find('+');
-    if (plus == std::string_view::npos)
-    {
-        return std::nullopt;
-    }
-    std::string_view modifier = text.substr(0, plus);
-    std::string_view key = text.substr(plus + 1);
-    while (modifier.ends_with(' '))
-    {
-        modifier.remove_suffix(1);
-    }
-    while (key.starts_with(' '))
-    {
-        key.remove_prefix(1);
-    }
-    const std::string combination = ascii_lower(modifier) + "+" + ascii_lower(key);
-    if (combination == "ctrl+space")
-    {
-        return ben::shell::AiShortcut::CtrlSpace;
-    }
-    if (combination == "alt+enter")
-    {
-        return ben::shell::AiShortcut::AltEnter;
-    }
-    return std::nullopt;
-}
-
 bool write_all(int descriptor, std::string_view text)
 {
     while (!text.empty())
@@ -329,11 +285,11 @@ std::expected<void, std::string> check(Property property, std::string_view value
             }
             return std::unexpected("`default-model` may hold only letters, digits, `-`, `.` and `_`");
         case Property::AiShortcut:
-            if (parse_ai_shortcut(value))
+            if (ben::shell::ai_shortcut_from_name(value))
             {
                 return {};
             }
-            return std::unexpected("`ai-shortcut` must be `Ctrl+Space` or `Alt+Enter`");
+            return std::unexpected(std::format("`ai-shortcut` must be one of: {}", ben::shell::ai_shortcut_names()));
     }
     std::unreachable();
 }
@@ -349,13 +305,13 @@ std::optional<std::string> normalized(Property property, std::string_view value)
         return std::string(value);
     }
     std::ostringstream text;
-    text << *parse_ai_shortcut(value);
+    text << *ben::shell::ai_shortcut_from_name(value);
     return text.str();
 }
 
 std::optional<ben::shell::AiShortcut> ai_shortcut_from(std::string_view value)
 {
-    return parse_ai_shortcut(value);
+    return ben::shell::ai_shortcut_from_name(value);
 }
 
 std::string property_names()

@@ -24,17 +24,14 @@
 //
 // Focus decides where typed bytes go. With shell focus they go through `Handoff`, which
 // forwards them to bash unchanged, except that after an activation key at the prompt it holds
-// them until bash confirms. On confirmation the held bytes go to the Chat preview, which then
-// has focus: it is shown on the alternate screen, and bash receives nothing until `Ctrl+]` or
-// Escape returns focus to the shell. Held bytes never reach bash; when a hold fails, the bell
-// rings. The preview exists only when bash has bound the key, which `run` asks for with
-// `BEN_CHAT_PREVIEW=1`.
+// them until bash confirms. Held bytes never reach bash; when a hold fails, the bell rings.
 //
-// Alt+M at the prompt opens the model dialog the same way (see `model_dialog.hpp`). Its `E`
-// reads the models on a second worker thread, which sends them back as an event; Enter saves
-// the choice through `ModelEditing::save`, then the dialog closes and Chat uses the new model
-// from its next question. A question already sent keeps its provider, which is never
-// destroyed while it answers. Back at the shell, a toast below the prompt confirms the model
+// Alt+M at the prompt opens the model dialog (see `model_dialog.hpp`), which then has focus:
+// it is shown on the alternate screen, and bash receives nothing until it closes. Its `E`
+// reads the models on a worker thread, which sends them back as an event; Enter saves the
+// choice through `ModelEditing::save`, then the dialog closes and the next request uses the
+// new model. A request already sent keeps its provider, which is never destroyed while it
+// answers. Back at the shell, a toast below the prompt confirms the model
 // (see `toast.hpp`); it is removed before anything else is displayed.
 //
 // The AI shortcut at the prompt (D-37) uses the same handoff. Bash's confirmation carries the
@@ -66,10 +63,8 @@
 // reply, whenever it comes, is not for the pending request and is ignored, and the worker is
 // joined then. So a new request can start at once, while a cancelled one is still ending.
 //
-// A question submitted in Chat goes to the provider on a worker thread, which sends the reply
-// back as an event, so the core never waits for it. One question is answered at a time; a
-// reply that is not for the pending question is ignored. The core owns the worker and joins
-// it when it is destroyed, after restoring the shell's screen: no thread outlives the core.
+// The core owns its worker threads and joins them when it is destroyed, after restoring the
+// shell's screen: no thread outlives the core.
 //
 // A line request, a hold or a pending Escape never blocks the loop: the loop waits for events
 // no longer than the earliest deadline, and checks the deadlines after every event, so
@@ -81,7 +76,6 @@
 #include "ben/fingerprint.hpp"
 #include "ben/shell/chat_settings.hpp"
 #include "ben/shell/run.hpp"
-#include "chat_preview.hpp"
 #include "event_queue.hpp"
 #include "io_error.hpp"
 #include "model_dialog.hpp"
@@ -134,13 +128,6 @@ struct OutputClosed
 {
 };
 
-// A provider's answer to question `id`, from the core's worker thread.
-struct Reply
-{
-    std::uint64_t id = 0;
-    ai::ReplyResult result;
-};
-
 // The provider's answer to the AI shortcut's request `id`, from the core's ask worker.
 struct CommandReply
 {
@@ -157,8 +144,7 @@ struct ModelsListed
 
 } // namespace event
 
-using Event = std::
-    variant<event::Input, event::Output, event::OutputClosed, event::Reply, event::CommandReply, event::ModelsListed>;
+using Event = std::variant<event::Input, event::Output, event::OutputClosed, event::CommandReply, event::ModelsListed>;
 using EventQueue = Queue<Event>;
 
 // Starts the thread that reads the keyboard `keyboard` and sends what it reads to `events`.
@@ -300,7 +286,7 @@ using PlacementOutcome = std::variant<
     placement_outcome::NotConfirmed,
     placement_outcome::NotSent>;
 
-// What answers Chat's questions and the AI shortcut's requests: the provider, and the queue
+// What answers the AI shortcut's requests: the provider, and the queue
 // its replies come back on. Both are borrowed, and must outlive the core, which joins its
 // workers when it is destroyed.
 struct Assistant
@@ -315,8 +301,8 @@ struct ModelSession
 {
     ChatSettings settings;
     ModelEditing editing;
-    // A provider for a newly saved model, for Chat's next questions; null when Chat has
-    // none. The one it replaces must stay alive until the session ends.
+    // A provider for a newly saved model, for the next requests; null when there is none.
+    // The one it replaces must stay alive until the session ends.
     std::function<const ai::Provider*(const std::string& model)> use_model;
     EventQueue& events;
     // What the dialog's border and title are drawn with.
@@ -324,7 +310,7 @@ struct ModelSession
 };
 
 // The core: owns everything written to bash and to the screen, the session token, the line
-// requests, the prompt state, the Chat preview and its worker thread.
+// requests, the prompt state and the worker threads.
 class Core
 {
 public:
@@ -339,17 +325,16 @@ public:
     Core(Core&&) = delete;
     Core& operator=(Core&&) = delete;
 
-    // Restores the shell's screen if Chat is still shown, then waits for the worker, if a
-    // question is still being answered. That wait lasts as long as the provider takes to
-    // return, so the provider must be told to stop first. The worker's reply is dropped: the
-    // queue must be closed by then, or still have room.
+    // Restores the shell's screen if the model dialog is still shown, then asks the workers
+    // to stop and waits for them. Their replies are dropped: the queue must be closed by then,
+    // or still have room.
     ~Core();
 
-    // Lets Chat's questions be answered by `assistant`. Chat names it before anything is
-    // submitted. Call before `run`.
+    // Lets the AI shortcut's requests be answered by `assistant`. Call before `run`.
     void set_assistant(Assistant assistant);
 
-    // Which key is the AI shortcut (`ai-shortcut`). Ctrl+Space unless set. Call before `run`.
+    // Which key is the AI shortcut (`ai-shortcut`). `kDefaultAiShortcut` unless set. Call
+    // before `run`.
     void set_ai_shortcut(AiShortcut shortcut);
 
     // Replaces how the core reads the terminal's size, which is otherwise `terminal_size`, or
@@ -366,11 +351,12 @@ public:
     void set_machine_fingerprint(ai::MachineFingerprint fingerprint);
 
     // Asks bash for the current line. The reply, or the timeout, is handled by `run`. Not
-    // used by the running application until the Chat Component needs it.
+    // used by the running application.
     [[nodiscard]] std::expected<void, readline::LineError> start_read(readline::Clock::duration timeout);
 
     // Handles events until bash's output ends or `events` is closed. Typed bytes go to bash or
-    // to Chat, output is displayed as it arrives, or kept while Chat is shown, and each message
+    // to the model dialog, output is displayed as it arrives, or kept while the dialog is
+    // shown, and each message
     // payload is handled. Fails only if the screen cannot be written.
     [[nodiscard]] std::expected<void, IoError> run(EventQueue& events);
 
@@ -435,11 +421,12 @@ public:
     }
 
 private:
-    // Sends typed bytes to Chat while it has focus, and otherwise through `Handoff`.
+    // Sends typed bytes to the model dialog while it is shown, and otherwise through `Handoff`.
     [[nodiscard]] std::expected<void, IoError> handle_input(std::string_view bytes);
     // Forwards typed bytes to bash, except those `Handoff` holds.
     [[nodiscard]] std::expected<void, IoError> shell_input(std::string_view bytes);
-    // Ends a hold: shows Chat with the held bytes, or rings the bell for discarded ones.
+    // Ends a hold: starts the request or opens the dialog, or rings the bell for discarded
+    // bytes.
     [[nodiscard]] std::expected<void, IoError> resolve(readline::Resolution resolution);
     // Checks the line bash confirmed for the AI shortcut and, if it may be sent, sends it to
     // the provider on the ask worker. Otherwise rings the bell.
@@ -468,13 +455,6 @@ private:
     }
     // The terminal's size, as `set_screen_size` decides.
     [[nodiscard]] WindowSize screen_size() const;
-    // Sends the question just submitted in Chat, if any, to the provider on the worker.
-    void send_question();
-    // Shows the reply to the pending question. Chat keeps it while hidden.
-    [[nodiscard]] std::expected<void, IoError> handle_reply(event::Reply reply);
-    [[nodiscard]] std::expected<void, IoError> draw_chat();
-    // Returns to the shell's screen, as it was, and displays the output kept meanwhile.
-    [[nodiscard]] std::expected<void, IoError> close_chat();
     // Shows the model dialog with the bytes held after Alt+M.
     [[nodiscard]] std::expected<void, IoError> open_model_dialog(std::string_view held);
     // Passes typed bytes to the model dialog, and acts on what it asks for.
@@ -516,17 +496,11 @@ private:
     bool bash_version_reported_ = false;
     // Whether the user's input is inside a bracketed paste.
     readline::PasteTracker paste_;
-    // The activation key: whether input is held for Chat, and what happens to it.
+    // The activation keys: whether input is held for bash's confirmation, and what happens to
+    // it.
     readline::Handoff handoff_;
-    // The Chat preview, kept while hidden so its messages stay.
-    ChatPreview chat_;
-    // Whether Chat is shown and has focus.
-    bool chat_open_ = false;
-    // Answers Chat's questions. Without it, a question gets no reply.
+    // Answers the AI shortcut's requests. Without it, a request gets no reply.
     std::optional<Assistant> assistant_;
-    // The question awaiting a reply, and the number of the last one sent.
-    std::optional<std::uint64_t> pending_question_;
-    std::uint64_t last_question_ = 0;
     // The model dialog's settings and what it may change, and the dialog while it is shown.
     std::optional<ModelSession> model_session_;
     std::optional<ModelDialog> model_dialog_;
@@ -542,8 +516,8 @@ private:
     // The listing the dialog waits for, and the number of the last one started.
     std::optional<std::uint64_t> pending_listing_;
     std::uint64_t last_listing_ = 0;
-    // Bash's output while Chat or the model dialog is shown, displayed when it closes.
-    std::string output_while_chat_;
+    // Bash's output while the model dialog is shown, displayed when it closes.
+    std::string output_while_dialog_;
     // The last byte of bash's output displayed, to tell whether the cursor is at the start
     // of a line.
     std::optional<char> last_displayed_;
@@ -583,10 +557,6 @@ private:
         std::jthread worker;
     };
     std::vector<StoppingAsk> stopping_asks_;
-    // Answers the pending question. At most one runs: a question is sent only once the
-    // previous reply has arrived, after which its worker has nothing left to do. Declared
-    // last, so it is joined before anything else is destroyed.
-    std::jthread worker_;
     // Reads the models for the dialog. A new listing replaces it only after asking the old
     // one to stop; destroying the core asks it to stop and joins it, before `model_session_`
     // goes.

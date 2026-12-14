@@ -98,13 +98,6 @@ struct Collected
     std::size_t forged = 0;
 };
 
-// Whether bash is asked to bind the activation key, as `BEN_CHAT_PREVIEW=1` asks.
-enum class Activation
-{
-    NotRequested,
-    Requested,
-};
-
 // Bash started with the integration script and a session token, as Ben starts it, with its
 // output filtered as Ben filters it. Destroying it stops bash and removes its session
 // directory, home directory included.
@@ -117,7 +110,6 @@ public:
     explicit IntegratedBash(
         const std::optional<std::string>& bashrc,
         const Delivery& delivery = deliver_token,
-        Activation activation = Activation::NotRequested,
         const std::optional<std::string>& hint_style = std::nullopt);
 
     // Waits until `text` has been displayed.

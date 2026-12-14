@@ -4,7 +4,7 @@
 //
 // It is TOML, read only as data (CFG-4). Each setting is a top-level string named after
 // its property: `provider = "anthropic"`, `default-model = "claude-haiku-5-5"`,
-// `ai-shortcut = "Ctrl+Space"`. Whether a setting is required is the launch's concern
+// `ai-shortcut = "Ctrl+]"`. Whether a setting is required is the launch's concern
 // (cli.hpp, D-39); here every one may be missing. The optional `[appearance]` table holds
 // `hint_color = "#788A9B"`, the colour of Ben's prompt mark, as `#` and six hexadecimal
 // digits (CFG-9). A file that is not valid TOML, or holds an unknown key, a value of the wrong type or an invalid
@@ -12,7 +12,7 @@
 // never belong in it (CFG-5).
 //
 // A file that does not exist yet is created by the first `set`, with
-// `ai-shortcut = "Ctrl+Space"` written into it besides the value saved (D-39). An existing
+// `ai-shortcut = "Ctrl+]"` written into it besides the value saved (D-39). An existing
 // file never gains a setting it was not asked to save.
 //
 // `set` changes only the text of one value and keeps the rest of the file as written:
@@ -56,14 +56,14 @@ enum class Property
     Provider,
     // The Anthropic model ID.
     DefaultModel,
-    // The key that sends the Bash line for command generation: `Ctrl+Space` or `Alt+Enter`.
+    // The key that sends the Bash line for command generation: one of `ben::shell::kAiShortcuts`.
     AiShortcut,
 };
 
 inline constexpr std::array kAllProperties = {Property::Provider, Property::DefaultModel, Property::AiShortcut};
 
 // The value written into a new settings file for `ai-shortcut`.
-inline constexpr std::string_view kDefaultAiShortcut = "Ctrl+Space";
+inline constexpr std::string_view kDefaultAiShortcut = ben::shell::ai_shortcut_key(ben::shell::kDefaultAiShortcut).name;
 
 // The property's name, on the command line and in the file.
 [[nodiscard]] std::string_view name(Property property);
@@ -193,7 +193,7 @@ public:
     }
 
     // Saves `value`, normalized, for `property`, keeping the rest of the file. A file that
-    // does not exist yet also gets `ai-shortcut = "Ctrl+Space"`.
+    // does not exist yet also gets `ai-shortcut = "Ctrl+]"`.
     [[nodiscard]] std::expected<void, ConfigError> set(Property property, std::string_view value);
 
 private:

@@ -253,11 +253,11 @@ TEST(Setup, AFirstRunChoosesTestsAndSavesEverything)
     EXPECT_EQ(settings.provider, ben::shell::ChatProvider::Anthropic);
     EXPECT_EQ(settings.model, "claude-haiku-5-5");
     EXPECT_EQ(settings.api_key->secret(), kNewKey);
-    EXPECT_EQ(settings.ai_shortcut, ben::shell::AiShortcut::CtrlSpace);
+    EXPECT_EQ(settings.ai_shortcut, ben::shell::AiShortcut::CtrlBracket);
     EXPECT_EQ(saved_key(store), kNewKey);
     EXPECT_EQ(
         read(dir.settings()),
-        "provider = \"anthropic\"\nai-shortcut = \"Ctrl+Space\"\ndefault-model = \"claude-haiku-5-5\"\n");
+        "provider = \"anthropic\"\nai-shortcut = \"Ctrl+]\"\ndefault-model = \"claude-haiku-5-5\"\n");
 
     ASSERT_EQ(fake.menus.size(), 2U);
     EXPECT_EQ(fake.menus[0].title, "Choose an AI provider:");
@@ -701,7 +701,7 @@ TEST(Setup, AKeyThatCannotBeSavedIsReportedAfterTheSettingsAreSaved)
     // Saved first, and not undone.
     EXPECT_EQ(
         read(dir.settings()),
-        "provider = \"anthropic\"\nai-shortcut = \"Ctrl+Space\"\ndefault-model = \"claude-haiku-5-5\"\n");
+        "provider = \"anthropic\"\nai-shortcut = \"Ctrl+]\"\ndefault-model = \"claude-haiku-5-5\"\n");
     EXPECT_EQ(messages.str().find("Setup complete"), std::string::npos);
 }
 
@@ -1215,7 +1215,7 @@ TEST(FirstRun, BenWithoutSettingsRunsSetupAndThenStartsTheShellWithWhatItTested)
         EXPECT_EQ(saved_key(store), kNewKey);
         EXPECT_EQ(
             read(dir.settings()),
-            "provider = \"anthropic\"\nai-shortcut = \"Ctrl+Space\"\ndefault-model = \"claude-haiku-5-5\"\n");
+            "provider = \"anthropic\"\nai-shortcut = \"Ctrl+]\"\ndefault-model = \"claude-haiku-5-5\"\n");
     };
     std::ostringstream messages;
     std::ostringstream errors;
@@ -1330,7 +1330,7 @@ TEST(FirstRun, AnExistingFileWithoutTheAiShortcutIsReportedBeforeSetupAsksAnythi
         EXPECT_EQ(
             errors.str(), std::format(
                               "ben: {}: the required setting `ai-shortcut` is missing.\nRun `ben set ai-shortcut "
-                              "Ctrl+Space` to add it.\n",
+                              "Ctrl+]` to add it.\n",
                               dir.settings().string()));
         EXPECT_EQ(messages.str(), "");
         EXPECT_TRUE(fake.menus.empty());
@@ -1344,7 +1344,7 @@ TEST(FirstRun, AnExistingFileWithoutTheAiShortcutIsReportedBeforeSetupAsksAnythi
 TEST(FirstRun, TheConfiguredAiShortcutReachesTheShell)
 {
     const TestDir dir("launch-alt-enter");
-    write(dir.settings(), "provider = \"local\"\ndefault-model = \"claude-haiku-5-5\"\nai-shortcut = \"alt+enter\"\n");
+    write(dir.settings(), "provider = \"local\"\ndefault-model = \"claude-haiku-5-5\"\nai-shortcut = \"f5\"\n");
     TestStore store(std::optional<ApiKey>{});
     FakeIo fake;
     ShellRecorder shell;
@@ -1353,7 +1353,7 @@ TEST(FirstRun, TheConfiguredAiShortcutReachesTheShell)
 
     EXPECT_EQ(launch_or_set_up(dir.settings(), store, fake.io(), shell.starter(), messages, errors), 0);
     ASSERT_EQ(shell.started.size(), 1U);
-    EXPECT_EQ(shell.started[0].ai_shortcut, ben::shell::AiShortcut::AltEnter);
+    EXPECT_EQ(shell.started[0].ai_shortcut, ben::shell::AiShortcut::F5);
 }
 
 TEST(FirstRun, TheLocalProviderStartsWithoutAKeyOrSetup)
@@ -1600,7 +1600,7 @@ TEST(FirstRun, OnATerminalSetupRunsAndTheShellStarts)
     EXPECT_EQ(screen.find(kNewKey), std::string::npos);
     EXPECT_EQ(
         read(dir.settings()),
-        "provider = \"anthropic\"\nai-shortcut = \"Ctrl+Space\"\ndefault-model = \"claude-haiku-5-5\"\n");
+        "provider = \"anthropic\"\nai-shortcut = \"Ctrl+]\"\ndefault-model = \"claude-haiku-5-5\"\n");
 }
 
 TEST(FirstRun, WithoutATerminalSetupCannotRun)

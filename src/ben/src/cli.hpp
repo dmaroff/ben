@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -29,6 +30,7 @@
 #include "config.hpp"
 #include "credentials.hpp"
 #include "secret_prompt.hpp"
+#include "terminal_menu.hpp"
 
 namespace ben::app
 {
@@ -55,8 +57,9 @@ inline constexpr std::string_view kHelp =
     "                  needs no API key). Set with `ben set provider anthropic`.\n"
     "  default-model   The Anthropic model ID, for example claude-haiku-5-5. Set with\n"
     "                  `ben set default-model <model-id>`.\n"
-    "  ai-shortcut     The key that turns the request on the Bash line into a command.\n"
-    "                  Set with `ben set ai-shortcut Ctrl+Space`.\n"
+    "  ai-shortcut     The key that turns the request on the Bash line into a command:\n"
+    "                  Ctrl+] (the default), Ctrl+Space, Ctrl+^, or F2 to F9. On a\n"
+    "                  terminal, `ben set ai-shortcut` offers them in a menu.\n"
     "  api-key         Your Anthropic API key (not needed for local), kept in the OS\n"
     "                  credential store, never in the settings file. `ben set api-key`\n"
     "                  asks for it without showing what you type. `ben get api-key`\n"
@@ -69,7 +72,7 @@ inline constexpr std::string_view kHelp =
     "\n"
     "The first time you run `ben` in a terminal, Ben Setup asks you to choose a provider,\n"
     "enter your API key and choose a model, tests them with one short request, and saves\n"
-    "them, with ai-shortcut = \"Ctrl+Space\". Without a terminal, run the `ben set` commands\n"
+    "them, with ai-shortcut = \"Ctrl+]\". Without a terminal, run the `ben set` commands\n"
     "above first.\n"
     "\n"
     "Settings are saved in $XDG_CONFIG_HOME/ben/settings.toml (TOML), by default\n"
@@ -199,6 +202,29 @@ using KeyReader = std::function<std::expected<Outcome, std::string>()>;
 // key is never typed for nothing. A cancelled prompt saves nothing; after a signal, the exit
 // status is the usual 128 plus its number.
 [[nodiscard]] int set_api_key(KeyStore& store, const KeyReader& read_key, std::ostream& output, std::ostream& errors);
+
+// Shows a menu and waits for a choice; in the program, `choose` (terminal_menu.hpp).
+using MenuChooser = std::function<std::expected<MenuResult, std::string>(
+    std::string_view title,
+    const std::vector<std::string>& labels,
+    std::size_t selected)>;
+
+// The first menu of `ben set ai-shortcut` without a value: `Use default (Ctrl+])`, named
+// from `ben::shell::kDefaultAiShortcut`, and this.
+[[nodiscard]] std::string use_default_shortcut_label();
+inline constexpr std::string_view kChooseAnotherShortcut = "Choose another shortcut...";
+
+// `ben set ai-shortcut` without a value, on a terminal (CFG-10, D-42). The title shows the
+// saved shortcut, or `<Not Set>`. The first menu offers the default and "Choose another
+// shortcut...", which lists every supported shortcut, the saved one highlighted and marked
+// `(current)`. Enter saves the choice; Esc in the list goes back to the first menu, and Esc
+// there, or `Ctrl+C`, saves nothing. The settings file is read before anything is shown, so
+// a broken file is reported first. Returns the exit status.
+[[nodiscard]] int choose_ai_shortcut(
+    const std::filesystem::path& path,
+    const MenuChooser& choose,
+    std::ostream& output,
+    std::ostream& errors);
 
 // Runs `get` or `set` on the settings file at `path`, with `input` for a value Ben asks for.
 // Returns the exit status. The other commands are the caller's, and give 0 here.

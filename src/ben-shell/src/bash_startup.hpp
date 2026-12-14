@@ -28,12 +28,14 @@ inline constexpr std::string_view kCommandPipeEnvVar = "BEN_COMMAND_FIFO";
 // parameters: digits and `;`, or empty for no colour.
 inline constexpr std::string_view kHintStyleEnvVar = "BEN_HINT_SGR";
 
-// The environment variable that tells bash which key is the AI shortcut: `ctrl-space` or
-// `alt-enter`. Bash binds its safety binding for that key, and checks it for conflicts.
+// The environment variable that tells bash which key is the AI shortcut, in readline's
+// notation from `kAiShortcuts`, such as `\C-]`. Bash binds its safety binding for that key,
+// and checks it for conflicts.
 inline constexpr std::string_view kAiShortcutEnvVar = "BEN_AI_SHORTCUT";
 
-// The value of `kAiShortcutEnvVar` for `shortcut`.
-[[nodiscard]] std::string_view ai_shortcut_name(AiShortcut shortcut);
+// The environment variable with the shortcut's name, such as `Ctrl+]`, for bash's message
+// about a conflict.
+inline constexpr std::string_view kAiShortcutNameEnvVar = "BEN_AI_SHORTCUT_NAME";
 
 // The SGR parameters for `color` on the terminal of `command`, judged from its environment:
 //   - none if `NO_COLOR` is set and not empty, or `TERM` is unset, empty or `dumb`;
@@ -50,15 +52,13 @@ void bash_environment(ChildCommand& command, const ChatSettings& settings);
 // The command that starts bash with the integration script `script`, the command pipe
 // `pipe` and the token file `token_file`, in this process's current directory. If that
 // directory cannot be read, for example because it was deleted, bash starts in the home
-// directory. Bash is asked to bind the activation key only if `chat_preview` is set; an
-// inherited `BEN_ACTIVATION` is never passed on. The prompt mark's colour is passed in
+// directory. The prompt mark's colour is passed in
 // `BEN_HINT_SGR`, from `settings.hint_color` and `hint_style`. The nested-session marker,
 // `kActiveSessionEnvVar`, is set to `1`, replacing any inherited value.
 [[nodiscard]] ChildCommand bash_command(
     const std::filesystem::path& script,
     const std::filesystem::path& pipe,
     const std::filesystem::path& token_file,
-    const ChatSettings& settings,
-    bool chat_preview);
+    const ChatSettings& settings);
 
 } // namespace ben::shell

@@ -461,7 +461,8 @@ IntegratedBash bash_with_restore(const std::optional<std::string>& bashrc = std:
         bashrc,
         [](const SessionToken& token, const SessionDir& dir, ChildCommand& command)
         {
-            command.environment.insert_or_assign("BEN_AI_SHORTCUT", "ctrl-space");
+            command.environment.insert_or_assign("BEN_AI_SHORTCUT", "\\C-@");
+            command.environment.insert_or_assign("BEN_AI_SHORTCUT_NAME", "Ctrl+Space");
             ben::shell::testing::deliver_token(token, dir, command);
         });
 }

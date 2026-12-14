@@ -46,23 +46,15 @@ ChatSettings settings()
     };
 }
 
-// Whether Ben is started with `BEN_CHAT_PREVIEW=1`.
-enum class Preview
-{
-    Off,
-    On,
-};
-
 // Ben, started with `run` in a child process on a PTY. The test holds the PTY's master, as
 // the terminal emulator, and a copy of its other side, to check the terminal's settings.
-// Chat's provider is the local stand-in, so nothing is ever sent.
+// The provider is the local stand-in, so nothing is ever sent.
 class RunningBen
 {
 public:
     // `path` replaces `PATH` in the child, if given. `run` gets `chat_settings` and `editing`.
     explicit RunningBen(
         const std::optional<std::string>& path = std::nullopt,
-        Preview preview = Preview::Off,
         const ChatSettings& chat_settings = settings(),
         const ModelEditing& editing = {})
         : dir_(SessionDir::create().value()), home_(dir_.path() / "home"), temporary_(dir_.path() / "tmp")
@@ -91,14 +83,6 @@ public:
             ::close(slave);
             ::setenv("HOME", home_.c_str(), 1);
             ::setenv("TMPDIR", temporary_.c_str(), 1);
-            if (preview == Preview::On)
-            {
-                ::setenv("BEN_CHAT_PREVIEW", "1", 1);
-            }
-            else
-            {
-                ::unsetenv("BEN_CHAT_PREVIEW");
-            }
             if (path)
             {
                 ::setenv("PATH", path->c_str(), 1);
@@ -307,7 +291,7 @@ TEST(Run, BashDoesNotInheritBensSettingsOrTheToken)
     ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
     ben.type(
         "env | grep -c -E "
-        "'^(BEN_SESSION_TOKEN_FILE|BEN_COMMAND_FIFO|BEN_ACTIVATION|BEN_CHAT_PREVIEW|BEN_HINT_SGR|__ben_|"
+        "'^(BEN_SESSION_TOKEN_FILE|BEN_COMMAND_FIFO|BEN_AI_SHORTCUT|BEN_HINT_SGR|__ben_|"
         "BASH_FUNC___ben_)'; echo checked-$((40+2))\r");
     ASSERT_TRUE(ben.wait_for("checked-42")) << ben.output();
     EXPECT_NE(ben.output().find("\r0\r\nchecked-42"), std::string::npos) << ben.output();
@@ -351,87 +335,75 @@ TEST(Run, WithoutBashNothingStartsAndTheTerminalIsUntouched)
 constexpr std::string_view kEnterScreen = "\x1b[?1049h";
 constexpr std::string_view kLeaveScreen = "\x1b[?1049l";
 
-TEST(Run, WithTheChatPreviewTheKeyOpensChatAndTheLocalStandInAnswers)
+TEST(Run, TheDefaultShortcutPlacesTheLocalStandInsCommandWithoutRunningIt)
 {
-    RunningBen ben(std::nullopt, Preview::On);
+    // Ctrl+], the default, even with the old switch for the Chat preview set: it opens no Chat.
+    ::setenv("BEN_CHAT_PREVIEW", "1", 1);
+    RunningBen ben;
+    ::unsetenv("BEN_CHAT_PREVIEW");
     ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
-    // A line with the cursor moved back one character, between `a""` and `b`.
-    ben.type("echo a\"\"b\x1b[D");
-    ASSERT_TRUE(ben.wait_for("echo a\"\"b")) << ben.output();
-
+    ben.type("list files");
+    ASSERT_TRUE(ben.wait_for("list files")) << ben.output();
     ben.type("\x1d");
-    ASSERT_TRUE(ben.wait_for("Ben Chat (preview): local only, nothing is sent.")) << ben.output();
-    ben.type("hello?\r");
-    ASSERT_TRUE(ben.wait_for("Waiting for a reply...")) << ben.output();
-    ASSERT_TRUE(ben.wait_for("ben (local stand-in, nothing was sent): You asked: hello?")) << ben.output();
-    ASSERT_TRUE(ben.wait_for("  1. Show the current directory")) << ben.output();
-    ASSERT_TRUE(ben.wait_for("  2. List files, including hidden ones")) << ben.output();
-    EXPECT_EQ(ben.output().find("Earlier questions"), std::string::npos) << "the first question goes alone";
-
-    // The next question carries the first, with its reply.
-    ben.type("and again?\r");
-    ASSERT_TRUE(ben.wait_for("You asked: and again?")) << ben.output();
-    ASSERT_TRUE(ben.wait_for("Earlier questions in this conversation: 1")) << ben.output();
-
-    // The second choice, shown whole. Nothing is placed in bash.
-    ben.type("\t2\r");
-    ASSERT_TRUE(ben.wait_for("Choice 2 of 2: List files, including hidden ones")) << ben.output();
-    ASSERT_TRUE(ben.wait_for("Bash placement is off in this preview.")) << ben.output();
-
-    // Back in the shell, the line and cursor are as they were.
-    ben.type("\x1d");
-    ASSERT_TRUE(ben.wait_for(kLeaveScreen)) << ben.output();
-    ben.type("X\r");
-    ASSERT_TRUE(ben.wait_for("aXb")) << ben.output();
+    ASSERT_TRUE(ben.wait_for("Thinking, please wait...")) << ben.output();
+    // The local stand-in's first command replaces the question, and nothing runs.
+    ASSERT_TRUE(ben.wait_for("ls -la")) << ben.output();
+    EXPECT_EQ(ben.output().find(kEnterScreen), std::string::npos) << "no Chat screen";
+    EXPECT_EQ(ben.output().find("Ben Chat"), std::string::npos);
+    EXPECT_EQ(ben.output().find("total "), std::string::npos) << "ls never ran";
+    // Down puts the question back: `echo "restored:"` in front of it, with Ctrl+A, shows the
+    // line bash holds. The quotes keep the echoed line from matching. Bash's acknowledgement
+    // of the placement, which opens the restore window, follows the redrawn line.
+    // Down is typed on its own: in one read with other keys, it is not a lone Down.
+    std::this_thread::sleep_for(300ms);
+    ben.type("\x1b[B");
+    std::this_thread::sleep_for(300ms);
+    ben.type(
+        "\x01"
+        "echo \"restored:\"\r");
+    ASSERT_TRUE(ben.wait_for("restored:list files\r\n")) << ben.output();
     ben.type("exit\r");
     EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
-    EXPECT_NE(ben.output().find("Exiting Ben..."), std::string::npos) << ben.output();
     EXPECT_TRUE(ben.terminal_restored());
-    EXPECT_FALSE(ben.left_temporary_files());
 }
 
-TEST(Run, WithoutTheChatPreviewTheKeyIsBashs)
+TEST(Run, WithAnotherShortcutCtrlRightBracketIsBashs)
 {
-    RunningBen ben;
+    ChatSettings f5 = settings();
+    f5.ai_shortcut = AiShortcut::F5;
+    RunningBen ben(std::nullopt, f5);
     ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
     // Readline's own binding for the key searches for the next character typed.
     ben.type("\x1dq");
     ben.type("echo done-$((40+2))\r");
     ASSERT_TRUE(ben.wait_for("done-42")) << ben.output();
-    EXPECT_EQ(ben.output().find(kEnterScreen), std::string::npos) << "Chat never opened";
-    EXPECT_EQ(ben.output().find("Ben Chat"), std::string::npos);
+    EXPECT_EQ(ben.output().find("Thinking"), std::string::npos) << "no request";
+    EXPECT_EQ(ben.output().find(kEnterScreen), std::string::npos) << "no Chat screen";
     ben.type("exit\r");
     EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
 }
 
-TEST(Run, AShutdownSignalWhileAReplyIsAwaitedRestoresTheScreenAndTheTerminal)
+TEST(Run, AShutdownSignalWhileARequestIsPendingRestoresTheTerminal)
 {
     for (const int signal : {SIGTERM, SIGHUP})
     {
-        RunningBen ben(std::nullopt, Preview::On);
+        RunningBen ben;
         ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
-        ben.type("\x1d");
-        ASSERT_TRUE(ben.wait_for("Ben Chat (preview)")) << ben.output();
-        ben.type("still waiting?\r");
-        ASSERT_TRUE(ben.wait_for("Waiting for a reply...")) << ben.output();
-        const std::size_t asked = ben.output().rfind("Waiting for a reply...");
+        ben.type("list files\x1d");
+        ASSERT_TRUE(ben.wait_for("Thinking, please wait...")) << ben.output();
 
         // The local stand-in is still in its one-second pause.
         const auto signalled = std::chrono::steady_clock::now();
         ::kill(ben.pid(), signal);
         EXPECT_EQ(ben.wait_for_exit(), 0) << "signal " << signal << ": " << ben.output();
         EXPECT_LT(std::chrono::steady_clock::now() - signalled, 3s) << "signal " << signal;
-        const std::size_t left = ben.output().find(kLeaveScreen, asked);
-        const std::size_t exiting = ben.output().find("Exiting Ben...", asked);
-        ASSERT_NE(left, std::string::npos) << "signal " << signal << ": the shell's screen is restored";
-        ASSERT_NE(exiting, std::string::npos) << "signal " << signal;
-        EXPECT_LT(left, exiting) << "signal " << signal;
+        EXPECT_NE(ben.output().find("Exiting Ben..."), std::string::npos) << "signal " << signal;
         EXPECT_TRUE(ben.terminal_restored()) << "signal " << signal;
         EXPECT_FALSE(ben.left_temporary_files()) << "signal " << signal;
     }
 }
 
-// Settings for Anthropic, without the Chat preview: nothing is ever sent.
+// Settings for Anthropic, with a fake model list: nothing is ever sent.
 ChatSettings anthropic_settings()
 {
     ChatSettings anthropic = settings();
@@ -499,7 +471,7 @@ void press_esc(RunningBen& ben)
 
 TEST(Run, AltMShowsTheModelAndEscReturnsToTheLineAndCursorAsTheyWere)
 {
-    RunningBen ben(std::nullopt, Preview::Off, anthropic_settings(), fake_editing());
+    RunningBen ben(std::nullopt, anthropic_settings(), fake_editing());
     ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
     type_line_with_cursor_inside(ben);
     ben.type("\x1bm");
@@ -523,7 +495,7 @@ TEST(Run, AltMShowsTheModelAndEscReturnsToTheLineAndCursorAsTheyWere)
 
 TEST(Run, EThenEscCancelsWithNothingSaved)
 {
-    RunningBen ben(std::nullopt, Preview::Off, anthropic_settings(), fake_editing());
+    RunningBen ben(std::nullopt, anthropic_settings(), fake_editing());
     ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
     type_line_with_cursor_inside(ben);
     ben.type("\x1bm");
@@ -547,7 +519,7 @@ TEST(Run, EThenEscCancelsWithNothingSaved)
 
 TEST(Run, EnterSavesTheHighlightedModelAndReturnsStraightToBash)
 {
-    RunningBen ben(std::nullopt, Preview::Off, anthropic_settings(), fake_editing());
+    RunningBen ben(std::nullopt, anthropic_settings(), fake_editing());
     ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
     type_line_with_cursor_inside(ben);
     ben.type("\x1bm");
@@ -578,7 +550,7 @@ constexpr std::string_view kToastRemoved = "\033D\033M\0337\033D\r\033[J\0338";
 
 TEST(Run, AChosenModelIsConfirmedBelowThePromptUntilBashDisplaysMore)
 {
-    RunningBen ben(std::nullopt, Preview::Off, anthropic_settings(), fake_editing());
+    RunningBen ben(std::nullopt, anthropic_settings(), fake_editing());
     ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
     ben.type("echo xyz");
     ASSERT_TRUE(ben.wait_for("echo xyz")) << ben.output();
@@ -606,7 +578,7 @@ TEST(Run, AChosenModelIsConfirmedBelowThePromptUntilBashDisplaysMore)
 
 TEST(Run, AFailedSaveShowsWhyAndKeepsThePreviousModel)
 {
-    RunningBen ben(std::nullopt, Preview::Off, anthropic_settings(), fake_editing(true));
+    RunningBen ben(std::nullopt, anthropic_settings(), fake_editing(true));
     ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
     type_line_with_cursor_inside(ben);
     ben.type("\x1bm");

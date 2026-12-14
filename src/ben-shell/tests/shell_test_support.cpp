@@ -145,7 +145,6 @@ void deliver_token(const SessionToken& token, const SessionDir& dir, ChildComman
 IntegratedBash::IntegratedBash(
     const std::optional<std::string>& bashrc,
     const Delivery& delivery,
-    Activation activation,
     const std::optional<std::string>& hint_style)
     : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(make_home(dir_, bashrc)),
       token_(SessionToken::generate().value()), token_hex_(token_.as_hex()), line_access_(fifo_)
@@ -156,13 +155,10 @@ IntegratedBash::IntegratedBash(
     command.arguments = {"--init-file", script.string()};
     command.environment.insert_or_assign("BEN_COMMAND_FIFO", fifo_.string());
     command.environment.insert_or_assign("BEN_TEST_SESSION_DIR", dir_.path().string());
-    if (activation == Activation::Requested)
-    {
-        command.environment.insert_or_assign("BEN_ACTIVATION", "1");
-    }
     command.environment.erase("BEN_HINT_SGR");
     // The AI shortcut is bound only by the tests that ask for it, through the core.
     command.environment.erase("BEN_AI_SHORTCUT");
+    command.environment.erase("BEN_AI_SHORTCUT_NAME");
     if (hint_style)
     {
         command.environment.insert_or_assign("BEN_HINT_SGR", *hint_style);

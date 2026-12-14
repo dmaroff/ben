@@ -18,14 +18,19 @@ namespace ben::shell
 namespace
 {
 
-// The most of bash's output kept while Chat or the model dialog is shown. Beyond it, they
-// close and the output is displayed: they do not pause reading from bash.
-constexpr std::size_t kMaxOutputWhileChat = 1024 * 1024;
+// The most of bash's output kept while the model dialog is shown. Beyond it, the dialog
+// closes and the output is displayed: it does not pause reading from bash.
+constexpr std::size_t kMaxOutputWhileDialog = 1024 * 1024;
+
+// Enter and leave the terminal's alternate screen, where the model dialog is drawn, so the
+// shell's screen comes back unchanged.
+constexpr std::string_view kEnterScreen = "\x1b[?1049h";
+constexpr std::string_view kLeaveScreen = "\x1b[?1049l";
 
 // Rings the terminal's bell, when held input is discarded.
 constexpr std::string_view kBell = "\x07";
 
-// The size Chat is drawn at when the terminal's cannot be read.
+// The size assumed when the terminal's cannot be read.
 constexpr WindowSize kFallbackSize{.rows = 24, .columns = 80};
 
 // How often the terminal's size is checked while the model dialog is shown, to centre it
@@ -198,19 +203,18 @@ Core::~Core()
 {
     // The screen first, so the shell is back in view while the worker finishes. A failure
     // cannot be reported from here, and changes nothing about what follows.
-    if (chat_open_ || model_dialog_)
+    if (model_dialog_)
     {
         static_cast<void>(write_screen(kLeaveScreen));
     }
     static_cast<void>(write_screen(toast_.dismiss()));
     static_cast<void>(write_screen(thinking_.hide()));
-    // `lister_` and `worker_`, declared last, are joined now, before the other members are
+    // `lister_`, declared last, and the ask workers are joined now, before the other members are
     // destroyed.
 }
 
 void Core::set_assistant(Assistant assistant)
 {
-    chat_ = ChatPreview(assistant.provider->source());
     assistant_.emplace(assistant);
 }
 
@@ -259,7 +263,6 @@ std::expected<void, IoError> Core::run(EventQueue& events)
     while (true)
     {
         // While a request, a hold or an Escape is pending, wait no longer than its deadline.
-        const std::optional<readline::Clock::time_point> escape = chat_open_ ? chat_.escape_deadline() : std::nullopt;
         const std::optional<readline::Clock::time_point> model_escape =
             model_dialog_ ? model_dialog_->escape_deadline() : std::nullopt;
         const std::optional<readline::Clock::time_point> resize_check =
@@ -268,8 +271,7 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         Event event;
         const PopStatus status = events.pop(
             event,
-            earliest(
-                {line_access_.deadline(), handoff_.deadline(), escape, model_escape, resize_check, toast_.deadline()}));
+            earliest({line_access_.deadline(), handoff_.deadline(), model_escape, resize_check, toast_.deadline()}));
         if (status == PopStatus::Closed)
         {
             break;
@@ -283,12 +285,12 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             }
             else if (auto* output = std::get_if<event::Output>(&event))
             {
-                if (chat_open_ || model_dialog_)
+                if (model_dialog_)
                 {
-                    output_while_chat_ += output->output.display;
-                    if (output_while_chat_.size() > kMaxOutputWhileChat)
+                    output_while_dialog_ += output->output.display;
+                    if (output_while_dialog_.size() > kMaxOutputWhileDialog)
                     {
-                        handled = chat_open_ ? close_chat() : close_model_dialog();
+                        handled = close_model_dialog();
                     }
                 }
                 else
@@ -303,10 +305,6 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                     }
                     handled = handle_payload(payload);
                 }
-            }
-            else if (auto* reply = std::get_if<event::Reply>(&event))
-            {
-                handled = handle_reply(std::move(*reply));
             }
             else if (auto* command_reply = std::get_if<event::CommandReply>(&event))
             {
@@ -350,13 +348,6 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             if (std::expected<void, IoError> resolved = resolve(std::move(*resolution)); !resolved)
             {
                 return resolved;
-            }
-        }
-        if (chat_open_ && chat_.check_escape_timeout(readline::Clock::now()))
-        {
-            if (std::expected<void, IoError> closed = close_chat(); !closed)
-            {
-                return closed;
             }
         }
         if (model_dialog_ && model_dialog_->check_escape_timeout(readline::Clock::now()))
@@ -404,24 +395,7 @@ std::expected<void, IoError> Core::handle_input(std::string_view bytes)
         paste_.observe(bytes);
         return model_input(bytes);
     }
-    if (!chat_open_)
-    {
-        return shell_input(bytes);
-    }
-    const ChatAction action = chat_.input(bytes, readline::Clock::now());
-    send_question();
-    if (const auto* close = std::get_if<chat_action::Close>(&action))
-    {
-        paste_.observe(bytes.substr(0, close->consumed));
-        if (std::expected<void, IoError> closed = close_chat(); !closed)
-        {
-            return closed;
-        }
-        // Typed after `Ctrl+]`, so meant for the shell.
-        return shell_input(bytes.substr(close->consumed));
-    }
-    paste_.observe(bytes);
-    return draw_chat();
+    return shell_input(bytes);
 }
 
 std::expected<void, IoError> Core::shell_input(std::string_view bytes)
@@ -476,8 +450,8 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
 
 std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
 {
-    auto* chat = std::get_if<readline::resolution::Granted>(&resolution);
-    if (!chat)
+    auto* granted = std::get_if<readline::resolution::Granted>(&resolution);
+    if (!granted)
     {
         return write_screen(kBell);
     }
@@ -487,38 +461,21 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
     {
         return removed;
     }
-    if (chat->target == readline::Target::Ask)
+    if (granted->target == readline::Target::Ask)
     {
         // Bash's ask handler has forgotten the question and the suggestion already.
         restore_window_ = false;
         // The bytes held after the shortcut are dropped (ASK-6). An Escape that ends them was
         // pressed while bash confirmed: the request is cancelled before anything is sent.
-        if (chat->held.ends_with('\x1b'))
+        if (granted->held.ends_with('\x1b'))
         {
             ask_outcome_ = ask_outcome::Cancelled{};
             return {};
         }
-        return start_ask(*chat->line);
+        return start_ask(*granted->line);
     }
-    if (chat->target == readline::Target::ModelDialog)
-    {
-        model_dialog_at_line_end_ = chat->at_line_end;
-        return open_model_dialog(chat->held);
-    }
-    chat_open_ = true;
-    if (std::expected<void, IoError> entered = write_screen(kEnterScreen); !entered)
-    {
-        return entered;
-    }
-    const ChatAction action = chat_.input(chat->held, readline::Clock::now());
-    send_question();
-    if (std::holds_alternative<chat_action::Close>(action))
-    {
-        // A second `Ctrl+]` among the held bytes. The bytes after it are dropped: held bytes
-        // never reach bash.
-        return close_chat();
-    }
-    return draw_chat();
+    model_dialog_at_line_end_ = granted->at_line_end;
+    return open_model_dialog(granted->held);
 }
 
 std::expected<void, IoError> Core::start_ask(const std::string& line)
@@ -716,87 +673,13 @@ std::expected<void, IoError> Core::show_status(std::string_view message)
     return write_screen(toast_.show(status_, screen_size(), readline::Clock::now(), kStatusLifetime));
 }
 
-void Core::send_question()
-{
-    std::optional<std::string> message = chat_.take_submitted();
-    if (!message)
-    {
-        return;
-    }
-    if (!assistant_)
-    {
-        chat_.show_reply(std::unexpected(ai::ProviderError{.message = "no provider is configured"}));
-        return;
-    }
-    const std::uint64_t id = ++last_question_;
-    // Chat sends a question only once the previous reply has been shown, and the worker that
-    // sent it has nothing left to do then: assigning the new worker joins it at once.
-    // The object, not the pointer: a model chosen meanwhile changes `assistant_`, while this
-    // question stays with its own provider, which outlives the session.
-    const ai::Provider& provider = *assistant_->provider;
-    EventQueue& replies = assistant_->replies;
-    try
-    {
-        worker_ = std::jthread(
-            [&provider, &replies, id, request = ai::ChatRequest(std::move(*message), chat_.history())]() mutable
-            {
-                try
-                {
-                    // The request holds only the submitted text and the earlier turns, which
-                    // hold only questions and replies (CHAT-2, CHAT-3, CONV-6).
-                    ai::ReplyResult result = provider.reply(std::move(request));
-                    // Fails if the queue was closed: the core has ended meanwhile.
-                    replies.push(event::Reply{.id = id, .result = std::move(result)});
-                }
-                catch (...)
-                {
-                    // As when a provider fails without answering: no reply comes. An exception
-                    // must not leave the thread, which would end the program.
-                }
-            });
-    }
-    catch (const std::system_error& error)
-    {
-        chat_.show_reply(std::unexpected(ai::ProviderError{.message = error.what()}));
-        return;
-    }
-    pending_question_ = id;
-}
-
-std::expected<void, IoError> Core::handle_reply(event::Reply reply)
-{
-    if (pending_question_ != reply.id)
-    {
-        return {};
-    }
-    pending_question_.reset();
-    chat_.show_reply(reply.result);
-    if (chat_open_)
-    {
-        return draw_chat();
-    }
-    return {};
-}
-
-std::expected<void, IoError> Core::draw_chat()
-{
-    const WindowSize size = screen_size();
-    return write_screen(chat_.render(size.columns, size.rows));
-}
-
-std::expected<void, IoError> Core::close_chat()
-{
-    chat_open_ = false;
-    return leave_screen();
-}
-
 std::expected<void, IoError> Core::leave_screen()
 {
     if (std::expected<void, IoError> left = write_screen(kLeaveScreen); !left)
     {
         return left;
     }
-    const std::string output = std::exchange(output_while_chat_, std::string{});
+    const std::string output = std::exchange(output_while_dialog_, std::string{});
     return display(output);
 }
 
@@ -893,7 +776,6 @@ std::expected<void, IoError> Core::choose_model(const std::string& model)
             if (const ai::Provider* provider = session.use_model(model); provider != nullptr && assistant_)
             {
                 assistant_->provider = provider;
-                chat_.set_source(provider->source());
             }
         }
     }

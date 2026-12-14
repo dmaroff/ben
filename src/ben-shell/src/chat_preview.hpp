@@ -1,6 +1,6 @@
 // A temporary, local Chat preview (ARCHITECTURE.md, "Execution Capture"). Private to
-// ben-shell. It is shown on the terminal's alternate screen once bash confirms the activation
-// key's handoff, and only when Ben runs with `BEN_CHAT_PREVIEW=1`. Enter submits the text as
+// ben-shell. No key opens it in a session any more (D-42): the class and its tests are kept
+// while D-29 is open. It was shown on the terminal's alternate screen. Enter submits the text as
 // a question, which the core passes to a provider on a worker thread: `LocalStandIn`, which
 // answers on this machine, or `AnthropicProvider`. The title names the provider, and the
 // model when the question is sent to Anthropic, before anything is submitted. Chat stays
