@@ -15,6 +15,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <format>
 #include <mutex>
 #include <stop_token>
 #include <string>
@@ -397,69 +398,102 @@ TEST(CommandGeneration, ADescriptionMayHoldAtMost256Characters)
             Sent sent;
             EXPECT_EQ(
                 error_of(generate(provider_with(sent, reply(first, second)))),
-                "Anthropic's reply was not in the expected form");
+                "Anthropic's reply was not in the expected form: a description over 256 characters");
         }
     }
 }
 
 TEST(CommandGeneration, EveryReplyThatBreaksTheSchemaIsRefusedWhole)
 {
-    const std::string_view refused[] = {
+    // Each refusal names the rule broken, in Ben's fixed words, and never quotes the reply.
+    const std::pair<std::string_view, std::string_view> refused[] = {
         // Not JSON, or not an object.
-        "ls -la",
-        "",
-        R"(["success"])",
-        R"("success")",
-        R"({"status": "success", "commands": [{"command": "ls", "description": "List"}])",
+        {"ls -la", "not a JSON object"},
+        {R"(["success"])", "not a JSON object"},
+        {R"("success")", "not a JSON object"},
+        {R"({"status": "success", "commands": [{"command": "ls", "description": "List"}])", "not a JSON object"},
         // The status.
-        R"({"commands": [{"command": "ls", "description": "List"}]})",
-        R"({"status": "maybe", "commands": [{"command": "ls", "description": "List"}]})",
-        R"({"status": "SUCCESS", "commands": [{"command": "ls", "description": "List"}]})",
-        R"({"status": 1, "commands": [{"command": "ls", "description": "List"}]})",
-        R"({"status": null, "commands": []})",
+        {R"({"commands": [{"command": "ls", "description": "List"}]})", "no status"},
+        {R"({"status": "maybe", "commands": [{"command": "ls", "description": "List"}]})", "an unknown status"},
+        {R"({"status": "SUCCESS", "commands": [{"command": "ls", "description": "List"}]})", "an unknown status"},
+        {R"({"status": 1, "commands": [{"command": "ls", "description": "List"}]})", "no status"},
+        {R"({"status": null, "commands": []})", "no status"},
         // The commands field.
-        R"({"status": "success"})",
-        R"({"status": "success", "commands": {"command": "ls", "description": "List"}})",
-        R"({"status": "success", "commands": "ls"})",
-        R"({"status": "success", "commands": null})",
+        {R"({"status": "success"})", "no list of commands"},
+        {R"({"status": "success", "commands": {"command": "ls", "description": "List"}})", "no list of commands"},
+        {R"({"status": "success", "commands": "ls"})", "no list of commands"},
+        {R"({"status": "success", "commands": null})", "no list of commands"},
         // Success: one to three, each a non-blank command and description, and no reason.
-        R"({"status": "success", "commands": []})",
-        R"({"status": "success", "commands": [{"command": "a", "description": "A"}, {"command": "b", "description": "B"},
+        {R"({"status": "success", "commands": []})", "no commands"},
+        {R"({"status": "success", "commands": [{"command": "a", "description": "A"}, {"command": "b", "description": "B"},
             {"command": "c", "description": "C"}, {"command": "d", "description": "D"}]})",
-        R"({"status": "success", "commands": [{"command": "", "description": "Nothing"}]})",
-        R"({"status": "success", "commands": [{"command": "  \t", "description": "Blank"}]})",
-        R"({"status": "success", "commands": [{"command": "ls", "description": ""}]})",
-        R"({"status": "success", "commands": [{"command": "ls", "description": "   "}]})",
-        R"({"status": "success", "commands": [{"command": "ls"}]})",
-        R"({"status": "success", "commands": [{"description": "List"}]})",
-        R"({"status": "success", "commands": [{"command": ["ls"], "description": "List"}]})",
-        R"({"status": "success", "commands": [{"command": "ls", "description": 7}]})",
-        R"({"status": "success", "commands": ["ls"]})",
-        R"({"status": "success", "commands": [{"command": "ls", "description": "List", "risk": "low"}]})",
-        R"({"status": "success", "commands": [{"command": "ls", "description": "List"}], "reason": "x"})",
-        R"({"status": "success", "commands": [{"command": "ls", "description": "List"}], "reason": ""})",
+         "more than 3 commands"},
+        {R"({"status": "success", "commands": [{"command": "", "description": "Nothing"}]})",
+         "a missing or blank command"},
+        {R"({"status": "success", "commands": [{"command": "  \t", "description": "Blank"}]})",
+         "a missing or blank command"},
+        {R"({"status": "success", "commands": [{"command": "ls", "description": ""}]})",
+         "a missing or blank description"},
+        {R"({"status": "success", "commands": [{"command": "ls", "description": "   "}]})",
+         "a missing or blank description"},
+        {R"({"status": "success", "commands": [{"command": "ls"}]})", "a missing or blank description"},
+        {R"({"status": "success", "commands": [{"description": "List"}]})", "a missing or blank command"},
+        {R"({"status": "success", "commands": [{"command": ["ls"], "description": "List"}]})",
+         "a missing or blank command"},
+        {R"({"status": "success", "commands": [{"command": "ls", "description": 7}]})",
+         "a missing or blank description"},
+        {R"({"status": "success", "commands": ["ls"]})", "a command entry that is not an object"},
+        {R"({"status": "success", "commands": [{"command": "ls", "description": "List", "risk": "low"}]})",
+         "a command entry with an unknown field"},
+        {R"({"status": "success", "commands": [{"command": "ls", "description": "List"}], "reason": "x"})",
+         "a reason with success"},
+        {R"({"status": "success", "commands": [{"command": "ls", "description": "List"}], "reason": ""})",
+         "a reason with success"},
         // Unable: no commands, and a non-blank reason.
-        R"({"status": "unable", "commands": []})",
-        R"({"status": "unable", "commands": [], "reason": ""})",
-        R"({"status": "unable", "commands": [], "reason": " \n "})",
-        R"({"status": "unable", "commands": [], "reason": 5})",
-        R"({"status": "unable", "commands": [{"command": "ls", "description": "List"}], "reason": "x"})",
+        {R"({"status": "unable", "commands": []})", "unable without a reason"},
+        {R"({"status": "unable", "commands": [], "reason": ""})", "unable without a reason"},
+        {R"({"status": "unable", "commands": [], "reason": " \n "})", "unable without a reason"},
+        {R"({"status": "unable", "commands": [], "reason": 5})", "unable without a reason"},
+        {R"({"status": "unable", "commands": [{"command": "ls", "description": "List"}], "reason": "x"})",
+         "commands with unable"},
         // A field the schema does not name.
-        R"({"status": "success", "commands": [{"command": "ls", "description": "List"}], "explanation": "x"})",
-        R"({"status": "unable", "commands": [], "reason": "x", "command": "rm -rf ~"})",
+        {R"({"status": "success", "commands": [{"command": "ls", "description": "List"}], "explanation": "x"})",
+         "an unknown field"},
+        {R"({"status": "unable", "commands": [], "reason": "x", "command": "rm -rf ~"})", "an unknown field"},
     };
-    for (const std::string_view text : refused)
+    for (const auto& [text, rule] : refused)
     {
         Sent sent;
         const CommandReplyResult result = generate(provider_with(sent, ok(reply_stream(text))));
-        if (text.empty())
-        {
-            EXPECT_EQ(error_of(result), "Anthropic sent an empty reply");
-        }
-        else
-        {
-            EXPECT_EQ(error_of(result), "Anthropic's reply was not in the expected form") << text;
-        }
+        EXPECT_EQ(error_of(result), std::format("Anthropic's reply was not in the expected form: {}", rule)) << text;
+    }
+    // An empty reply is told apart before any parsing.
+    Sent sent;
+    EXPECT_EQ(error_of(generate(provider_with(sent, ok(reply_stream(""))))), "Anthropic sent an empty reply");
+}
+
+TEST(CommandGeneration, ARefusalNeverQuotesTheReply)
+{
+    // The reply is the model's text, which may echo the user's line: a refusal names the rule
+    // only, whatever the reply holds.
+    const std::string_view secret = "SECRET-LINE-TEXT";
+    const std::string replies[] = {
+        std::format("{} is not JSON", secret),
+        std::format(R"({{"status": "{}", "commands": []}})", secret),
+        std::format(
+            R"({{"status": "success", "commands": [{{"command": "ls", "description": "x"}}], "reason": "{}"}})",
+            secret),
+        std::format(
+            R"({{"status": "success", "commands": [{{"command": "ls", "description": "{}", "{}": 1}}]}})", secret,
+            secret),
+        std::format(R"({{"{}": 1, "status": "success", "commands": []}})", secret),
+    };
+    for (const std::string& text : replies)
+    {
+        Sent sent;
+        const std::string error = error_of(generate(provider_with(sent, ok(reply_stream(text)))));
+        EXPECT_TRUE(error.starts_with("Anthropic's reply was not in the expected form: ")) << error;
+        EXPECT_EQ(error.find(secret), std::string::npos) << error;
     }
 }
 

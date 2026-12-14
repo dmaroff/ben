@@ -228,7 +228,7 @@ Revised 2026-12-13 for command generation (D-34). The legacy Chat preview keeps 
 | AIR-2 | Ben distinguishes two kinds of reply, success and unable. A command may be single or compound (CMD-4). Script replies are deferred (D-30). |
 | AIR-3 | Commands come only from the structured `commands` field. Ben never takes a command from a description or a reason. |
 | AIR-4 | All AI content is untrusted. It is validated before use and rendered safely (SEC-11). |
-| AIR-5 | Ben validates every reply against the expected schema itself: the status, the number of commands, a non-empty command and a non-empty description of at most 256 characters for each, and a reason exactly when the status is unable. A reply that breaks the schema, or stopped early or was refused, is rejected whole and offers nothing. |
+| AIR-5 | Ben validates every reply against the expected schema itself: the status, the number of commands, a non-empty command and a non-empty description of at most 256 characters for each, and a reason exactly when the status is unable. A reply that breaks the schema, or stopped early or was refused, is rejected whole and offers nothing. The error names the rule the reply broke, in Ben's own fixed words, and never quotes the reply. |
 | AIR-6 | Each command is validated as a `CommandLine` (SH-7) before it may be placed on the Bash command line. A command that fails is not offered. Neither the schema nor this validation is taken to mean a command is correct or safe to run: that judgement is the user's. |
 | AIR-7 | A suggested command is never executed automatically (SEC-1). |
 

@@ -603,46 +603,89 @@ std::size_t character_count(std::string_view text)
 // characters, and no reason; on unable no commands and a reason that is
 // not blank. Anything else, including a field the schema does not name, is refused whole.
 // The commands themselves are not judged here: `CommandLine` checks them before placement.
+//
+// A refusal names the rule the reply broke, in Ben's own fixed words, so that a reply which
+// fits the schema but not these rules can be told apart from one that is not JSON at all. It
+// never quotes the reply: that is the model's text, untrusted, and may echo the user's line.
 std::expected<CommandOutcome, std::string> parse_command_reply(std::string_view text)
 {
-    const auto unexpected = []
+    const auto refused = [](std::string_view rule)
     {
-        return std::unexpected(std::string(kUnexpectedForm));
+        return std::unexpected(std::format("{}: {}", kUnexpectedForm, rule));
     };
     const std::optional<json> reply = parse_json(text);
-    if (!reply || !has_only(*reply, {"status", "commands", "reason"}))
+    if (!reply || !reply->is_object())
     {
-        return unexpected();
+        return refused("not a JSON object");
+    }
+    if (!has_only(*reply, {"status", "commands", "reason"}))
+    {
+        return refused("an unknown field");
     }
     const std::optional<std::string_view> status = string_member(*reply, "status");
     const json* commands = member(*reply, "commands");
     const json* reason = member(*reply, "reason");
-    if (!status || commands == nullptr || !commands->is_array())
+    if (!status)
     {
-        return unexpected();
+        return refused("no status");
+    }
+    if (commands == nullptr || !commands->is_array())
+    {
+        return refused("no list of commands");
     }
     if (*status == "unable")
     {
-        if (!commands->empty() || reason == nullptr || !reason->is_string() ||
-            trim(reason->get_ref<const std::string&>()).empty())
+        if (!commands->empty())
         {
-            return unexpected();
+            return refused("commands with unable");
+        }
+        if (reason == nullptr || !reason->is_string() || trim(reason->get_ref<const std::string&>()).empty())
+        {
+            return refused("unable without a reason");
         }
         return command_reply::Unable{.reason = reason->get<std::string>()};
     }
-    if (*status != "success" || reason != nullptr || commands->empty() || commands->size() > kMaxCommandSuggestions)
+    if (*status != "success")
     {
-        return unexpected();
+        return refused("an unknown status");
+    }
+    if (reason != nullptr)
+    {
+        return refused("a reason with success");
+    }
+    if (commands->empty())
+    {
+        return refused("no commands");
+    }
+    if (commands->size() > kMaxCommandSuggestions)
+    {
+        return std::unexpected(std::format("{}: more than {} commands", kUnexpectedForm, kMaxCommandSuggestions));
     }
     command_reply::Success success;
     for (const json& entry : *commands)
     {
+        if (!entry.is_object())
+        {
+            return refused("a command entry that is not an object");
+        }
+        if (!has_only(entry, {"command", "description"}))
+        {
+            return refused("a command entry with an unknown field");
+        }
         const std::optional<std::string_view> command = string_member(entry, "command");
         const std::optional<std::string_view> description = string_member(entry, "description");
-        if (!has_only(entry, {"command", "description"}) || !command || !description || trim(*command).empty() ||
-            trim(*description).empty() || character_count(*description) > kMaxCommandDescriptionCharacters)
+        if (!command || trim(*command).empty())
         {
-            return unexpected();
+            return refused("a missing or blank command");
+        }
+        if (!description || trim(*description).empty())
+        {
+            return refused("a missing or blank description");
+        }
+        if (character_count(*description) > kMaxCommandDescriptionCharacters)
+        {
+            return std::unexpected(
+                std::format("{}: a description over {} characters", kUnexpectedForm, kMaxCommandDescriptionCharacters));
         }
         success.commands.push_back({.command = std::string(*command), .description = std::string(*description)});
     }
