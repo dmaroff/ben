@@ -1,9 +1,10 @@
 // Ben's command line: `ben`, `ben get <property>`, `ben set <property> [value]`,
 // `ben fingerprint` and `ben --help`. Private to the `ben` program.
 //
-// Only plain `ben` will start bash, and only once every required setting is in place and
-// valid (CFG-1, D-39): `provider`, `default-model`, `ai-shortcut`, and the API key unless the
-// provider is `local`. Nothing missing is taken to have a default. With a setting missing,
+// Only plain `ben` will start bash, never inside a shell another Ben started (SH-12), and
+// only once every required setting is in place and valid (CFG-1, D-39): `provider`,
+// `default-model`, `ai-shortcut`, and the API key unless the provider is `local`. Nothing
+// missing is taken to have a default. With a setting missing,
 // plain `ben` runs Ben Setup on a terminal (setup.hpp), or otherwise names what is missing;
 // an existing file without `ai-shortcut` is reported first, even on a terminal. The others
 // work whatever the state of the settings, and `--help` and `fingerprint` never read them.
@@ -73,6 +74,14 @@ inline constexpr std::string_view kHelp =
     "\n"
     "Settings are saved in $XDG_CONFIG_HOME/ben/settings.toml (TOML), by default\n"
     "~/.config/ben/settings.toml.\n";
+
+// What plain `ben` reports, with `ben: ` in front, inside a shell another Ben started (SH-12).
+inline constexpr std::string_view kNestedSession = "Nested Ben sessions are not supported.";
+
+// Whether `marker`, the value of `ben::shell::kActiveSessionEnvVar` in this process's
+// environment (empty when unset), says that this process runs inside a shell Ben started.
+// Only the exact value `1` does (SH-12).
+[[nodiscard]] bool inside_ben_session(std::optional<std::string_view> marker);
 
 // What a launch reports when the key, the provider or the model is missing.
 inline constexpr std::string_view kKeyNotSet = "API key is not set. Run `ben set api-key` to configure it.";

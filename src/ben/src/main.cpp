@@ -2,9 +2,11 @@
 // connects the commands to the real terminal, settings file and credential store.
 
 #include <csignal>
+#include <cstdlib>
 #include <iostream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -41,6 +43,14 @@ int main(int argc, char** argv)
     }
     if (std::holds_alternative<ben::app::command::Launch>(*command))
     {
+        // Inside a shell Ben started, nothing else is done: no settings, credential store,
+        // provider, PTY or bash (SH-12). The other commands work there as anywhere.
+        const char* marker = std::getenv(std::string(ben::shell::kActiveSessionEnvVar).c_str());
+        if (ben::app::inside_ben_session(marker != nullptr ? std::optional<std::string_view>(marker) : std::nullopt))
+        {
+            std::cerr << "ben: " << ben::app::kNestedSession << '\n';
+            return ben::app::kExitError;
+        }
         // Checked before anything else, so bash never starts without them (CFG-1). Missing
         // ones are set up on the terminal when there is one.
         ben::app::OsKeyStore store;

@@ -2,6 +2,7 @@
 
 #include "ben/fingerprint.hpp"
 #include "ben/shell/fingerprint.hpp"
+#include "ben/shell/run.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -240,6 +241,11 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
         // Checked when the file was read.
         .ai_shortcut = *ai_shortcut_from(*shortcut),
     };
+}
+
+bool inside_ben_session(std::optional<std::string_view> marker)
+{
+    return marker == ben::shell::kActiveSessionValue;
 }
 
 std::string missing_ai_shortcut(const std::filesystem::path& path)

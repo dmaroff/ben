@@ -316,6 +316,29 @@ TEST(Run, BashDoesNotInheritBensSettingsOrTheToken)
     EXPECT_EQ(ben.wait_for_exit(), 0);
 }
 
+TEST(Run, BashAndItsProgramsAreMarkedAndSeparateSessionsRunTogether)
+{
+    // Two sessions at once, as in two terminals: neither stops the other from starting.
+    RunningBen first;
+    RunningBen second;
+    for (RunningBen* ben : {&first, &second})
+    {
+        ASSERT_TRUE(ben->wait_for("$ ")) << ben->output();
+        // Bash and a program it starts both see the marker (SH-12). The echoed command
+        // matches neither pattern.
+        ben->type(
+            "printf 'marker[%s]\\n' \"$__BEN_SHELL_ACTIVE_SESSION__\"; "
+            "bash -c 'echo child-$__BEN_SHELL_ACTIVE_SESSION__-$((40+2))'\r");
+        EXPECT_TRUE(ben->wait_for("marker[1]\r\n")) << ben->output();
+        EXPECT_TRUE(ben->wait_for("child-1-42\r\n")) << ben->output();
+    }
+    for (RunningBen* ben : {&first, &second})
+    {
+        ben->type("exit\r");
+        EXPECT_EQ(ben->wait_for_exit(), 0) << ben->output();
+    }
+}
+
 TEST(Run, WithoutBashNothingStartsAndTheTerminalIsUntouched)
 {
     RunningBen ben(std::string("/nonexistent"));

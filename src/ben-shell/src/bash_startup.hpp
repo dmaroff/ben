@@ -52,7 +52,8 @@ void bash_environment(ChildCommand& command, const ChatSettings& settings);
 // directory cannot be read, for example because it was deleted, bash starts in the home
 // directory. Bash is asked to bind the activation key only if `chat_preview` is set; an
 // inherited `BEN_ACTIVATION` is never passed on. The prompt mark's colour is passed in
-// `BEN_HINT_SGR`, from `settings.hint_color` and `hint_style`.
+// `BEN_HINT_SGR`, from `settings.hint_color` and `hint_style`. The nested-session marker,
+// `kActiveSessionEnvVar`, is set to `1`, replacing any inherited value.
 [[nodiscard]] ChildCommand bash_command(
     const std::filesystem::path& script,
     const std::filesystem::path& pipe,

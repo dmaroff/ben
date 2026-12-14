@@ -1,4 +1,5 @@
 #include "bash_startup.hpp"
+#include "ben/shell/run.hpp"
 
 #include "session_token.hpp"
 
@@ -130,6 +131,9 @@ ChildCommand bash_command(
     command.environment.insert_or_assign(
         std::string(kAiShortcutEnvVar), std::string(ai_shortcut_name(settings.ai_shortcut)));
     command.environment.insert_or_assign(std::string(kTokenFileEnvVar), token_file.string());
+    // Bash and every program it runs inherit the marker, so a `ben` started there refuses to
+    // start (SH-12). Set in the child's copy of the environment only, never in Ben's own.
+    command.environment.insert_or_assign(std::string(kActiveSessionEnvVar), std::string(kActiveSessionValue));
     return command;
 }
 

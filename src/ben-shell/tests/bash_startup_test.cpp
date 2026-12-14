@@ -1,4 +1,5 @@
 #include "bash_startup.hpp"
+#include "ben/shell/run.hpp"
 #include "integration_script.hpp"
 
 #include <gtest/gtest.h>
@@ -170,6 +171,37 @@ TEST(BashStartup, TheAiShortcutIsPassedAndAnInheritedOneIsReplaced)
     ::unsetenv("BEN_AI_SHORTCUT");
     EXPECT_EQ(inherited.environment_value("BEN_AI_SHORTCUT"), "ctrl-space");
     EXPECT_EQ(configured.environment_value("BEN_AI_SHORTCUT"), "alt-enter");
+}
+
+TEST(BashStartup, BashIsMarkedAsBensShellWithoutChangingBensOwnEnvironment)
+{
+    const std::string name(ben::shell::kActiveSessionEnvVar);
+    EXPECT_EQ(name, "__BEN_SHELL_ACTIVE_SESSION__");
+    // Whatever Ben inherited, bash gets exactly `1`, and Ben's own environment is unchanged.
+    for (const char* inherited : {static_cast<const char*>(nullptr), "0", "", "1"})
+    {
+        if (inherited == nullptr)
+        {
+            ::unsetenv(name.c_str());
+        }
+        else
+        {
+            ::setenv(name.c_str(), inherited, 1);
+        }
+        const ChildCommand command =
+            ben::shell::bash_command("/s/script", "/s/pipe", "/s/token", settings(ChatProvider::Local), false);
+        EXPECT_EQ(command.environment_value(name), "1") << (inherited == nullptr ? "(unset)" : inherited);
+        const char* own = std::getenv(name.c_str());
+        if (inherited == nullptr)
+        {
+            EXPECT_EQ(own, nullptr);
+        }
+        else
+        {
+            EXPECT_STREQ(own, inherited);
+        }
+    }
+    ::unsetenv(name.c_str());
 }
 
 TEST(BashStartup, TheCompiledScriptIsTheScriptFile)

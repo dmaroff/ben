@@ -69,7 +69,7 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 | Configuration (`~/.config/ben/settings.toml`) | Implemented: `ben --help`, and `ben get` and `ben set` for `provider`, `default-model`, `ai-shortcut` and `api-key` (kept in the OS credential store). Required settings are checked at launch |
 | Machine fingerprint | Implemented and inspectable with `ben fingerprint`; sent only with a request made with the AI shortcut |
 | Changing the model while Ben runs | Implemented: `Alt+M` at the Bash prompt shows the current provider and model, and lets you choose another. See [Changing the model](#changing-the-model) |
-| Bash running inside Ben, with resizing and full-screen programs | Implemented: `ben` checks its settings, then starts Bash in a pseudo-terminal |
+| Bash running inside Ben, with resizing and full-screen programs | Implemented: `ben` checks its settings, then starts Bash in a pseudo-terminal. Typing `ben` inside Ben is refused with `ben: Nested Ben sessions are not supported.`; `ben get`, `ben set`, `ben fingerprint` and `ben --help` still work there |
 | Reading and replacing the shell's command line | Implemented inside the shell session (authenticated with a per-session token); not used yet, because placing a command is off |
 | Local session database | Implemented, not yet connected |
 | Local text embeddings | Implemented, not yet connected |

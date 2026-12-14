@@ -23,6 +23,7 @@
 
 #include "ben/fingerprint.hpp"
 #include "ben/shell/fingerprint.hpp"
+#include "ben/shell/run.hpp"
 #include "test_store.hpp"
 
 extern char** environ;
@@ -471,6 +472,16 @@ TEST(Cli, ABrokenSettingsFileIsReportedBeforeAnythingIsAsked)
     EXPECT_TRUE(unknown.str().starts_with(std::format("ben: {}: ", path.string()))) << unknown.str();
 }
 
+TEST(Cli, OnlyTheExactMarkerValueMeansBenIsInsideABenSession)
+{
+    EXPECT_TRUE(inside_ben_session("1"));
+    EXPECT_FALSE(inside_ben_session(std::nullopt));
+    for (std::string_view value : {"", "0", "true", "yes", " 1", "1 ", "11", "01", "1\n"})
+    {
+        EXPECT_FALSE(inside_ben_session(value)) << '"' << value << '"';
+    }
+}
+
 TEST(Cli, ALaunchThatIsSetUpStartsTheShellWithTheSettings)
 {
     TestDir dir("launch");
@@ -596,7 +607,8 @@ BenRun run_ben(
     const fs::path& dir,
     std::optional<std::string> home,
     std::string_view input = "",
-    std::optional<std::string> config_home = std::nullopt)
+    std::optional<std::string> config_home = std::nullopt,
+    const std::vector<std::string>& extra_environment = {})
 {
     // Checked before anything runs: a failure here means the test itself is wrong.
     if (std::optional<std::string> problem = isolation_problem(arguments, dir, home, config_home))
@@ -611,8 +623,9 @@ BenRun run_ben(
     for (char** variable = environ; *variable != nullptr; ++variable)
     {
         std::string_view entry(*variable);
+        // The nested-session marker too, so the tests behave the same when run inside Ben.
         if (!entry.starts_with("HOME=") && !entry.starts_with("XDG_CONFIG_HOME=") &&
-            !entry.starts_with("DBUS_SESSION_BUS_ADDRESS="))
+            !entry.starts_with("DBUS_SESSION_BUS_ADDRESS=") && !entry.starts_with("__BEN_SHELL_ACTIVE_SESSION__="))
         {
             environment_text.emplace_back(entry);
         }
@@ -626,6 +639,7 @@ BenRun run_ben(
         environment_text.push_back("XDG_CONFIG_HOME=" + *config_home);
     }
     environment_text.emplace_back("DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/ben-test-bus");
+    environment_text.insert(environment_text.end(), extra_environment.begin(), extra_environment.end());
 
     // Everything the child needs is made before `fork`.
     auto pointers = [](std::vector<std::string>& texts)
@@ -910,6 +924,69 @@ TEST(BenExecutable, ALaunchReportsEachMissingSettingAndExitsWithAnError)
     EXPECT_EQ(run.status, kExitError);
     EXPECT_TRUE(run.errors.starts_with(std::format("ben: {} is not valid TOML: ", (settings_in(dir.path())).string())))
         << run.errors;
+}
+
+// The marker as a shell Ben started sets it (SH-12).
+std::vector<std::string> marked(std::string_view value = "1")
+{
+    return {std::format("{}={}", ben::shell::kActiveSessionEnvVar, value)};
+}
+
+TEST(BenExecutable, ANestedLaunchIsRefusedBeforeAnythingIsRead)
+{
+    TestDir dir("exe-nested");
+    // A broken settings file would be reported if it were read.
+    write(settings_in(dir.path()), "default-model = [\n");
+    const BenRun run = run_ben({}, dir.path(), dir.path().string(), "", std::nullopt, marked());
+    EXPECT_EQ(run.status, kExitError);
+    EXPECT_EQ(run.output, "");
+    EXPECT_EQ(run.errors, "ben: Nested Ben sessions are not supported.\n");
+    EXPECT_EQ(read(settings_in(dir.path())), "default-model = [\n");
+    // Nothing was created in the home directory, such as a session or Setup's files.
+    EXPECT_EQ(std::distance(fs::directory_iterator(dir.path()), fs::directory_iterator()), 4)
+        << "only .config and the run's stdin, stdout and stderr";
+}
+
+TEST(BenExecutable, TheOtherCommandsWorkInsideABenSession)
+{
+    TestDir dir("exe-nested-commands");
+    const std::string home = dir.path().string();
+    BenRun run = run_ben({"--help"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(run.output, kHelp);
+    run = run_ben({"fingerprint"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_EQ(run.status, 0);
+    EXPECT_TRUE(run.output.starts_with("System:\n")) << run.output;
+    run = run_ben({"set", "provider", "local"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_EQ(run.status, 0) << run.errors;
+    run = run_ben({"set", "default-model"}, dir.path(), home, "claude-haiku-5-5\n", std::nullopt, marked());
+    EXPECT_EQ(run.status, 0) << run.errors;
+    run = run_ben({"get", "provider"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(run.output, "local\n");
+    // The store is unreachable here: its own error, not the nested-session one.
+    run = run_ben({"get", "api-key"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_TRUE(run.errors.starts_with("ben: cannot use the OS credential store: ")) << run.errors;
+    // A usage error is still a usage error.
+    run = run_ben({"--version"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_EQ(run.status, kExitUsage);
+}
+
+TEST(BenExecutable, OnlyTheExactMarkerRefusesALaunch)
+{
+    TestDir dir("exe-not-nested");
+    // A terminal without the marker, as in another terminal, or with any other value: the
+    // launch goes on to check the settings, and reports the missing ones.
+    const std::string missing = std::format(
+        "ben: {}\nben: {}\nben: {}\n", kProviderNotSet, kModelNotSet, missing_ai_shortcut(settings_in(dir.path())));
+    for (const std::vector<std::string>& environment :
+         {std::vector<std::string>{}, marked(""), marked("0"), marked("true"), marked(" 1"), marked("1 "), marked("11"),
+          std::vector<std::string>{"__BEN_SHELL_ACTIVE_SESSION=1"}})
+    {
+        const BenRun run = run_ben({}, dir.path(), dir.path().string(), "", std::nullopt, environment);
+        EXPECT_EQ(run.status, kExitError);
+        EXPECT_EQ(run.errors, missing) << (environment.empty() ? "(unset)" : environment[0]);
+    }
 }
 
 } // namespace

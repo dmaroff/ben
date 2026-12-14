@@ -66,11 +66,12 @@ Limits of enforcement: the type system controls how values are built and moved. 
 - **Decided:** Command output is streamed as it arrives, character by character. It is not buffered by line.
 - **Decided:** Bash runs inside a PTY (POSIX `forkpty`), with the terminal in raw mode (`termios`). Window size changes are passed on (`SIGWINCH`). On `SIGTERM` or `SIGHUP`, bash is stopped and the terminal is restored.
 - **Decided:** Bash starts with `--init-file`, pointing at Ben's integration script. The script takes the session token first, then reads the user's `~/.bashrc`, then installs Ben's bindings.
+- **Decided (D-41, implemented):** Ben does not run inside a shell Ben started (SH-12). `bash_command` sets `__BEN_SHELL_ACTIVE_SESSION__=1` (`kActiveSessionEnvVar`, `ben/shell/run.hpp`) in the child's copy of the environment, never with `setenv`, so Ben's own environment and the terminal's are unchanged and every program bash runs inherits it. In `main`, plain `ben` compares the variable with exactly `1` before anything else: inside Ben it prints `ben: Nested Ben sessions are not supported.` and exits with status 1, without reading the settings or the credential store, creating a provider, a PTY or bash. `--help`, `get`, `set` and `fingerprint` are not checked. It guards against accidental nesting, not against a user who sets or removes it, so it is separate from the session token. It needs nothing but an environment variable, which every platform Ben targets has: no lock, marker file, service or process-tree inspection, so separate terminals run separate sessions.
 - **Proposed:** Ben reads execution metadata through hidden escape sequences emitted by bash. See [Execution Capture](#execution-capture).
 
 ## Sessions
 
-- **Decided:** One Ben process owns one session, and the session's database lives only as long as that process.
+- **Decided:** One Ben process owns one session, and the session's database lives only as long as that process. Sessions in separate terminals are independent and share nothing; a session inside a Ben session is refused (D-41, SH-12).
 - **Proposed:** One session has at most one active conversation at a time. Starting a new conversation ends the current one (CONV-3).
 - **Open:** Whether Ben will later manage several sessions at once, such as tabs or split shells. The design should not block it, but no registry is built yet.
 
