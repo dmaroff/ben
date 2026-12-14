@@ -1227,6 +1227,7 @@ The `ben-embeddings` library turns text into vectors. Its vectors are what the `
 - **Decided:** The runtime and model are pinned to known versions and checked against published SHA-256 hashes when they are fetched. The runtime is Microsoft's official ONNX Runtime 1.31.0 release; Ben checks at load that it serves C API version 23.
 - **Decided:** The embedder loads on first use, not at startup. If the runtime or model is missing, the error is reported and normal shell use continues without embeddings.
 - **Proposed:** The Windows (`onnxruntime.dll`) and macOS runtime libraries are fetched the same way, from their official releases, and a PowerShell equivalent of `build.sh` is written for Windows.
+- **Testing under ThreadSanitizer (2026-12-14).** ONNX Runtime's release build is not built for TSan and its symbols are stripped, so its worker threads' own synchronization is reported as data races. In a TSan build only, `ben-embeddings-tests` gets the suppression `race:libonnxruntime.so` from `src/ben-embeddings/tests/tsan.supp`; no other suite does, and every embedding test still runs. The suppression can also hide a race in Ben's use of the library, over memory shared with ONNX Runtime or allocated by it. The file records why it exists, what it can hide, and when to revisit it: a change to the embedder's threading or buffer ownership, a new ONNX Runtime version, or an ONNX Runtime with symbols or built for TSan.
 
 ## Modules
 

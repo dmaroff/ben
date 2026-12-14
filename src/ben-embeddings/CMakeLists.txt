@@ -35,4 +35,14 @@ target_compile_definitions(ben-embeddings-tests PRIVATE
 target_link_libraries(ben-embeddings-tests
     PRIVATE ben::embeddings nlohmann_json::nlohmann_json GTest::gtest_main
 )
-gtest_discover_tests(ben-embeddings-tests)
+# In a ThreadSanitizer build only, these tests get the ONNX Runtime suppressions; the file
+# says why, what they can hide, and when to revisit them. They are appended to any
+# TSAN_OPTIONS already set. Other builds and other test suites are unaffected.
+if(CMAKE_CXX_FLAGS MATCHES "-fsanitize=thread")
+    gtest_discover_tests(ben-embeddings-tests PROPERTIES
+        ENVIRONMENT_MODIFICATION
+        "TSAN_OPTIONS=string_append: suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/tsan.supp"
+    )
+else()
+    gtest_discover_tests(ben-embeddings-tests)
+endif()
