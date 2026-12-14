@@ -4,6 +4,7 @@
 #include <expected>
 #include <format>
 #include <utility>
+#include <variant>
 
 namespace ben::shell
 {
@@ -20,6 +21,47 @@ std::vector<Suggestion> placeable_suggestions(const ai::command_reply::Success& 
         }
     }
     return suggestions;
+}
+
+std::optional<CommandLineError> first_rejection(const ai::command_reply::Success& success)
+{
+    for (const ai::CommandSuggestion& entry : success.commands)
+    {
+        std::expected<CommandLine, CommandLineError> command = CommandLine::create(entry.command);
+        if (!command)
+        {
+            return command.error();
+        }
+    }
+    return std::nullopt;
+}
+
+std::string_view rejection_reason(const CommandLineError& error)
+{
+    if (std::holds_alternative<command_line_error::Empty>(error) ||
+        std::holds_alternative<command_line_error::WhitespaceOnly>(error))
+    {
+        return "is empty";
+    }
+    if (std::holds_alternative<command_line_error::TooLong>(error))
+    {
+        return "is too long for the command line";
+    }
+    if (const auto* prohibited = std::get_if<command_line_error::ProhibitedCharacter>(&error))
+    {
+        const char32_t c = prohibited->character;
+        // Line feed, carriage return, next line, and the line and paragraph separators.
+        if (c == U'\n' || c == U'\r' || c == 0x0085 || c == 0x2028 || c == 0x2029)
+        {
+            return "is split over several lines";
+        }
+        if (c <= 0x001F || (c >= 0x007F && c <= 0x009F))
+        {
+            return "contains a control character";
+        }
+        return "contains an invisible formatting character";
+    }
+    return "is not valid text";
 }
 
 namespace

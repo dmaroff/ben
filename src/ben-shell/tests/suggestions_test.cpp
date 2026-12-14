@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -15,7 +16,10 @@ namespace
 
 using ben::ai::command_reply::Success;
 using ben::shell::CommandLine;
+using ben::shell::CommandLineError;
+using ben::shell::first_rejection;
 using ben::shell::placeable_suggestions;
+using ben::shell::rejection_reason;
 using ben::shell::Suggestion;
 
 Suggestion suggestion(const std::string& command, const std::string& description)
@@ -67,6 +71,51 @@ TEST(PlaceableSuggestions, NoneLeftWhenEveryCommandFails)
 {
     const Success success{.commands = {{.command = "a\tb\x07", .description = "Bell"}}};
     EXPECT_TRUE(placeable_suggestions(success).empty());
+}
+
+// Why none could be placed (CMD-6): the first rejection, in Ben's own short words.
+TEST(PlaceableSuggestions, TheFirstRejectionIsKept)
+{
+    const Success success{
+        .commands =
+            {
+                {.command = "pwd", .description = "Passes"},
+                {.command = "echo \xff", .description = "Bad bytes"},
+                {.command = "ls\nrm", .description = "Two lines"},
+            },
+    };
+    EXPECT_EQ(
+        first_rejection(success),
+        std::optional<CommandLineError>(ben::shell::command_line_error::InvalidUtf8{.offset = 5}));
+    EXPECT_EQ(first_rejection(Success{.commands = {{.command = "pwd", .description = "Passes"}}}), std::nullopt);
+    EXPECT_EQ(first_rejection(Success{}), std::nullopt);
+}
+
+TEST(PlaceableSuggestions, EachRejectionHasAShortReasonThatNeverQuotesTheCommand)
+{
+    const std::pair<std::string, std::string_view> cases[] = {
+        {"", "is empty"},
+        {"   ", "is empty"},
+        {"echo " + std::string(ben::shell::kMaxCommandLineBytes, 'x'), "is too long for the command line"},
+        {"ls\nrm", "is split over several lines"},
+        {"ls\rrm", "is split over several lines"},
+        {"ls\u2028rm", "is split over several lines"},
+        {"ls\u2029rm", "is split over several lines"},
+        {"ls\u0085rm", "is split over several lines"},
+        {"ls\tx", "contains a control character"},
+        {"echo \x1b[2J", "contains a control character"},
+        {"ls\x7f", "contains a control character"},
+        {"ls\u009bx", "contains a control character"},
+        {"echo \u202egnp.exe", "contains an invisible formatting character"},
+        {"echo \ufeffx", "contains an invisible formatting character"},
+        {"echo \xff", "is not valid text"},
+    };
+    for (const auto& [command, reason] : cases)
+    {
+        const auto created = CommandLine::create(command);
+        ASSERT_FALSE(created) << ::testing::PrintToString(command);
+        EXPECT_EQ(rejection_reason(created.error()), reason) << ::testing::PrintToString(command);
+    }
 }
 
 } // namespace

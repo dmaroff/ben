@@ -1239,7 +1239,14 @@ TEST(AskCore, NothingToPlaceRingsTheBellAndTheLineStays)
         {commands_reply(
              {{.command = "ls\nrm -rf ~", .description = "Two lines"},
               {.command = std::string(5000, 'x'), .description = "Too long"}}),
-         ask_outcome::Suggested{.suggestions = {}}, "No suggested command could be placed."},
+         ask_outcome::Suggested{.suggestions = {}},
+         "No suggested command could be placed: the first is split over several lines."},
+        // One command: the reason, in Ben's words, never the command or its description (CMD-6).
+        {commands_reply({{.command = "printf 'secret\x1b[2J'", .description = "Clears \x1b[2Jthe screen"}}),
+         ask_outcome::Suggested{.suggestions = {}},
+         "No suggested command could be placed: it contains a control character."},
+        // A reply without commands has no reason to give.
+        {commands_reply({}), ask_outcome::Suggested{.suggestions = {}}, "No suggested command could be placed."},
     };
     for (const Case& test : cases)
     {
@@ -1253,6 +1260,11 @@ TEST(AskCore, NothingToPlaceRingsTheBellAndTheLineStays)
         EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(test.outcome));
         EXPECT_EQ(core.answers().find(" place "), std::string::npos) << "the line is never touched";
         EXPECT_EQ(core.placement_outcome(), std::nullopt);
+        // Neither a rejected command nor its description is ever shown.
+        for (std::string_view untrusted : {"rm -rf", "secret", "Clears", "Two lines", "xxxx"})
+        {
+            EXPECT_EQ(core.shown().find(untrusted), std::string::npos) << untrusted;
+        }
     }
 }
 
@@ -2617,6 +2629,72 @@ TEST(AskWithBash, EnterRightAfterTheShortcutIsDiscardedAndRunsNothing)
     EXPECT_EQ(session.shown().find("garbage"), std::string::npos) << session.shown();
 }
 
+// D-27: at a continuation prompt the AI shortcut asks nothing and changes nothing. After
+// Enter, Ben does not recognize the shortcut until bash's next prompt, so the key reaches
+// bash's own binding, which Ben declines.
+TEST(AskWithBash, TheShortcutAtAContinuationPromptAsksNothingInEveryKeymap)
+{
+    const std::pair<const char*, const char*> cases[] = {{"emacs", "set -o emacs\n"}, {"vi", "set -o vi\n"}};
+    for (const auto& [name, bashrc] : cases)
+    {
+        SCOPED_TRACE(name);
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, bashrc, AiShortcut::CtrlBracket);
+        const std::string_view key = ai_shortcut_key(AiShortcut::CtrlBracket).bytes;
+        session.type("for w in one two; do\r");
+        ASSERT_TRUE(session.wait_for("> ")) << session.shown();
+        const std::size_t from = session.shown().size();
+        session.type("echo con\"\"tinued-$w");
+        ASSERT_TRUE(session.wait_for("tinued-$w", from));
+        session.type(key);
+        session.watch(kRunWait);
+        // The key is typed alone too, in case the first was taken with the text.
+        session.type(key);
+        session.watch(kRunWait);
+        EXPECT_TRUE(provider.requests().empty()) << "no request from a continuation prompt";
+        EXPECT_EQ(session.shown().find("Thinking"), std::string::npos) << session.shown();
+        EXPECT_EQ(session.shown().find(kSuggested), std::string::npos) << "nothing placed";
+        EXPECT_EQ(session.shown().find("continued-one"), std::string::npos) << "nothing ran";
+        // The line is still the user's: finishing the loop runs it as typed.
+        session.type("\rdone\r");
+        ASSERT_TRUE(session.wait_for("continued-two\r\n", from)) << session.shown();
+        EXPECT_NE(session.shown().find("continued-one\r\n", from), std::string::npos);
+        // Back at the prompt, the shortcut asks again.
+        ASSERT_TRUE(session.wait_for("$ ", session.shown().size() - 2));
+        session.type(std::string(kAskedLine) + std::string(key));
+        ASSERT_TRUE(provider.wait_for_requests(1)) << session.shown();
+        EXPECT_EQ(provider.requests().at(0).line(), kAskedLine);
+        // Placed before bash stops, so the placement is not written to a closed pipe.
+        ASSERT_TRUE(session.wait_for(kSuggested, from)) << session.shown();
+        session.finish();
+        EXPECT_EQ(provider.requests().size(), 1U);
+    }
+}
+
+// CMD-6: when no command can be placed, the status says why in Ben's words, the question
+// stays on the line, and nothing runs.
+TEST(AskWithBash, NoPlaceableCommandSaysWhyAndKeepsTheQuestion)
+{
+    const CommandProvider provider(commands_reply(
+        {{.command = "echo un\nsafe-marker", .description = "Splits \x1b[2Jthe line"},
+         {.command = "printf 'x\x1b[2J'", .description = "Escape"}}));
+    AskSession session(provider, std::nullopt, AiShortcut::CtrlBracket);
+    session.type(std::string(kAskedLine) + std::string(ai_shortcut_key(AiShortcut::CtrlBracket).bytes));
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    ASSERT_TRUE(session.wait_for("No suggested command could be placed: the first is split over several lines."))
+        << session.shown();
+    session.watch(kRunWait);
+    EXPECT_EQ(session.shown().find("safe-marker"), std::string::npos) << "never shown or run";
+    EXPECT_EQ(session.shown().find("Splits"), std::string::npos) << "the description is never shown";
+    EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << "the question did not run";
+    // The line is still the question: Enter runs only that.
+    EXPECT_TRUE(session.enter_until(kAskedLineRan)) << session.shown();
+    session.finish();
+    EXPECT_EQ(session.shown().find("safe-marker"), std::string::npos);
+    EXPECT_EQ(session.placement_outcome(), std::nullopt);
+    EXPECT_EQ(session.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Suggested{.suggestions = {}}));
+}
+
 TEST(AskWithBash, TheShortcutTwiceInOneReadCancelsAndOnceMoreAsks)
 {
     const CommandProvider provider(suggested_reply());
@@ -2948,9 +3026,12 @@ TEST(AskWithBash, AnEditedCommandIsNeverReplacedAndTheShortcutThenAsksAboutIt)
         session.type(" edi\"\"ted");
         ASSERT_TRUE(session.wait_for("edi\"\"ted")) << keymap.name;
         session.watch(200ms);
+        const std::size_t before = session.shown().size();
         session.type("\0"s);
         ASSERT_TRUE(provider.wait_for_requests(2)) << keymap.name << ": " << session.shown();
         EXPECT_EQ(provider.requests().at(1).line(), std::string(kSuggested) + " edi\"\"ted") << keymap.name;
+        // Placed before bash stops, so the placement is not written to a closed pipe.
+        ASSERT_TRUE(session.wait_for(kSuggested, before)) << keymap.name << ": " << session.shown();
         session.finish();
         EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << keymap.name;
     }

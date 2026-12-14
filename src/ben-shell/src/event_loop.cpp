@@ -642,6 +642,7 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
         return {};
     }
     pending_ask_.reset();
+    std::string rejected = "No suggested command could be placed.";
     if (reply.result)
     {
         if (auto* success = std::get_if<ai::command_reply::Success>(&reply.result->outcome))
@@ -655,6 +656,14 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
                 return place(suggestions_->suggestions.front(), ask_line_, true);
             }
             ask_outcome_ = ask_outcome::Suggested{.suggestions = {}};
+            // Why, in Ben's own words only: neither the rejected command nor its description is
+            // shown (CMD-6). The line keeps the question; nothing is placed or run.
+            if (const std::optional<CommandLineError> rejection = first_rejection(*success))
+            {
+                rejected = std::format(
+                    "No suggested command could be placed: {} {}.", success->commands.size() == 1 ? "it" : "the first",
+                    rejection_reason(*rejection));
+            }
         }
     }
     if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
@@ -677,7 +686,7 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
         ask_outcome_ = ask_outcome::Unable{.reason = std::move(unable->reason)};
         return show_status(status);
     }
-    return show_status("No suggested command could be placed.");
+    return show_status(rejected);
 }
 
 std::expected<void, IoError> Core::place(const Suggestion& suggestion, const std::string& expected, bool type_out)

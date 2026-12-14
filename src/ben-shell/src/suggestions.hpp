@@ -42,6 +42,15 @@ struct Suggestion
 // Empty when none passes.
 [[nodiscard]] std::vector<Suggestion> placeable_suggestions(const ai::command_reply::Success& success);
 
+// Why the first command of `success` that fails `CommandLine` was rejected, or nothing when
+// every command passes. Used to say why when none can be placed (CMD-6).
+[[nodiscard]] std::optional<CommandLineError> first_rejection(const ai::command_reply::Success& success);
+
+// What was wrong with a rejected command, in Ben's own words, to follow "it" or "the first":
+// "is split over several lines". It never quotes the command or anything from the reply,
+// which are untrusted, and names no byte offsets or code points.
+[[nodiscard]] std::string_view rejection_reason(const CommandLineError& error);
+
 // Ctrl+Down and Ctrl+Up: `ESC [1;5B` and `ESC [1;5A`, as measured in every terminal tried.
 inline constexpr std::string_view kCtrlDown = "\x1b[1;5B";
 inline constexpr std::string_view kCtrlUp = "\x1b[1;5A";
