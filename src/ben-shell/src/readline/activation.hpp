@@ -79,6 +79,15 @@ inline constexpr std::chrono::milliseconds kActivationTimeout{1000};
 // answer (0.5 seconds), so bash's own decline normally arrives first.
 inline constexpr std::chrono::milliseconds kConfirmationTimeout{1000};
 
+// What the AI shortcut's toggle left on the line (SUG-10).
+enum class Shown
+{
+    // The question the first suggestion replaced.
+    Question,
+    // The suggestion placed last.
+    Command,
+};
+
 // The messages from the integration script about the activation key.
 namespace activation_message
 {
@@ -124,10 +133,11 @@ struct Focused
 };
 
 // The ask handler swapped the question and its suggestion on the line itself, without a
-// request (SUG-10).
+// request (SUG-10), and left `shown` there, with the cursor at the end.
 struct Toggled
 {
     std::uint32_t id = 0;
+    Shown shown = Shown::Question;
     bool operator==(const Toggled&) const = default;
 };
 
@@ -154,6 +164,7 @@ using ActivationMessage = std::variant<
 // `activate`, `focused`, `toggled` or `declined` with `;id=` and a decimal number. `focused` may end
 // with `;at-end`, or with `;line=<hex>;point=<n>` from the ask handler, where the hex is
 // encoded as in a line message and `point` is a decimal number no larger than the line.
+// `toggled` ends with `;shown=question` or `;shown=command`.
 [[nodiscard]] std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPayload& payload);
 
 // Ben's answer to an activation, written to the command pipe after the token.

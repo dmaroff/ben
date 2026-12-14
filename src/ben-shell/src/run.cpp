@@ -205,6 +205,7 @@ std::expected<bool, std::string> relay(
         core.set_assistant(Assistant{.provider = chosen, .replies = events});
     }
     core.set_ai_shortcut(settings.ai_shortcut);
+    core.set_charset(dialog_charset());
     core.set_model_session(
         ModelSession{
             .settings = settings,

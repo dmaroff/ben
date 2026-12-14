@@ -153,25 +153,25 @@ std::optional<std::size_t> Toast::shade_at(readline::Clock::duration elapsed, re
     return shade;
 }
 
-std::string ThinkingLine::show(WindowSize size)
+std::string LineBelow::show(std::string_view text, WindowSize size)
 {
     std::string bytes = hide();
     size_ = size;
     // As for the toast: a row for the prompt, one for the line, and the last column untouched.
     const std::size_t columns = size.columns > 0 ? size.columns - 1u : 0u;
-    const std::string text = safe_text(kThinkingText, columns > kIndent.size() ? columns - kIndent.size() : 0);
-    if (size.rows < 2 || text.empty())
+    const std::string safe = safe_text(text, columns > kIndent.size() ? columns - kIndent.size() : 0);
+    if (size.rows < 2 || safe.empty())
     {
         return bytes;
     }
     drawn_ = true;
     bytes += std::format(
-        "{}{}{}\x1b[38;5;{}m{}{}{}{}", kMakeRoom, kToRowBelow, kClearRow, kShades.front(), kIndent, text,
+        "{}{}{}\x1b[38;5;{}m{}{}{}{}", kMakeRoom, kToRowBelow, kClearRow, kShades.front(), kIndent, safe,
         kDefaultForeground, kRestoreCursor);
     return bytes;
 }
 
-std::string ThinkingLine::hide()
+std::string LineBelow::hide()
 {
     size_.reset();
     if (!drawn_)

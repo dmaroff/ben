@@ -319,34 +319,36 @@ TEST(Toast, AppearsBelowThePromptAndLeavesTheScreenAndCursorAsTheyWere)
     }
 }
 
-TEST(ThinkingLine, IsDrawnSteadilyBelowTheCursorAndRemovedOnlyWhenDrawn)
+TEST(LineBelow, IsDrawnSteadilyBelowTheCursorAndRemovedOnlyWhenDrawn)
 {
-    ThinkingLine line;
+    LineBelow line;
     EXPECT_FALSE(line.visible());
     EXPECT_EQ(line.hide(), "") << "nothing to remove";
-    EXPECT_EQ(line.show(kSize), drawn(250, "  Thinking, please wait..."));
+    EXPECT_EQ(line.show(kThinkingText, kSize), drawn(250, "  Thinking, please wait..."));
     EXPECT_TRUE(line.visible());
     EXPECT_EQ(line.size(), kSize);
     // Drawn again, as after output or a resize: removed first, so it is never drawn twice.
-    EXPECT_EQ(line.show(kSize), std::string(kRemoved) + drawn(250, "  Thinking, please wait..."));
+    EXPECT_EQ(line.show(kThinkingText, kSize), std::string(kRemoved) + drawn(250, "  Thinking, please wait..."));
     EXPECT_EQ(line.hide(), kRemoved);
     EXPECT_FALSE(line.visible());
     EXPECT_EQ(line.size(), std::nullopt);
     EXPECT_EQ(line.hide(), "");
 }
 
-TEST(ThinkingLine, IsCutToTheWidthAndNotDrawnWithoutARowForIt)
+TEST(LineBelow, IsCutToTheWidthAndNotDrawnWithoutARowForIt)
 {
-    ThinkingLine line;
-    EXPECT_EQ(line.show(WindowSize{.rows = 10, .columns = 12}), drawn(250, "  Thinking,")) << "before the last column";
-    EXPECT_EQ(line.show(WindowSize{.rows = 1, .columns = 80}), kRemoved) << "removed, and not drawn on one row";
+    LineBelow line;
+    EXPECT_EQ(line.show(kThinkingText, WindowSize{.rows = 10, .columns = 12}), drawn(250, "  Thinking,"))
+        << "before the last column";
+    EXPECT_EQ(line.show(kThinkingText, WindowSize{.rows = 1, .columns = 80}), kRemoved)
+        << "removed, and not drawn on one row";
     EXPECT_FALSE(line.visible());
     EXPECT_EQ(line.size(), (WindowSize{.rows = 1, .columns = 80})) << "the size asked for, drawn or not";
-    EXPECT_EQ(line.show(WindowSize{.rows = 10, .columns = 3}), "") << "no room for any of it";
-    EXPECT_EQ(line.show(kSize), drawn(250, "  Thinking, please wait..."));
+    EXPECT_EQ(line.show(kThinkingText, WindowSize{.rows = 10, .columns = 3}), "") << "no room for any of it";
+    EXPECT_EQ(line.show(kThinkingText, kSize), drawn(250, "  Thinking, please wait..."));
 }
 
-TEST(ThinkingLine, AppearsBelowTheLineAndLeavesTheScreenAndCursorAsTheyWere)
+TEST(LineBelow, AppearsBelowTheLineAndLeavesTheScreenAndCursorAsTheyWere)
 {
     // In the middle of the screen, and on its last row, where the screen scrolls up a row.
     for (const std::size_t prompt_row : {std::size_t{2}, std::size_t{4}})
@@ -357,15 +359,15 @@ TEST(ThinkingLine, AppearsBelowTheLineAndLeavesTheScreenAndCursorAsTheyWere)
         const std::size_t column = screen.cursor_column();
         const std::size_t row = prompt_row == 4 ? 3 : prompt_row;
 
-        ThinkingLine line;
-        screen.write(line.show(WindowSize{.rows = 5, .columns = 30}));
+        LineBelow line;
+        screen.write(line.show(kThinkingText, WindowSize{.rows = 5, .columns = 30}));
         EXPECT_EQ(screen.row(row), "β ~ $ largest files") << prompt_row;
         EXPECT_EQ(screen.row(row + 1), "  Thinking, please wait...");
         EXPECT_EQ(screen.cursor_row(), row);
         EXPECT_EQ(screen.cursor_column(), column);
 
         // After a resize to a narrower terminal, drawn again at the new width.
-        screen.write(line.show(WindowSize{.rows = 5, .columns = 12}));
+        screen.write(line.show(kThinkingText, WindowSize{.rows = 5, .columns = 12}));
         EXPECT_EQ(screen.row(row + 1), "  Thinking,");
         EXPECT_EQ(screen.cursor_row(), row);
 
@@ -375,6 +377,14 @@ TEST(ThinkingLine, AppearsBelowTheLineAndLeavesTheScreenAndCursorAsTheyWere)
         EXPECT_EQ(screen.cursor_row(), row);
         EXPECT_EQ(screen.cursor_column(), column);
     }
+}
+
+TEST(LineBelow, DrawsAnyTextMadeSafe)
+{
+    LineBelow line;
+    EXPECT_EQ(line.show("Suggestion 2 of 3", kSize), drawn(250, "  Suggestion 2 of 3"));
+    EXPECT_EQ(line.show("a\x1b[2Jb\rc", kSize), std::string(kRemoved) + drawn(250, "  a[2Jbc"))
+        << "nothing that moves the cursor or clears the screen";
 }
 
 // The typing effect (SUG-12).

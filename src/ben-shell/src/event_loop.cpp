@@ -214,6 +214,7 @@ Core::~Core()
     static_cast<void>(write_screen(typing_.finish()));
     static_cast<void>(write_screen(toast_.dismiss()));
     static_cast<void>(write_screen(thinking_.hide()));
+    static_cast<void>(write_screen(indicator_.hide()));
     // `lister_`, declared last, and the ask workers are joined now, before the other members are
     // destroyed.
 }
@@ -240,6 +241,11 @@ WindowSize Core::screen_size() const
         return screen_size_();
     }
     return terminal_size().value_or(kFallbackSize);
+}
+
+void Core::set_charset(Charset charset)
+{
+    charset_ = charset;
 }
 
 void Core::set_model_session(ModelSession session)
@@ -271,8 +277,9 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         const std::optional<readline::Clock::time_point> model_escape =
             model_dialog_ ? model_dialog_->escape_deadline() : std::nullopt;
         const std::optional<readline::Clock::time_point> resize_check =
-            model_dialog_ || toast_.visible() || thinking() ? std::optional(readline::Clock::now() + kResizeCheck)
-                                                            : std::nullopt;
+            model_dialog_ || toast_.visible() || thinking() || indicator_.visible()
+                ? std::optional(readline::Clock::now() + kResizeCheck)
+                : std::nullopt;
         Event event;
         const std::optional<readline::Clock::time_point> redraw_wait =
             awaited_redraw_ ? std::optional(awaited_redraw_->until) : std::nullopt;
@@ -397,11 +404,15 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             // `display` follows with the thinking line again.
             if (const WindowSize size = screen_size(); thinking_.size() != size)
             {
-                if (std::expected<void, IoError> drawn = write_screen(thinking_.show(size)); !drawn)
+                if (std::expected<void, IoError> drawn = write_screen(thinking_.show(kThinkingText, size)); !drawn)
                 {
                     return drawn;
                 }
             }
+        }
+        if (std::expected<void, IoError> updated = update_indicator(); !updated)
+        {
+            return updated;
         }
     }
     return {};
@@ -421,7 +432,7 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
 {
     // A key ends the status: its echo, or whatever it does, is not followed by it again.
     status_follows_output_ = false;
-    if (thinking())
+    if (waiting())
     {
         // Discarded, Enter and Escape included: never forwarded, and never replayed (ASK-6).
         // The paste state still follows the input, so a paste that ends meanwhile is not
@@ -454,6 +465,51 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
         }
     }
     const bool at_prompt = prompt_state_ == readline::PromptState::AtPrompt;
+    // No keys, as after a toggle with nothing typed behind the shortcut, change nothing.
+    if (suggestions_ && !bytes.empty())
+    {
+        SuggestionState& state = *suggestions_;
+        if (state.active && at_prompt && !paste_.in_paste())
+        {
+            // Ben's own keys in suggestion mode, each alone in its read (SUG-4, SUG-11).
+            if (const std::optional<CycleDirection> direction = cycle_direction(bytes))
+            {
+                paste_.observe(bytes);
+                return cycle(*direction);
+            }
+            if (state.mode == readline::EditingMode::Emacs && bytes == "\x1b")
+            {
+                // Esc puts the question back: bash's toggle does it, over the unedited
+                // command only. Nothing is held, so the ask handler's handshake, if the line
+                // has been edited after all, is declined and asks nothing.
+                paste_.observe(bytes);
+                state.active = false;
+                state.cursor_at_end = false;
+                awaited_redraw_.reset();
+                if (std::expected<void, IoError> hidden = write_screen(indicator_.hide()); !hidden)
+                {
+                    return hidden;
+                }
+                pty_.send(readline::kAskSequence);
+                return {};
+            }
+        }
+        // A forwarded key may move the cursor, and the row below with it: the indicator goes
+        // first, while the cursor is still where it was drawn. Enter removes it at once, before
+        // bash runs anything (SUG-6). Only keys that move the cursor keep suggestion mode, and
+        // Esc in vi modes, which leaves insert mode (SUG-5, SUG-11).
+        state.cursor_at_end = false;
+        const bool keeps_mode =
+            only_cursor_movement(bytes, state.mode) || (state.mode == readline::EditingMode::Vi && bytes == "\x1b");
+        if (!keeps_mode || paste_.in_paste())
+        {
+            state.active = false;
+        }
+        if (std::expected<void, IoError> hidden = write_screen(indicator_.hide()); !hidden)
+        {
+            return hidden;
+        }
+    }
     readline::InputDecision decision = handoff_.input(bytes, paste_, at_prompt, readline::Clock::now());
     if (!decision.forward.empty())
     {
@@ -492,6 +548,8 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
     }
     if (granted->target == readline::Target::Ask)
     {
+        // Bash has forgotten the question and the suggestions: this line is a new request.
+        suggestions_.reset();
         // The bytes held after the shortcut are dropped (ASK-6). An Escape that ends them, or
         // the shortcut again, was pressed while bash confirmed: the request is cancelled
         // before anything is sent.
@@ -555,7 +613,7 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
     ask_shell_messages_ = shell_messages_;
     // Bash's handler has moved the cursor to the end of the line, and readline's redraw of
     // the line, if not yet displayed, is followed by the thinking line again (`display`).
-    return write_screen(thinking_.show(screen_size()));
+    return write_screen(thinking_.show(kThinkingText, screen_size()));
 }
 
 std::expected<void, IoError> Core::cancel_ask()
@@ -592,9 +650,9 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
             if (!suggestions.empty())
             {
                 // The thinking line stays until bash acknowledges the placement.
-                const Suggestion first = suggestions.front();
-                ask_outcome_ = ask_outcome::Suggested{.suggestions = std::move(suggestions)};
-                return place(first);
+                ask_outcome_ = ask_outcome::Suggested{.suggestions = suggestions};
+                suggestions_ = SuggestionState{.suggestions = std::move(suggestions)};
+                return place(suggestions_->suggestions.front(), ask_line_, true);
             }
             ask_outcome_ = ask_outcome::Suggested{.suggestions = {}};
         }
@@ -622,7 +680,7 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
     return show_status("No suggested command could be placed.");
 }
 
-std::expected<void, IoError> Core::place(const Suggestion& suggestion)
+std::expected<void, IoError> Core::place(const Suggestion& suggestion, const std::string& expected, bool type_out)
 {
     std::optional<std::string> not_sent;
     if (prompt_state_ != readline::PromptState::AtPrompt || shell_messages_ != ask_shell_messages_)
@@ -631,7 +689,7 @@ std::expected<void, IoError> Core::place(const Suggestion& suggestion)
         not_sent = "bash is no longer at the prompt it was asked from";
     }
     else if (std::expected<void, readline::LineError> started = line_access_.start_place(
-                 token_, ask_line_, suggestion.command,
+                 token_, expected, suggestion.command,
                  [this](std::string_view keys)
                  {
                      return pty_.send(keys);
@@ -645,6 +703,17 @@ std::expected<void, IoError> Core::place(const Suggestion& suggestion)
     {
         std::string status = "The suggestion was not placed: " + *not_sent + ".";
         placement_outcome_ = placement_outcome::NotSent{.reason = std::move(*not_sent)};
+        // A first suggestion never placed is nothing bash holds; after a cycle not sent, the
+        // line is as it was, but suggestion mode ends.
+        if (cycling_to_)
+        {
+            suggestions_->active = false;
+            cycling_to_.reset();
+        }
+        else
+        {
+            suggestions_.reset();
+        }
         if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
         {
             return hidden;
@@ -652,34 +721,81 @@ std::expected<void, IoError> Core::place(const Suggestion& suggestion)
         return show_status(status);
     }
     placing_ = true;
-    // Bash's redraw of the line with the command, once placed, is typed out (SUG-12).
-    awaited_redraw_ = AwaitedRedraw{
-        .command = suggestion.command.text(),
-        .until = readline::Clock::now() + kPlacementTimeout + kRedrawWait,
-    };
+    if (type_out)
+    {
+        // Bash's redraw of the line with the command, once placed, is typed out (SUG-12).
+        awaited_redraw_ = AwaitedRedraw{
+            .command = suggestion.command.text(),
+            .until = readline::Clock::now() + kPlacementTimeout + kRedrawWait,
+        };
+    }
+    else
+    {
+        // Shown at once: no earlier command's redraw is awaited any more either.
+        awaited_redraw_.reset();
+    }
     return {};
+}
+
+std::expected<void, IoError> Core::cycle(CycleDirection direction)
+{
+    SuggestionState& state = *suggestions_;
+    if (state.suggestions.size() < 2)
+    {
+        // One suggestion: it is already shown.
+        return {};
+    }
+    const std::size_t next = cycled(state.selected, state.suggestions.size(), direction);
+    // Bash redraws the line from the cursor, which is at the end only if the indicator is
+    // drawn: it goes first, and comes back once bash has placed the command.
+    if (std::expected<void, IoError> hidden = write_screen(indicator_.hide()); !hidden)
+    {
+        return hidden;
+    }
+    state.cursor_at_end = false;
+    cycling_to_ = next;
+    // Over the selected command, exactly: an edit of it, by any key, makes bash refuse.
+    return place(state.suggestions[next], state.suggestions[state.selected].command.text(), false);
 }
 
 std::expected<void, IoError> Core::handle_placement(const readline::PlacementMessage& reply)
 {
     placing_ = false;
+    const std::optional<std::size_t> cycled_to = std::exchange(cycling_to_, std::nullopt);
     if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
     {
         return hidden;
     }
     if (reply.result == readline::PlacementResult::Placed)
     {
-        // Placed, not executed. Readline redraws the line after bash's handler, unless the
-        // redraw has come already and is being typed.
+        // Placed, not executed, with the cursor at the end. Readline redraws the line after
+        // bash's handler, unless the redraw has come already and is being typed.
         placement_outcome_ = placement_outcome::Placed{.command = reply.line};
         if (awaited_redraw_)
         {
             awaited_redraw_->until = readline::Clock::now() + kRedrawWait;
         }
+        if (suggestions_)
+        {
+            suggestions_->selected = cycled_to.value_or(0);
+            suggestions_->active = true;
+            suggestions_->cursor_at_end = true;
+            suggestions_->mode = reply.mode;
+        }
         return {};
     }
     awaited_redraw_.reset();
     placement_outcome_ = placement_outcome::Refused{.result = reply.result};
+    // A cycle refused: the line is the user's, and bash still holds the question and the
+    // command selected before. A first placement refused: bash holds nothing.
+    if (cycled_to && suggestions_)
+    {
+        suggestions_->active = false;
+    }
+    else
+    {
+        suggestions_.reset();
+    }
     return show_status(refusal_text(reply.result));
 }
 
@@ -688,6 +804,9 @@ std::expected<void, IoError> Core::placement_timed_out()
     placing_ = false;
     awaited_redraw_.reset();
     placement_outcome_ = placement_outcome::NotConfirmed{};
+    // Bash may have placed it or not: nothing it holds is known any more.
+    suggestions_.reset();
+    cycling_to_.reset();
     if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
     {
         return hidden;
@@ -697,8 +816,9 @@ std::expected<void, IoError> Core::placement_timed_out()
 
 std::expected<void, IoError> Core::show_status(std::string_view message)
 {
-    // Drawn relative to the cursor, which must be where readline left it.
-    if (std::expected<void, IoError> finished = write_screen(typing_.finish()); !finished)
+    // Drawn relative to the cursor, which must be where readline left it, on the indicator's
+    // row.
+    if (std::expected<void, IoError> finished = write_screen(typing_.finish() + indicator_.hide()); !finished)
     {
         return finished;
     }
@@ -881,7 +1001,7 @@ std::expected<void, IoError> Core::show_toast(std::string_view message)
     {
         return {};
     }
-    if (std::expected<void, IoError> finished = write_screen(typing_.finish()); !finished)
+    if (std::expected<void, IoError> finished = write_screen(typing_.finish() + indicator_.hide()); !finished)
     {
         return finished;
     }
@@ -903,10 +1023,12 @@ std::expected<void, IoError> Core::display(std::string_view output)
         typing_.append(output);
         return {};
     }
-    // The toast and the thinking line are drawn relative to the cursor, which the output is
-    // about to move.
+    // The toast, the thinking line and the indicator are drawn relative to the cursor, which
+    // the output is about to move. The indicator is drawn again afterwards, while it is wanted
+    // (`update_indicator`).
     const bool status_shown = status_follows_output_ && toast_.visible();
-    if (std::expected<void, IoError> removed = write_screen(toast_.dismiss() + thinking_.hide()); !removed)
+    if (std::expected<void, IoError> removed = write_screen(toast_.dismiss() + thinking_.hide() + indicator_.hide());
+        !removed)
     {
         return removed;
     }
@@ -931,7 +1053,7 @@ std::expected<void, IoError> Core::display(std::string_view output)
     if (thinking())
     {
         // Below where the output leaves the cursor: after readline's redraw, below the line.
-        return write_screen(thinking_.show(screen_size()));
+        return write_screen(thinking_.show(kThinkingText, screen_size()));
     }
     if (status_shown && prompt_state_ == readline::PromptState::AtPrompt)
     {
@@ -939,6 +1061,26 @@ std::expected<void, IoError> Core::display(std::string_view output)
         return write_screen(toast_.show(status_, screen_size(), readline::Clock::now(), kStatusLifetime));
     }
     status_follows_output_ = false;
+    return {};
+}
+
+std::expected<void, IoError> Core::update_indicator()
+{
+    // Below the line, only where nothing else is: not while the command is being typed, a
+    // request or placement is pending, or the toast or a status is shown, and only while the
+    // cursor is where bash left it, at the end of the line.
+    const bool wanted = suggestions_ && suggestions_->active && suggestions_->cursor_at_end && !waiting() &&
+                        !typing_.active() && !toast_.visible() && !model_dialog_ &&
+                        prompt_state_ == readline::PromptState::AtPrompt;
+    if (!wanted)
+    {
+        return write_screen(indicator_.hide());
+    }
+    if (const WindowSize size = screen_size(); !indicator_.visible() || indicator_.size() != size)
+    {
+        const SuggestionState& state = *suggestions_;
+        return write_screen(indicator_.show(indicator_text(state.selected, state.suggestions.size(), charset_), size));
+    }
     return {};
 }
 
@@ -992,6 +1134,7 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         // forgotten the question.
         ++shell_messages_;
         awaited_redraw_.reset();
+        suggestions_.reset();
         if (*message == readline::ShellMessage::Prompt)
         {
             handoff_.prompt_shown();
@@ -1011,6 +1154,16 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         if (std::holds_alternative<readline::activation_message::AskConflict>(*activation))
         {
             ask_conflict_ = true;
+        }
+        if (const auto* toggled = std::get_if<readline::activation_message::Toggled>(&*activation);
+            toggled != nullptr && suggestions_)
+        {
+            // Bash left the question or the selected command on the line, cursor at the end,
+            // before any key held meanwhile is handled. The command, as bash checked it, resumes
+            // suggestion mode; the question suspends it, and Ctrl+Up and Ctrl+Down are bash's.
+            const bool command = toggled->shown == readline::Shown::Command;
+            suggestions_->active = command;
+            suggestions_->cursor_at_end = command;
         }
         readline::MessageDecision decision = handoff_.message(*activation, readline::Clock::now());
         std::optional<readline::Resolution> resolution = std::move(decision.resolution);

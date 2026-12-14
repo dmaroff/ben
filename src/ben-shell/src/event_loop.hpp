@@ -38,7 +38,7 @@
 // line, which the core checks (`check_request_line`) and, if it may be sent, sends with the
 // machine fingerprint to the provider's `generate_commands` on a worker thread of its own.
 // From the confirmation until the reply, `Thinking, please wait...` is shown below the prompt
-// (`ThinkingLine`), and every key typed is discarded, Enter included, never forwarded or
+// (`LineBelow`), and every key typed is discarded, Enter included, never forwarded or
 // replayed (ASK-6), except Escape and the AI shortcut, which cancel the request (ASK-8). The
 // reply's placeable
 // commands are kept as the ask's outcome, and the first is placed (SUG-1): the core sends a
@@ -59,11 +59,29 @@
 // read holding Enter is discarded, with the bell, so a command is never run before it is
 // fully shown.
 //
+// Bash's acknowledgement of the first placement starts suggestion mode (SUG-2 to SUG-6,
+// D-40). `Suggestion 1 of 3 · Ctrl+↑/↓ to cycle` is drawn below the line, with the thinking
+// line's technique, once the command is fully shown. Ctrl+Down and Ctrl+Up, each alone in a
+// read at the prompt outside a paste, select the next or previous suggestion, wrapping: the
+// core sends a conditional placement over the selected command, which bash makes only if the
+// line is still exactly that command, at once, without the typing effect, and with no
+// request. Keys typed until bash replies are discarded, as for the first placement, but no
+// thinking line is shown. Keys that only move the cursor keep suggestion mode; any other key
+// ends it and is forwarded, and so do a prompt, a command start and a new request. Bash's
+// check, not Ben's list of keys, is what keeps an edited command from being replaced. Every
+// forwarded key removes the indicator first, as Enter must (SUG-6): once the cursor may have
+// moved, the row below it may be part of the line, so the indicator is drawn again only when
+// bash next leaves the cursor at the end, after a cycle or a toggle. In emacs mode Esc alone
+// puts the question back (SUG-11): the core forwards the ask sequence in its place, so bash's
+// toggle does it, and no request can follow, as nothing is held. In vi modes Esc is forwarded.
+//
 // The AI shortcut over the placed command, or over the question it replaced, swaps the two
 // back and forth (SUG-10, D-43). Bash decides, by comparing the line itself with both, and
 // swaps them without a request; Ben only ends its hold when bash says `toggled`, and handles
-// the keys held meanwhile as if just typed. Any other line is a new request, whose reply
-// replaces the suggestions. Up and Down are always bash's own.
+// the keys held meanwhile as if just typed. Bash keeps the command placed last, so after
+// cycling the toggle brings back the one selected, and suggestion mode resumes with it. Any
+// other line is a new request, whose reply replaces the suggestions. Up and Down are always
+// bash's own.
 //
 // Cancelling is immediate and does not wait for the provider. The request's worker is asked
 // to stop, which ends its network transfer soon after where it can, and is set aside; its
@@ -348,6 +366,10 @@ public:
     // 24 rows of 80 columns when that fails. For tests. Call before `run`.
     void set_screen_size(std::function<WindowSize()> screen_size);
 
+    // The characters the terminal can show, for the suggestion indicator. `Charset::Utf8`
+    // unless set. Call before `run`.
+    void set_charset(Charset charset);
+
     // Lets Alt+M show and change the model. Without it, a confirmed Alt+M rings the bell.
     // Call before `run`.
     void set_model_session(ModelSession session);
@@ -445,9 +467,18 @@ private:
     // otherwise removes the thinking line, rings the bell and shows why. A reply for a
     // cancelled request only ends its worker.
     [[nodiscard]] std::expected<void, IoError> handle_command_reply(event::CommandReply reply);
-    // Sends the conditional placement of `suggestion` over the line asked about. If it cannot
-    // be sent, removes the thinking line, rings the bell and shows why.
-    [[nodiscard]] std::expected<void, IoError> place(const Suggestion& suggestion);
+    // Sends the conditional placement of `suggestion` over `expected`, the line asked about or
+    // the selected suggestion. Bash's redraw of the line is typed out if `type_out`. If it
+    // cannot be sent, removes the thinking line, rings the bell and shows why.
+    [[nodiscard]] std::expected<void, IoError> place(
+        const Suggestion& suggestion,
+        const std::string& expected,
+        bool type_out);
+    // Places the next or previous suggestion over the selected one (SUG-4).
+    [[nodiscard]] std::expected<void, IoError> cycle(CycleDirection direction);
+    // Draws the suggestion indicator when it is wanted and not drawn, or at a new width, and
+    // removes it when it is drawn and no longer wanted.
+    [[nodiscard]] std::expected<void, IoError> update_indicator();
     // Ends the pending placement with bash's reply.
     [[nodiscard]] std::expected<void, IoError> handle_placement(const readline::PlacementMessage& reply);
     // Ends the pending placement that bash did not confirm in time.
@@ -457,10 +488,16 @@ private:
     [[nodiscard]] std::expected<void, IoError> show_status(std::string_view message);
     // Whether `bytes` hold the AI shortcut, whole.
     [[nodiscard]] bool has_ai_shortcut(std::string_view bytes) const;
-    // Whether the thinking line is wanted: a request or its placement is pending.
-    [[nodiscard]] bool thinking() const
+    // Whether keys are discarded: a request or a placement is pending.
+    [[nodiscard]] bool waiting() const
     {
         return pending_ask_ || placing_;
+    }
+    // Whether the thinking line is wanted: a request or its first placement is pending, not a
+    // cycle.
+    [[nodiscard]] bool thinking() const
+    {
+        return pending_ask_ || (placing_ && !cycling_to_);
     }
     // The terminal's size, as `set_screen_size` decides.
     [[nodiscard]] WindowSize screen_size() const;
@@ -521,7 +558,7 @@ private:
     // The toast below the prompt, while it is shown.
     Toast toast_;
     // `Thinking, please wait...` below the prompt, while an AI shortcut request is pending.
-    ThinkingLine thinking_;
+    LineBelow thinking_;
     // The listing the dialog waits for, and the number of the last one started.
     std::optional<std::uint64_t> pending_listing_;
     std::uint64_t last_listing_ = 0;
@@ -546,6 +583,30 @@ private:
     // Whether a placement awaits bash's reply, and how the last one ended.
     bool placing_ = false;
     std::optional<PlacementOutcome> placement_outcome_;
+    // The suggestions of the last request, from its reply until a new request, a prompt or a
+    // command start, or a placement bash did not make or did not confirm (SUG-2 to SUG-6).
+    struct SuggestionState
+    {
+        std::vector<Suggestion> suggestions;
+        // The one bash placed last: the one the indicator names, and the one bash's toggle
+        // brings back.
+        std::size_t selected = 0;
+        // Suggestion mode: the selected command is on the line, placed or toggled back by bash,
+        // and only keys that move the cursor have been typed since. Only then do Ctrl+Up and
+        // Ctrl+Down cycle.
+        bool active = false;
+        // The cursor is still at the end of the line, where bash left it: no key has been
+        // forwarded since. Only then is the row below free for the indicator.
+        bool cursor_at_end = false;
+        // The editing mode bash reported with the last placement.
+        readline::EditingMode mode = readline::EditingMode::Emacs;
+    };
+    std::optional<SuggestionState> suggestions_;
+    // The suggestion a cycle is placing, until bash replies. Empty for the first placement.
+    std::optional<std::size_t> cycling_to_;
+    // `Suggestion <i> of <n>` below the line, in suggestion mode.
+    LineBelow indicator_;
+    Charset charset_ = Charset::Utf8;
     // The command whose redraw by readline is to be typed out, from its placement until the
     // redraw, a key, a refusal, or `until`.
     struct AwaitedRedraw

@@ -103,6 +103,18 @@ std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPay
         }
         return parse_ask_confirmation(*id, rest);
     }
+    if (kind == "toggled")
+    {
+        if (rest == ";shown=question")
+        {
+            return activation_message::Toggled{.id = *id, .shown = Shown::Question};
+        }
+        if (rest == ";shown=command")
+        {
+            return activation_message::Toggled{.id = *id, .shown = Shown::Command};
+        }
+        return std::nullopt;
+    }
     if (!rest.empty())
     {
         return std::nullopt;
@@ -114,10 +126,6 @@ std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPay
     if (kind == "declined")
     {
         return activation_message::Declined{.id = *id};
-    }
-    if (kind == "toggled")
-    {
-        return activation_message::Toggled{.id = *id};
     }
     return std::nullopt;
 }

@@ -80,7 +80,12 @@ TEST(ActivationMessage, IsParsedOnlyInItsExactForm)
         parse(token, "focused;id=7;at-end"),
         ActivationMessage(activation_message::Focused{.id = 7, .at_line_end = true}));
     EXPECT_EQ(parse(token, "declined;id=7"), ActivationMessage(activation_message::Declined{.id = 7}));
-    EXPECT_EQ(parse(token, "toggled;id=7"), ActivationMessage(activation_message::Toggled{.id = 7}));
+    EXPECT_EQ(
+        parse(token, "toggled;id=7;shown=question"),
+        ActivationMessage(activation_message::Toggled{.id = 7, .shown = Shown::Question}));
+    EXPECT_EQ(
+        parse(token, "toggled;id=8;shown=command"),
+        ActivationMessage(activation_message::Toggled{.id = 8, .shown = Shown::Command}));
     // Leading zeros are digits too, and the largest 32-bit number fits.
     EXPECT_EQ(parse(token, "activate;id=007"), ActivationMessage(activation_message::Activate{.id = 7}));
     EXPECT_EQ(
@@ -112,6 +117,10 @@ TEST(ActivationMessage, IsParsedOnlyInItsExactForm)
           "toggled;id=",
           "toggled;id=7;at-end",
           "toggled;id=7;line=6c73;point=2",
+          "toggled;id=7",
+          "toggled;id=7;shown=",
+          "toggled;id=7;shown=other",
+          "toggled;id=7;shown=command;at-end",
           "toggled"})
     {
         EXPECT_EQ(parse(token, other), std::nullopt) << other;

@@ -649,19 +649,58 @@ TEST(Placement, TheAskHandlerTogglesBetweenTheQuestionAndTheUneditedSuggestion)
         bash.type(escape);
         // Back and forth, by bash alone: no request.
         bash.type(kAskSequence);
-        EXPECT_EQ(next_ask(bash), "toggled;id=1") << mode;
+        EXPECT_EQ(next_ask(bash), "toggled;id=1;shown=question") << mode;
         EXPECT_EQ(line_of(bash), "show files") << mode;
         bash.type(kAskSequence);
-        EXPECT_EQ(next_ask(bash), "toggled;id=2") << mode;
+        EXPECT_EQ(next_ask(bash), "toggled;id=2;shown=command") << mode;
         EXPECT_EQ(line_of(bash), "ls -lS") << mode;
         // Cursor movement changes nothing: Left, or `0` in command mode.
         bash.type(*escape != '\0' ? "0" : "\x1b[D");
         bash.type(kAskSequence);
-        EXPECT_EQ(next_ask(bash), "toggled;id=3") << mode;
+        EXPECT_EQ(next_ask(bash), "toggled;id=3;shown=question") << mode;
         EXPECT_EQ(line_of(bash), "show files") << mode;
         bash.type(kAskSequence);
-        EXPECT_EQ(next_ask(bash), "toggled;id=4") << mode;
+        EXPECT_EQ(next_ask(bash), "toggled;id=4;shown=command") << mode;
         EXPECT_EQ(line_of(bash), "ls -lS") << mode;
+    }
+}
+
+// Places `command` over `line` and returns bash's outcome, or nothing without a reply.
+std::optional<PlacementResult> place_over(IntegratedBash& bash, std::string_view line, std::string_view command)
+{
+    const std::expected<std::optional<PlacementMessage>, LineError> reply =
+        bash.place_line(std::string(line), CommandLine::create(std::string(command)).value(), 5s);
+    if (!reply || !*reply)
+    {
+        return std::nullopt;
+    }
+    return (*reply)->result;
+}
+
+TEST(Placement, CyclingKeepsTheQuestionAndTheToggleBringsBackTheSelectedSuggestion)
+{
+    for (const char* bashrc : {"", "set -o vi\n"})
+    {
+        IntegratedBash bash = bash_with_ask(std::string{bashrc});
+        bash.type("show files");
+        ASSERT_TRUE(bash.wait_for("show files"));
+        EXPECT_EQ(place_over(bash, "show files", "ls -lS"), PlacementResult::Placed) << bashrc;
+        // Cycling: each placement over the suggestion on the line (SUG-4).
+        EXPECT_EQ(place_over(bash, "ls -lS", "ls -lh"), PlacementResult::Placed) << bashrc;
+        EXPECT_EQ(place_over(bash, "ls -lh", "du -sh *"), PlacementResult::Placed) << bashrc;
+        EXPECT_EQ(place_over(bash, "du -sh *", "ls -lh"), PlacementResult::Placed) << bashrc;
+        EXPECT_EQ(line_of(bash), "ls -lh") << bashrc;
+        // The toggle: the question, then the command selected last, not the first.
+        bash.type(kAskSequence);
+        EXPECT_EQ(next_ask(bash), "toggled;id=1;shown=question") << bashrc;
+        EXPECT_EQ(line_of(bash), "show files") << bashrc;
+        bash.type(kAskSequence);
+        EXPECT_EQ(next_ask(bash), "toggled;id=2;shown=command") << bashrc;
+        EXPECT_EQ(line_of(bash), "ls -lh") << bashrc;
+        // An edited suggestion is never cycled over.
+        bash.type("x");
+        EXPECT_EQ(place_over(bash, "ls -lh", "ls -lS"), PlacementResult::Changed) << bashrc;
+        EXPECT_EQ(line_of(bash), "ls -lhx") << bashrc;
     }
 }
 
@@ -688,7 +727,7 @@ TEST(Placement, AnEditedSuggestionOrQuestionIsANewRequestAndEndsTheToggle)
     bash.type("\x15show big files");
     ASSERT_TRUE(bash.place_line("show big files", CommandLine::create("du -sh *").value(), 5s).value().has_value());
     bash.type(kAskSequence);
-    EXPECT_EQ(next_ask(bash), "toggled;id=3");
+    EXPECT_EQ(next_ask(bash), "toggled;id=3;shown=question");
     EXPECT_EQ(line_of(bash), "show big files");
     bash.type(" now");
     bash.type(kAskSequence);

@@ -397,7 +397,9 @@ __ben_activate() {
 # left there, it is replaced by the question; if it is exactly that question, by the
 # suggestion again. This shell holds both, so nothing is asked of the provider, and the
 # line itself decides: an edit of either, by any means, ends the toggle. The handler then
-# sends `toggled;id=n`, which ends Ben's hold, and returns; nothing is run.
+# sends `toggled;id=n;shown=<question|command>`, which ends Ben's hold, and returns; nothing
+# is run. The suggestion is the one placed last, so after cycling (SUG-4) the toggle brings
+# back the one selected, not the first.
 #
 # Otherwise the question and the suggestion are forgotten, and the line is a new request.
 # The handshake is the activation key's, except that `focused` carries the line, as a line
@@ -426,7 +428,7 @@ __ben_ask() {
     if [[ -n $__ben_shown ]]; then
         # At the end, in characters of the active locale, as READLINE_POINT counts.
         READLINE_POINT=${#READLINE_LINE}
-        printf '\033]7777;token=%s;toggled;id=%s\007' "$__ben_session_token" "$id"
+        printf '\033]7777;token=%s;toggled;id=%s;shown=%s\007' "$__ben_session_token" "$id" "$__ben_shown"
         return
     fi
     __ben_question= __ben_suggestion=

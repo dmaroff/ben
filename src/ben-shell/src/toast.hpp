@@ -16,11 +16,12 @@
 // The toast fades in steps of foreground colour, from a light grey to a dark one, and is
 // removed when its lifetime ends. Only one is shown: a new one replaces it.
 //
-// `ThinkingLine` draws `Thinking, please wait...` on the same row, the same way, while a
-// request made with the AI shortcut is pending (ASK-5). It is steady: it does not fade, and
-// it stays until the core hides it. As for the toast, the core hides it before anything else
-// is displayed, then draws it again below where the cursor is left; after a resize it draws
-// it again at the new width.
+// `LineBelow` draws a steady line of text on the same row, the same way: `Thinking, please
+// wait...` while a request made with the AI shortcut is pending (ASK-5), and the suggestion
+// indicator while a suggestion is shown (SUG-2). It does not fade, and it stays until the
+// core hides it. As for the toast, the core hides it before anything else is displayed, then
+// draws it again below where the cursor is left; after a resize it draws it again at the new
+// width.
 //
 // `TypingEffect` shows a newly placed command as if it were typed (SUG-12). Bash already
 // holds the whole command, validated and placed in one step, and readline redraws the line
@@ -110,13 +111,13 @@ private:
 // What the thinking line says.
 inline constexpr std::string_view kThinkingText = "Thinking, please wait...";
 
-class ThinkingLine
+class LineBelow
 {
 public:
-    // Draws the thinking line below the cursor, for a terminal of `size`, cut to its width,
-    // replacing it if it is drawn. On a terminal with fewer than two rows nothing is drawn.
-    // Returns what to write.
-    [[nodiscard]] std::string show(WindowSize size);
+    // Draws `text` below the cursor, for a terminal of `size`, made safe and cut to its width,
+    // replacing the line if it is drawn. On a terminal with fewer than two rows nothing is
+    // drawn. Returns what to write.
+    [[nodiscard]] std::string show(std::string_view text, WindowSize size);
 
     // Whether it is drawn.
     [[nodiscard]] bool visible() const

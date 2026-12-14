@@ -1,6 +1,8 @@
 #include "suggestions.hpp"
 
+#include <array>
 #include <expected>
+#include <format>
 #include <utility>
 
 namespace ben::shell
@@ -18,6 +20,96 @@ std::vector<Suggestion> placeable_suggestions(const ai::command_reply::Success& 
         }
     }
     return suggestions;
+}
+
+namespace
+{
+
+// The keys that only move the cursor in every editing mode: Left, Right, Ctrl+Left,
+// Ctrl+Right, Home and End.
+constexpr std::array<std::string_view, 14> kMovementKeys = {
+    "\x1b[D", "\x1bOD",  "\x1b[C",  "\x1bOC", "\x1b[1;5D", "\x1b[1;5C", "\x1b[H",
+    "\x1bOH", "\x1b[1~", "\x1b[7~", "\x1b[F", "\x1bOF",    "\x1b[4~",   "\x1b[8~",
+};
+
+// The keys that only move the cursor in emacs mode: `C-a`, `C-e`, `C-b`, `C-f`, `M-b` and
+// `M-f`. ESC is written `\033` before a letter: `\x1b` would take a hex digit such as `b` or
+// `f` into the escape.
+constexpr std::array<std::string_view, 6> kEmacsMovementKeys = {"\x01", "\x05", "\x02", "\x06", "\033b", "\033f"};
+
+// The length of the movement key that `bytes` start with, or 0.
+std::size_t movement_key_at(std::string_view bytes, readline::EditingMode mode)
+{
+    for (const std::string_view key : kMovementKeys)
+    {
+        if (bytes.starts_with(key))
+        {
+            return key.size();
+        }
+    }
+    if (mode == readline::EditingMode::Emacs)
+    {
+        for (const std::string_view key : kEmacsMovementKeys)
+        {
+            if (bytes.starts_with(key))
+            {
+                return key.size();
+            }
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
+std::optional<CycleDirection> cycle_direction(std::string_view bytes)
+{
+    if (bytes == kCtrlDown)
+    {
+        return CycleDirection::Next;
+    }
+    if (bytes == kCtrlUp)
+    {
+        return CycleDirection::Previous;
+    }
+    return std::nullopt;
+}
+
+std::size_t cycled(std::size_t selected, std::size_t count, CycleDirection direction)
+{
+    if (direction == CycleDirection::Next)
+    {
+        return (selected + 1) % count;
+    }
+    return selected == 0 ? count - 1 : selected - 1;
+}
+
+bool only_cursor_movement(std::string_view bytes, readline::EditingMode mode)
+{
+    if (bytes.empty())
+    {
+        return false;
+    }
+    while (!bytes.empty())
+    {
+        const std::size_t length = movement_key_at(bytes, mode);
+        if (length == 0)
+        {
+            return false;
+        }
+        bytes.remove_prefix(length);
+    }
+    return true;
+}
+
+std::string indicator_text(std::size_t selected, std::size_t count, Charset charset)
+{
+    std::string text = std::format("Suggestion {} of {}", selected + 1, count);
+    if (count > 1)
+    {
+        text += charset == Charset::Utf8 ? " \u00b7 Ctrl+\u2191/\u2193 to cycle" : " - Ctrl+Up/Down to cycle";
+    }
+    return text;
 }
 
 } // namespace ben::shell

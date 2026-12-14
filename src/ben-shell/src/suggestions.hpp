@@ -6,14 +6,23 @@
 // does not count among the suggestions. Neither check means a command is correct or safe to
 // run; that is the user's judgement, made on the placed command before pressing Enter.
 //
+// Suggestion mode (SUG-2 to SUG-5, D-40): which suggestion Ctrl+Up and Ctrl+Down select, which
+// keys only move the cursor, and what the indicator says. The core keeps the state and does the
+// I/O; these are plain decisions, without either.
+//
 // Nothing here places or runs a command.
 
 #pragma once
 
 #include "ben/ai.hpp"
 #include "ben/shell/command_line.hpp"
+#include "model_dialog.hpp"
+#include "readline/message.hpp"
 
+#include <cstddef>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ben::shell
@@ -32,5 +41,39 @@ struct Suggestion
 // The commands of `success` that pass `CommandLine`, in the reply's order, best first.
 // Empty when none passes.
 [[nodiscard]] std::vector<Suggestion> placeable_suggestions(const ai::command_reply::Success& success);
+
+// Ctrl+Down and Ctrl+Up: `ESC [1;5B` and `ESC [1;5A`, as measured in every terminal tried.
+inline constexpr std::string_view kCtrlDown = "\x1b[1;5B";
+inline constexpr std::string_view kCtrlUp = "\x1b[1;5A";
+
+// Which way a cycling key moves through the suggestions.
+enum class CycleDirection
+{
+    // Ctrl+Down: the next suggestion.
+    Next,
+    // Ctrl+Up: the previous one.
+    Previous,
+};
+
+// The direction of `bytes`, one read, if they are exactly Ctrl+Down or Ctrl+Up, and nothing
+// else. Any other form, or a read with more in it, is not a cycling key.
+[[nodiscard]] std::optional<CycleDirection> cycle_direction(std::string_view bytes);
+
+// The suggestion after `selected` among `count` in `direction`, wrapping at both ends: Next
+// from the last is the first, and Previous from the first is the last. `count` is at least 1
+// and `selected` below it.
+[[nodiscard]] std::size_t cycled(std::size_t selected, std::size_t count, CycleDirection direction);
+
+// Whether `bytes`, one read, hold one or more keys that by readline's defaults only move the
+// cursor in `mode`, and nothing else: Left, Right, Ctrl+Left, Ctrl+Right, Home and End in
+// their `ESC [` and `ESC O` forms and the `ESC [ n ~` forms of Home and End, in every mode;
+// and in emacs mode also `C-a`, `C-e`, `C-b`, `C-f`, `M-b` and `M-f`. Vi command-mode motions
+// cannot be told from typed text, so they are not counted. Empty `bytes` are not movement.
+[[nodiscard]] bool only_cursor_movement(std::string_view bytes, readline::EditingMode mode);
+
+// The indicator below the line while suggestion `selected` (from 0) of `count` is shown:
+// `Suggestion 2 of 3 · Ctrl+↑/↓ to cycle` in UTF-8, `Suggestion 2 of 3 - Ctrl+Up/Down to
+// cycle` otherwise. With one suggestion there is nothing to cycle, and no hint.
+[[nodiscard]] std::string indicator_text(std::size_t selected, std::size_t count, Charset charset);
 
 } // namespace ben::shell
