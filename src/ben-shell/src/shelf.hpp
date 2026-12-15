@@ -23,11 +23,6 @@
 // absolute moves, and puts the cursor back where the reply said, with the attributes the filter
 // noted.
 //
-// Opening the shelf may scroll bash's rows up, into scrollback, and so may output while it is
-// open. No terminal lets a program bring those lines back, so closing moves what is on the
-// screen down by as many rows as the shelf pushed it, leaving blank rows at the top. The next
-// drawing takes those blank rows out again, if nothing can have scrolled the screen since.
-//
 // `Shelf` holds the layout's state and decides what to do; it does no I/O. The core writes
 // what a `ShelfStep` holds and gives bash's terminal the size it names.
 
@@ -111,21 +106,6 @@ struct CursorReply
     std::size_t& skip,
     ReplyForm form);
 
-// How bash's output moved the cursor on the main screen, as far as its bytes tell.
-struct ScreenMotion
-{
-    // The whole screen was erased; the other members count from there.
-    bool cleared = false;
-    // Something moved or scrolled in a way not followed: an absolute row, RI, SU, IL, DL.
-    bool untracked = false;
-    // The furthest the cursor went below where it started, and where it ended, in rows, by
-    // line feeds and relative moves. A line that wraps is not counted.
-    int lowest = 0;
-    int end = 0;
-    // The furthest right the cursor may have gone, in columns: every byte counts as one.
-    std::size_t widest = 0;
-};
-
 class ShelfOutputFilter
 {
 public:
@@ -155,14 +135,6 @@ public:
     // How many cursor queries bash's output sent since the last call: the terminal's replies
     // to them are bash's, not Ben's.
     [[nodiscard]] std::size_t take_cursor_queries();
-    // The motion since the last call.
-    [[nodiscard]] ScreenMotion take_motion();
-    // Where the cursor is, when Ben has asked the terminal: 0 is the first column.
-    void set_column(std::size_t column)
-    {
-        column_ = column;
-        motion_.widest = column;
-    }
 
     [[nodiscard]] bool alternate_screen() const
     {
@@ -199,9 +171,6 @@ private:
     // A complete CSI sequence, `ESC [` included: written as it is, or changed. Returns false
     // when the output must be held from here on.
     [[nodiscard]] bool control_sequence(std::string_view sequence, std::string& out);
-    void follow_text(std::string_view text);
-    void move_down(int rows);
-    void clear_motion();
 
     State state_ = State::Text;
     // The sequence being read, held until it is complete (except strings, which pass).
@@ -212,8 +181,6 @@ private:
     bool erased_ = false;
     bool released_ = false;
     std::size_t cursor_queries_ = 0;
-    ScreenMotion motion_;
-    std::size_t column_ = 0;
     bool alternate_screen_ = false;
     bool origin_mode_ = false;
     // SGR sequences since the last reset, in order.
@@ -244,18 +211,12 @@ private:
 [[nodiscard]] std::string shelf_clear_below(CursorPosition cursor);
 
 // Gives the whole screen back to bash: the scrolling region, the shelf's rows cleared while the
-// screen of `screen_rows` still has them, everything moved `shift` rows down (which must be
-// blank at the bottom), and the cursor back with it from `cursor`.
+// screen of `screen_rows` still has them, and the cursor back at `cursor`.
 [[nodiscard]] std::string close_shelf(
     std::uint16_t bash_rows,
     std::uint16_t screen_rows,
     CursorPosition cursor,
-    std::string_view restore,
-    std::uint16_t shift = 0);
-
-// Takes `rows` blank rows off the top of the screen, adding nothing to scrollback. The cursor
-// is left at the top.
-[[nodiscard]] std::string shelf_take_blank_rows(std::uint16_t rows);
+    std::string_view restore);
 
 // As `close_shelf`, without knowing where the cursor is: it uses the terminal's saved cursor,
 // for when bash has exited or Ben is ending, so nothing else uses it.
@@ -366,8 +327,7 @@ private:
     [[nodiscard]] std::optional<ShelfLayout> target() const;
     void begin_query(ShelfStep& step, readline::Clock::time_point now);
     void complete(ShelfStep& step, std::optional<CursorPosition> cursor, const ShelfContext& context);
-    void close(ShelfStep& step, std::optional<CursorPosition> cursor, bool at_prompt);
-    void follow(const ScreenMotion& motion);
+    void close(ShelfStep& step, std::optional<CursorPosition> cursor);
     void resize(ShelfStep& step, WindowSize bash_size);
 
     ShelfOutputFilter filter_;
@@ -394,14 +354,6 @@ private:
     // bash's rows, moved there or wrapped by the terminal.
     bool resized_ = false;
     readline::Clock::time_point next_redraw_{};
-    // While drawn: the rows the shelf has pushed bash's content up, and the rows below the
-    // cursor before output scrolls it further.
-    int displaced_ = 0;
-    int slack_ = 0;
-    // After closing: the blank rows left at the top of the screen, while they are sure to be
-    // there, and the rows below the cursor before the screen scrolls them away.
-    int filler_ = 0;
-    int filler_slack_ = 0;
 };
 
 } // namespace ben::shell
