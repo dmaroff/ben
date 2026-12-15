@@ -1162,7 +1162,9 @@ TEST(SetupWrappers, TheTestClassifiesAFixedRequestWithTheChosenModel)
     EXPECT_TRUE(has_header(requests[0], "x-api-key", kNewKey)) << requests[0];
     EXPECT_NE(requests[0].body.find(R"("model":"claude-haiku-5-5")"), std::string::npos) << requests[0];
     // Keys in byte order, no spaces: the exact bytes sent.
-    EXPECT_NE(requests[0].body.find(R"("max_tokens":64,)"), std::string::npos) << requests[0];
+    EXPECT_NE(requests[0].body.find(R"("max_tokens":512,)"), std::string::npos) << requests[0];
+    // The same request as every classification, thinking off for this model included.
+    EXPECT_NE(requests[0].body.find(R"("thinking":{"type":"disabled"})"), std::string::npos) << requests[0];
     EXPECT_NE(
         requests[0].body.find(
             R"("messages":[{"content":[{"text":"list the files in this directory","type":"text"}],"role":"user"}])"),

@@ -118,18 +118,90 @@ TEST(Classification, TheRequestHoldsTheInstructionsAndTheLineExactlyAndNothingEl
     EXPECT_EQ(request.body.find(kKey), std::string::npos) << "the key is only in its header";
 
     // Only these fields (CLS-2): the line, and no fingerprint, history, shell context or
-    // tools; the classification's own small limit (CLS-4, D-55). Keys in byte order, no
-    // spaces: the exact bytes sent.
+    // tools; the classification's own small limit, with thinking off where the model allows it
+    // (CLS-4, D-55). Keys in byte order, no spaces: the exact bytes sent.
     const json expected = {
         {"model", "claude-haiku-5-5"},
-        {"max_tokens", 64},
+        {"max_tokens", 512},
+        {"thinking", {{"type", "disabled"}}},
         {"stream", true},
         {"system", kExpectedInstructions},
         {"output_config", {{"format", {{"type", "json_schema"}, {"schema", expected_schema()}}}}},
         {"messages", json::array({{{"role", "user"}, {"content", json::array({{{"type", "text"}, {"text", line}}})}}})},
     };
     EXPECT_EQ(request.body, expected.dump());
-    EXPECT_EQ(ben::ai::kClassificationMaxTokens, 64U);
+    EXPECT_EQ(ben::ai::kClassificationMaxTokens, 512U);
+}
+
+TEST(Classification, EachKnownModelIsAskedForTheLeastThinkingItAllowsAndNoOtherModelIsUsed)
+{
+    const json disabled = {{"type", "disabled"}};
+    const json between_tools = {{"type", "between_tools"}};
+    // `thinking`, or null for none; and whether `output_config.effort` is "low".
+    struct Case
+    {
+        std::string_view model;
+        json thinking;
+        bool low_effort;
+    };
+    const std::vector<Case> cases = {
+        // Thinking cannot be turned off: the least effort instead.
+        {"claude-fable-5-2", nullptr, true},
+        {"claude-mythos-5-2", nullptr, true},
+        {"claude-fable-5-1", nullptr, true},
+        {"claude-mythos-5-1", nullptr, true},
+        {"claude-fable-5", nullptr, true},
+        {"claude-mythos-5", nullptr, true},
+        {"claude-opus-5-5", nullptr, true},
+        // Claude Sonnet 5.5 refuses `disabled`; `between_tools` is its setting without thinking.
+        {"claude-sonnet-5-5", between_tools, false},
+        {"claude-opus-5", disabled, false},
+        {"claude-opus-4-8", disabled, false},
+        {"claude-opus-4-7", disabled, false},
+        {"claude-opus-4-6", disabled, false},
+        {"claude-opus-4-5", disabled, false},
+        {"claude-sonnet-5", disabled, false},
+        {"claude-sonnet-4-6", disabled, false},
+        {"claude-haiku-5-5", disabled, false},
+        {"claude-haiku-4-5", disabled, false},
+        // A dated ID is its model's.
+        {"claude-opus-4-5-20251101", disabled, false},
+        {"claude-haiku-4-5-20251001", disabled, false},
+        // Whole IDs only: an unknown model, or one that only starts like a known one, gets no
+        // setting, and thinks as it does by default.
+        {"claude-opus-5-9", nullptr, false},
+        {"claude-haiku-5-5-preview", nullptr, false},
+        {"claude-haiku-4-5-2025100", nullptr, false},
+        {"claude-3-5-sonnet-20241022", nullptr, false},
+        {"a-model", nullptr, false},
+    };
+    for (const Case& c : cases)
+    {
+        Sent sent;
+        const AnthropicProvider provider(
+            ApiKey::create(std::string(kKey)), std::string(c.model), ben::ai::kDefaultMaxTokens,
+            std::make_unique<const FakeTransport>(sent, ok(reply_stream(kAssistance))), 120s);
+        ASSERT_TRUE(ask(provider).has_value()) << c.model;
+        ASSERT_EQ(sent.requests.size(), 1U) << c.model;
+        const json body = json::parse(sent.requests[0].body);
+
+        // The configured model, and nothing else changed but these two settings.
+        EXPECT_EQ(body.at("model"), c.model);
+        EXPECT_EQ(body.at("max_tokens"), 512) << c.model;
+        EXPECT_EQ(body.value("thinking", json()), c.thinking) << c.model;
+        const json& output = body.at("output_config");
+        EXPECT_EQ(output.at("format").at("schema"), expected_schema()) << c.model;
+        if (c.low_effort)
+        {
+            EXPECT_EQ(output, (json{{"format", output.at("format")}, {"effort", "low"}})) << c.model;
+        }
+        else
+        {
+            EXPECT_FALSE(output.contains("effort")) << c.model;
+        }
+        const std::size_t extra = (c.thinking.is_null() ? 0U : 1U);
+        EXPECT_EQ(body.size(), 6U + extra) << c.model;
+    }
 }
 
 TEST(Classification, TheLineIsEscapedOnlyWhereJsonRequires)

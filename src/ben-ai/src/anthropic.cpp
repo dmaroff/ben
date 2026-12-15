@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <expected>
 #include <format>
@@ -638,17 +639,16 @@ std::expected<CommandOutcome, std::string> parse_command_reply(std::string_view 
     return success;
 }
 
-// A streaming Messages request body: the model, the limit, the fixed `system` text, the
-// reply's schema and `messages`, nothing more. Text that is not UTF-8 is sent with
-// replacement characters rather than refused.
-std::string messages_body(
+// A streaming Messages request: the model, the limit, the fixed `system` text, the reply's
+// schema and `messages`, nothing more.
+json messages_request(
     std::string_view model,
     std::uint32_t max_tokens,
     std::string_view system,
     const json& schema,
     json messages)
 {
-    const json body = json::object({
+    return json::object({
         {"model", model},
         {"max_tokens", max_tokens},
         {"stream", true},
@@ -656,7 +656,87 @@ std::string messages_body(
         {"output_config", json::object({{"format", json::object({{"type", "json_schema"}, {"schema", schema}})}})},
         {"messages", std::move(messages)},
     });
-    return body.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+// The bytes sent for `request`: keys in byte order, no spaces. Text that is not UTF-8 is sent
+// with replacement characters rather than refused.
+std::string serialized(const json& request)
+{
+    return request.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
+// How a classification request keeps the model's thinking to the least it allows (D-55),
+// without changing the configured model. Thinking counts toward the reply's token limit.
+enum class LeastThinking
+{
+    // A model Ben does not know: nothing is set, and it thinks as it does by default.
+    ModelDefault,
+    // `thinking: {"type": "disabled"}`, accepted by these models at their default effort.
+    Disabled,
+    // `thinking: {"type": "between_tools"}`, Claude Sonnet 5.5's setting without thinking. It
+    // refuses `disabled`.
+    BetweenTools,
+    // `output_config.effort: "low"`, for models whose thinking cannot be turned off.
+    LowEffort,
+};
+
+struct ModelThinking
+{
+    std::string_view model;
+    LeastThinking thinking;
+};
+
+// By whole model ID, so that `claude-opus-5` never matches `claude-opus-5-5`. From Anthropic's
+// documentation of each model's thinking settings (checked December 15, 2026).
+constexpr std::array kLeastThinking = {
+    ModelThinking{.model = "claude-fable-5-2", .thinking = LeastThinking::LowEffort},
+    ModelThinking{.model = "claude-mythos-5-2", .thinking = LeastThinking::LowEffort},
+    ModelThinking{.model = "claude-fable-5-1", .thinking = LeastThinking::LowEffort},
+    ModelThinking{.model = "claude-mythos-5-1", .thinking = LeastThinking::LowEffort},
+    ModelThinking{.model = "claude-fable-5", .thinking = LeastThinking::LowEffort},
+    ModelThinking{.model = "claude-mythos-5", .thinking = LeastThinking::LowEffort},
+    ModelThinking{.model = "claude-opus-5-5", .thinking = LeastThinking::LowEffort},
+    ModelThinking{.model = "claude-opus-5", .thinking = LeastThinking::Disabled},
+    ModelThinking{.model = "claude-opus-4-8", .thinking = LeastThinking::Disabled},
+    ModelThinking{.model = "claude-opus-4-7", .thinking = LeastThinking::Disabled},
+    ModelThinking{.model = "claude-opus-4-6", .thinking = LeastThinking::Disabled},
+    ModelThinking{.model = "claude-opus-4-5", .thinking = LeastThinking::Disabled},
+    ModelThinking{.model = "claude-sonnet-5-5", .thinking = LeastThinking::BetweenTools},
+    ModelThinking{.model = "claude-sonnet-5", .thinking = LeastThinking::Disabled},
+    ModelThinking{.model = "claude-sonnet-4-6", .thinking = LeastThinking::Disabled},
+    ModelThinking{.model = "claude-haiku-5-5", .thinking = LeastThinking::Disabled},
+    ModelThinking{.model = "claude-haiku-4-5", .thinking = LeastThinking::Disabled},
+};
+
+// `model` without a trailing date: `claude-opus-4-5-20251101` is `claude-opus-4-5`.
+std::string_view without_date(std::string_view model)
+{
+    constexpr std::size_t kDateLength = 8;
+    if (model.size() <= kDateLength + 1 || model[model.size() - kDateLength - 1] != '-')
+    {
+        return model;
+    }
+    const std::string_view date = model.substr(model.size() - kDateLength);
+    const bool is_date = std::ranges::all_of(
+        date,
+        [](char c)
+        {
+            return c >= '0' && c <= '9';
+        });
+    return is_date ? model.substr(0, model.size() - kDateLength - 1) : model;
+}
+
+LeastThinking least_thinking(std::string_view model)
+{
+    const std::string_view id = without_date(model);
+    for (const ModelThinking& entry : kLeastThinking)
+    {
+        if (entry.model == id)
+        {
+            return entry.thinking;
+        }
+    }
+    return LeastThinking::ModelDefault;
 }
 
 // The JSON schema of a classification reply (CLS-4): one required field, `classification`,
@@ -718,13 +798,29 @@ std::expected<RequestKind, std::string> parse_classification(std::string_view te
 }
 
 // The body for a classification request (CLS-2): Ben's fixed classification instructions and
-// one user message holding only the submitted line, with the classification reply limit.
+// one user message holding only the submitted line, with the classification reply limit and
+// the least thinking the model allows (D-55).
 std::string classification_body(std::string_view model, const ClassificationRequest& request)
 {
     const json content = json::array({json::object({{"type", "text"}, {"text", request.line()}})});
-    return messages_body(
+    json body = messages_request(
         model, kClassificationMaxTokens, kClassificationInstructions, classification_schema(),
         json::array({json::object({{"role", "user"}, {"content", content}})}));
+    switch (least_thinking(model))
+    {
+        case LeastThinking::ModelDefault:
+            break;
+        case LeastThinking::Disabled:
+            body["thinking"] = json::object({{"type", "disabled"}});
+            break;
+        case LeastThinking::BetweenTools:
+            body["thinking"] = json::object({{"type", "between_tools"}});
+            break;
+        case LeastThinking::LowEffort:
+            body["output_config"]["effort"] = "low";
+            break;
+    }
+    return serialized(body);
 }
 
 // The body for a command request (ASK-3): Ben's fixed command-generation instructions, then
@@ -737,9 +833,9 @@ std::string command_body(std::string_view model, std::uint32_t max_tokens, const
         json::object({{"type", "text"}, {"text", format_fingerprint(request.fingerprint())}}),
         json::object({{"type", "text"}, {"text", request.line()}}),
     });
-    return messages_body(
+    return serialized(messages_request(
         model, max_tokens, kCommandInstructions, command_schema(),
-        json::array({json::object({{"role", "user"}, {"content", content}})}));
+        json::array({json::object({{"role", "user"}, {"content", content}})})));
 }
 
 // The Messages request carrying `body`. The key goes only in its header.

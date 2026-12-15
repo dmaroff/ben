@@ -12,8 +12,10 @@
 // error. Nothing is retried.
 //
 // A classification request (D-50, D-55) holds only the submitted line, as one text block
-// (CLS-2), with at most `kClassificationMaxTokens` reply tokens. Its reply is exactly one of
-// the three classifications (CLS-4).
+// (CLS-2), with at most `kClassificationMaxTokens` reply tokens. It asks for the least thinking
+// the configured model allows: none where thinking can be turned off, otherwise low effort.
+// A model Ben does not know gets no thinking setting. Its reply is exactly one of the three
+// classifications (CLS-4).
 //
 // A command request (D-35) holds two text blocks: the fingerprint's fixed block and the
 // submitted line (ASK-3). Its reply follows the command schema (D-34, AIR-5).
@@ -48,8 +50,8 @@ class Transport;
 inline constexpr std::uint32_t kDefaultMaxTokens = 2048;
 
 // The most tokens a classification reply may use (D-55). The reply is a few tokens of JSON.
-// The model's thinking, where it thinks, counts toward this limit too.
-inline constexpr std::uint32_t kClassificationMaxTokens = 64;
+// The model's thinking, where it still thinks, counts toward this limit too.
+inline constexpr std::uint32_t kClassificationMaxTokens = 512;
 
 // Sends each request to Anthropic and returns the model's answer. A request blocks for up to
 // two minutes, so callers run it on a worker thread. It is safe to call from several
