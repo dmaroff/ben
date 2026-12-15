@@ -286,6 +286,7 @@ std::string ShelfOutputFilter::filter(std::string_view output)
                         column_ = 0;
                         alternate_screen_ = false;
                         origin_mode_ = false;
+                        autowrap_ = true;
                         attributes_.clear();
                         g0_ = g1_ = 'B';
                         shifted_ = false;
@@ -490,6 +491,7 @@ bool ShelfOutputFilter::control_sequence(std::string_view sequence, std::string&
         // DECSTR: a soft reset, of the scrolling region, origin mode and attributes among others.
         erased_ = true;
         origin_mode_ = false;
+        autowrap_ = true;
         attributes_.clear();
         g0_ = g1_ = 'B';
         shifted_ = false;
@@ -509,6 +511,10 @@ bool ShelfOutputFilter::control_sequence(std::string_view sequence, std::string&
                     left = !entering;
                 }
                 alternate_screen_ = entering;
+            }
+            else if (mode == 7)
+            {
+                autowrap_ = final_byte == 'h';
             }
             else if (mode == 6)
             {
@@ -556,28 +562,11 @@ std::string ShelfOutputFilter::restore_state() const
     std::string restore = attributes_;
     restore += std::string("\x1b(") + g0_ + "\x1b)" + g1_;
     restore += shifted_ ? '\x0e' : '\x0f';
+    if (!autowrap_)
+    {
+        restore += "\x1b[?7l";
+    }
     return restore;
-}
-
-std::vector<std::string> shelf_placeholder(ShelfLayout layout, std::uint16_t columns, bool utf8)
-{
-    // One column is left free on every row, so the last character never waits to wrap.
-    const std::size_t width = columns > 1 ? columns - 1U : 0U;
-    std::vector<std::string> lines;
-    std::string rule;
-    for (std::size_t column = 0; column < width; ++column)
-    {
-        rule += utf8 ? "─" : "-";
-    }
-    lines.push_back(rule);
-    for (const std::string_view text :
-         {" Ben AI shelf (preview): requests and replies will appear here.",
-          " F7 closes it. Bash keeps the rows above."})
-    {
-        lines.emplace_back(text.substr(0, std::min(text.size(), width)));
-    }
-    lines.resize(layout.shelf_rows);
-    return lines;
 }
 
 std::string draw_shelf(
@@ -594,6 +583,8 @@ std::string draw_shelf(
         out += "\x1b[r" + cursor_to(screen_rows, 1) + std::string(cursor.row - layout.bash_rows, '\n');
     }
     out += "\x1b[1;" + std::to_string(layout.bash_rows) + "r";
+    // Without autowrap a row wider than it was taken to be is cut, and never scrolls the screen.
+    out += "\x1b[?7l";
     for (std::uint16_t index = 0; index < layout.shelf_rows; ++index)
     {
         // Plain attributes and the ASCII character set, whatever bash's output left.
@@ -603,6 +594,7 @@ std::string draw_shelf(
             out += lines[index];
         }
     }
+    out += "\x1b[?7h";
     out += cursor_to(std::min(cursor.row, layout.bash_rows), cursor.column) + "\x1b[0m";
     out += restore;
     return out;
@@ -912,8 +904,8 @@ void Shelf::complete(ShelfStep& step, std::optional<CursorPosition> cursor, cons
         }
         // While a command runs, the next prompt clears what it left (ARCHITECTURE.md).
         resized_ = resized_ && !context.at_prompt;
-        step.screen += draw_shelf(
-            *layout, size_.rows, shelf_placeholder(*layout, size_.columns, utf8_), place, filter_.restore_state());
+        step.screen +=
+            draw_shelf(*layout, size_.rows, content_(*layout, size_.columns), place, filter_.restore_state());
         open_ = layout;
         filter_.set_bash_rows(layout->bash_rows);
         redraw_wanted_ = false;

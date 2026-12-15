@@ -201,4 +201,23 @@ TEST(BashStartup, TheCompiledScriptIsTheScriptFile)
     EXPECT_EQ(ben::shell::kIntegrationScript, contents);
 }
 
+TEST(SeparatorColors, FollowsTheTerminalsColorsAndKeepsTheTwoApart)
+{
+    const auto colors = [](const std::string& term, const std::string& colorterm, const std::string& no_color)
+    {
+        ben::shell::ChildCommand command;
+        command.environment.insert_or_assign("TERM", term);
+        command.environment.insert_or_assign("COLORTERM", colorterm);
+        command.environment.insert_or_assign("NO_COLOR", no_color);
+        return ben::shell::separator_colors(ben::shell::kDefaultShelfFocusColor, command);
+    };
+    EXPECT_EQ(colors("xterm-256color", "truecolor", "").shelf, "38;2;197;163;68");
+    EXPECT_EQ(colors("xterm-256color", "", "").shelf, "38;5;179");
+    EXPECT_NE(colors("xterm-256color", "", "").bash, "38;5;179");
+    EXPECT_EQ(colors("xterm", "", "").bash, "90");
+    EXPECT_EQ(colors("xterm", "", "").shelf, "33");
+    EXPECT_EQ(colors("xterm-256color", "truecolor", "1").shelf, "");
+    EXPECT_EQ(colors("dumb", "", "").bash, "");
+}
+
 } // namespace

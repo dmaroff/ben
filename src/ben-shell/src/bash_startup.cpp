@@ -78,6 +78,18 @@ std::string hint_style(Rgb color, const ChildCommand& command)
     return "90";
 }
 
+SeparatorColors separator_colors(Rgb focus_color, const ChildCommand& command)
+{
+    constexpr Rgb kGrey{.red = 0x80, .green = 0x80, .blue = 0x80};
+    SeparatorColors colors{.bash = hint_style(kGrey, command), .shelf = hint_style(focus_color, command)};
+    // `hint_style`'s 16-colour answer is grey whatever the colour.
+    if (colors.shelf == "90")
+    {
+        colors.shelf = "33";
+    }
+    return colors;
+}
+
 void bash_environment(ChildCommand& command, const ChatSettings& settings)
 {
     if (settings.provider == ChatProvider::Anthropic)

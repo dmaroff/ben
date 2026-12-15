@@ -21,6 +21,8 @@ add_library(ben-shell STATIC
     src/session_token.cpp
     src/shell_session.cpp
     src/shelf.cpp
+    src/transcript.cpp
+    src/transcript_view.cpp
     src/signal_watcher.cpp
     src/stop_signal.cpp
     src/suggestions.cpp
@@ -94,6 +96,7 @@ add_executable(ben-shell-tests
     tests/suggestions_test.cpp
     tests/request_line_test.cpp
     tests/shelf_test.cpp
+    tests/transcript_test.cpp
 )
 # The tests also cover the private parts, such as the message filter.
 target_include_directories(ben-shell-tests PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)

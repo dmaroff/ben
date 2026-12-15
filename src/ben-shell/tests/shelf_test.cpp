@@ -255,10 +255,10 @@ TEST(ShelfDrawing, UsesAbsoluteMovesOnlyAndPutsTheCursorAndStateBack)
     const std::string drawn =
         ben::shell::draw_shelf(layout, 12, {"rule", "line"}, CursorPosition{.row = 4, .column = 7}, "\x1b[1m");
     EXPECT_EQ(
-        drawn, "\x1b[1;9r"
+        drawn, "\x1b[1;9r\x1b[?7l"
                "\x1b[10;1H\x1b[0m\x1b(B\x0f\x1b[2Krule"
                "\x1b[11;1H\x1b[0m\x1b(B\x0f\x1b[2Kline"
-               "\x1b[12;1H\x1b[0m\x1b(B\x0f\x1b[2K"
+               "\x1b[12;1H\x1b[0m\x1b(B\x0f\x1b[2K\x1b[?7h"
                "\x1b[4;7H\x1b[0m\x1b[1m");
     // Ben never uses the terminal's saved cursor while bash runs: a program may hold it.
     EXPECT_EQ(
@@ -287,23 +287,17 @@ TEST(ShelfDrawing, UsesAbsoluteMovesOnlyAndPutsTheCursorAndStateBack)
                                          "8");
 }
 
-TEST(ShelfDrawing, ThePlaceholderFitsTheWidthWithAColumnToSpare)
-{
-    const std::vector<std::string> lines =
-        ben::shell::shelf_placeholder(ShelfLayout{.shelf_rows = 6, .bash_rows = 18}, 30, false);
-    ASSERT_EQ(lines.size(), 6U);
-    EXPECT_EQ(lines[0], std::string(29, '-'));
-    for (const std::string& line : lines)
-    {
-        EXPECT_LE(line.size(), 29U) << line;
-    }
-}
-
 // The `Shelf` state machine, without a terminal.
 struct ShelfDriver
 {
     ShelfContext context{.size = {.rows = 24, .columns = 80}, .at_prompt = true, .can_draw = true, .now = {}};
-    Shelf shelf{context.size, false};
+    Shelf shelf{
+        context.size, [](ShelfLayout layout, std::uint16_t)
+        {
+            std::vector<std::string> rows(layout.shelf_rows);
+            rows.front() = "Ben AI shelf";
+            return rows;
+        }};
 
     ShelfStep type(std::string keys)
     {
@@ -573,6 +567,15 @@ TEST(Shelf, OutputThatMayScrollUnseenLeavesTheBlankRowsAlone)
         std::ignore = driver.shelf.output(output, driver.context);
         EXPECT_EQ(driver.open(24).screen.find('M'), std::string::npos) << ::testing::PrintToString(output);
     }
+}
+
+TEST(ShelfDrawing, AProgramThatTurnedAutowrapOffGetsItBackOff)
+{
+    ben::shell::ShelfOutputFilter filter;
+    std::ignore = filter.filter("\x1b[?7l");
+    EXPECT_TRUE(filter.restore_state().ends_with("\x1b[?7l"));
+    std::ignore = filter.filter("\x1b[?7h");
+    EXPECT_EQ(filter.restore_state().find("\x1b[?7"), std::string::npos);
 }
 
 } // namespace

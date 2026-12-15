@@ -137,6 +137,8 @@
 #include "suggestions.hpp"
 #include "terminal.hpp"
 #include "toast.hpp"
+#include "transcript.hpp"
+#include "transcript_view.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -434,7 +436,7 @@ public:
     // Turns on the AI shelf, which in S1 shows placeholder text: the focus key at the prompt
     // opens and closes it. Call after `set_charset`, `set_screen_size` and `set_pty_resize`,
     // and before `run`.
-    void enable_shelf();
+    void enable_shelf(ShelfAppearance appearance = {});
 
     // Whether the shelf is drawn, for tests.
     [[nodiscard]] bool shelf_drawn() const
@@ -649,6 +651,11 @@ private:
     // Takes the keys read: the shelf's cursor reply and the focus key are Ben's, the rest go on.
     [[nodiscard]] std::expected<void, IoError> shelf_input(std::string keys);
     std::function<void(WindowSize)> resize_pty_;
+    // The shelf's conversation and where its view is. Simulated until the shelf's phases
+    // connect the AI (S4).
+    Transcript transcript_;
+    TranscriptScroll transcript_scroll_;
+    ShelfAppearance shelf_appearance_;
     std::optional<Shelf> shelf_;
     // Bash has bound the focus key, so Ben may take it.
     bool focus_available_ = false;

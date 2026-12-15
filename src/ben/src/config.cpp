@@ -170,6 +170,7 @@ std::size_t byte_offset(std::string_view text, const std::vector<std::size_t>& s
 // The name of the table of display settings, and of its one setting.
 constexpr std::string_view kAppearanceTable = "appearance";
 constexpr std::string_view kHintColorKey = "hint_color";
+constexpr std::string_view kShelfFocusColorKey = "shelf_focus_color";
 
 // The value of a hexadecimal digit, if it is one.
 std::optional<std::uint8_t> hex_digit(char digit)
@@ -211,33 +212,41 @@ std::optional<ben::shell::Rgb> parse_hex_color(std::string_view text)
     return ben::shell::Rgb{.red = channels[0], .green = channels[1], .blue = channels[2]};
 }
 
-// The `[appearance]` table: only `hint_color`, a quoted `#RRGGBB`.
-std::expected<std::optional<ben::shell::Rgb>, std::string> parse_appearance(const toml::node& node)
+// The colours `[appearance]` may set.
+struct Appearance
+{
+    std::optional<ben::shell::Rgb> hint_color{};
+    std::optional<ben::shell::Rgb> shelf_focus_color{};
+};
+
+// The `[appearance]` table: `hint_color` and `shelf_focus_color`, each a quoted `#RRGGBB`.
+std::expected<Appearance, std::string> parse_appearance(const toml::node& node)
 {
     const toml::table* table = node.as_table();
     if (table == nullptr)
     {
         return std::unexpected(std::format("`{}` must be a table", kAppearanceTable));
     }
-    std::optional<ben::shell::Rgb> hint_color;
+    Appearance appearance;
     for (auto&& [key, value] : *table)
     {
-        if (key.str() != kHintColorKey)
+        if (key.str() != kHintColorKey && key.str() != kShelfFocusColorKey)
         {
             return std::unexpected(
                 std::format(
-                    "unknown setting `{}.{}`. Settings in [{}]: {}", kAppearanceTable, key.str(), kAppearanceTable,
-                    kHintColorKey));
+                    "unknown setting `{}.{}`. Settings in [{}]: {}, {}", kAppearanceTable, key.str(), kAppearanceTable,
+                    kHintColorKey, kShelfFocusColorKey));
         }
         const toml::value<std::string>* text = value.as_string();
-        hint_color = text == nullptr ? std::nullopt : parse_hex_color(text->get());
-        if (!hint_color)
+        const std::optional<ben::shell::Rgb> color = text == nullptr ? std::nullopt : parse_hex_color(text->get());
+        if (!color)
         {
             return std::unexpected(
-                std::format("`{}.{}` must be a quoted colour such as \"#788A9B\"", kAppearanceTable, kHintColorKey));
+                std::format("`{}.{}` must be a quoted colour such as \"#788A9B\"", kAppearanceTable, key.str()));
         }
+        (key.str() == kHintColorKey ? appearance.hint_color : appearance.shelf_focus_color) = color;
     }
-    return hint_color;
+    return appearance;
 }
 
 } // namespace
@@ -487,12 +496,13 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(
         // top-level setting is never put after it.
         if (entry.key == kAppearanceTable)
         {
-            std::expected<std::optional<ben::shell::Rgb>, std::string> appearance = parse_appearance(*entry.node);
+            std::expected<Appearance, std::string> appearance = parse_appearance(*entry.node);
             if (!appearance)
             {
                 return invalid(std::move(appearance.error()));
             }
-            file.hint_color_ = *appearance;
+            file.hint_color_ = appearance->hint_color;
+            file.shelf_focus_color_ = appearance->shelf_focus_color;
             continue;
         }
         const std::optional<Property> property = property_from_name(entry.key);

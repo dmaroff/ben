@@ -206,6 +206,11 @@ public:
     {
         return hint_color_;
     }
+    // `[appearance] shelf_focus_color`, if the file sets it.
+    [[nodiscard]] std::optional<ben::shell::Rgb> shelf_focus_color() const
+    {
+        return shelf_focus_color_;
+    }
 
     // Saves `value`, normalized, for `property`, keeping the rest of the file. A file that
     // does not exist yet also gets `ai-shortcut = "Ctrl+]"`.
@@ -243,6 +248,7 @@ private:
     // Indexed by `Property`.
     std::array<std::optional<Setting>, kAllProperties.size()> settings_;
     std::optional<ben::shell::Rgb> hint_color_;
+    std::optional<ben::shell::Rgb> shelf_focus_color_;
     bool exists_ = false;
 };
 

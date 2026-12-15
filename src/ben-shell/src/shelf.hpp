@@ -1,5 +1,6 @@
-// The AI shelf's terminal layer (ARCHITECTURE.md, "AI shelf"). Private to ben-shell. In S1 it
-// shows placeholder text only, behind `BEN_SHELF_PREVIEW=1`.
+// The AI shelf's terminal layer (ARCHITECTURE.md, "AI shelf"). Private to ben-shell. What the
+// shelf shows comes from its caller (transcript_view.hpp). It is on only behind
+// `BEN_SHELF_PREVIEW`.
 //
 // The shelf is a band of rows across the bottom of the terminal. While it is drawn, bash's PTY
 // has that many rows fewer, and the terminal's scrolling region (DECSTBM) is the rows above it,
@@ -39,9 +40,11 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ben::shell
@@ -220,6 +223,8 @@ private:
     std::size_t column_ = 0;
     bool alternate_screen_ = false;
     bool origin_mode_ = false;
+    // DECAWM, which Ben turns off while it draws.
+    bool autowrap_ = true;
     // SGR sequences since the last reset, in order.
     std::string attributes_;
     // The designations of G0 and G1, and whether G1 is shifted in (SO).
@@ -229,8 +234,9 @@ private:
     char charset_slot_ = '(';
 };
 
-// The shelf's text as it is drawn: one line per row, the first a rule.
-[[nodiscard]] std::vector<std::string> shelf_placeholder(ShelfLayout layout, std::uint16_t columns, bool utf8);
+// The shelf's rows as they are drawn, the separator first, for a layout on a terminal of so
+// many columns. A row may hold SGR sequences, and no other control.
+using ShelfContent = std::function<std::vector<std::string>(ShelfLayout, std::uint16_t columns)>;
 
 // Sets the scrolling region to the bash rows, draws `lines` in the shelf's rows, and puts the
 // cursor back at `cursor` with the state `restore` gives back. A cursor below the bash rows
@@ -306,8 +312,9 @@ struct ShelfContext
 class Shelf
 {
 public:
-    // For a terminal of `size`, which bash's terminal has now. `utf8` chooses the rule.
-    Shelf(WindowSize size, bool utf8) : size_(size), pty_size_(size), utf8_(utf8)
+    // For a terminal of `size`, which bash's terminal has now. `content` is asked for the rows
+    // at each drawing.
+    Shelf(WindowSize size, ShelfContent content) : size_(size), pty_size_(size), content_(std::move(content))
     {
     }
 
@@ -378,7 +385,7 @@ private:
     // The terminal's size, as last seen, and the size bash's terminal was last given.
     WindowSize size_;
     WindowSize pty_size_;
-    bool utf8_ = true;
+    ShelfContent content_;
     bool wanted_ = false;
     // The layout on the screen.
     std::optional<ShelfLayout> open_;

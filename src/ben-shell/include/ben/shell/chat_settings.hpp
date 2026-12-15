@@ -122,6 +122,10 @@ struct Rgb
 // The colour of Ben's prompt mark when the settings file sets none: `#788A9B`.
 inline constexpr Rgb kDefaultHintColor{.red = 0x78, .green = 0x8A, .blue = 0x9B};
 
+// The colour of the shelf's separator while it has focus when the settings file sets none:
+// `#C5A344`, a muted amber.
+inline constexpr Rgb kDefaultShelfFocusColor{.red = 0xC5, .green = 0xA3, .blue = 0x44};
+
 struct ChatSettings
 {
     ChatProvider provider;
@@ -133,6 +137,9 @@ struct ChatSettings
     // Read from the settings file, where it is required (D-39). The initializer only keeps
     // the aggregate complete: no setting is ever filled in from it.
     AiShortcut ai_shortcut = kDefaultAiShortcut;
+    // The colour of the AI shelf's separator while the shelf has focus
+    // (`[appearance] shelf_focus_color`).
+    Rgb shelf_focus_color = kDefaultShelfFocusColor;
 };
 
 // `Anthropic` or `Local`.

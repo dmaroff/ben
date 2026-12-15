@@ -290,7 +290,8 @@ TEST(ConfigFile, ABadAppearanceTableIsReported)
     const fs::path path = dir.path() / kConfigFileName;
     const std::pair<std::string_view, std::string_view> cases[] = {
         {"appearance = \"dark\"", "`appearance` must be a table"},
-        {"[appearance]\ntheme = \"dark\"", "unknown setting `appearance.theme`. Settings in [appearance]: hint_color"},
+        {"[appearance]\ntheme = \"dark\"",
+         "unknown setting `appearance.theme`. Settings in [appearance]: hint_color, shelf_focus_color"},
         {"[appearance]\nhint_color = 0x788A9B", "`appearance.hint_color` must be a quoted colour such as \"#788A9B\""},
         {"[appearance]\nhint_color = \"788A9B\"", "`appearance.hint_color` must be a quoted colour"},
         {"[appearance]\nhint_color = \"#788A9\"", "`appearance.hint_color` must be a quoted colour"},
@@ -806,6 +807,19 @@ TEST(DefaultConfigPath, IsInTheXdgConfigDirectoryOrUnderTheHomeDirectory)
     home.set("");
     config_home.set("/elsewhere/config");
     EXPECT_EQ(default_config_path(), fs::path("/elsewhere/config/ben/settings.toml"));
+}
+
+TEST(ConfigFile, ReadsTheShelfFocusColorBesideTheHintColor)
+{
+    const TestDir dir("shelf-color");
+    const auto path = dir.path() / "settings.toml";
+    write(path, "[appearance]\nshelf_focus_color = \"#112233\"\n");
+    EXPECT_EQ(ConfigFile::load(path)->shelf_focus_color(), (ben::shell::Rgb{.red = 0x11, .green = 0x22, .blue = 0x33}));
+    EXPECT_EQ(ConfigFile::load(path)->hint_color(), std::nullopt);
+    write(path, "[appearance]\nhint_color = \"#112233\"\n");
+    EXPECT_EQ(ConfigFile::load(path)->shelf_focus_color(), std::nullopt);
+    write(path, "[appearance]\nshelf_focus_color = \"amber\"\n");
+    EXPECT_NE(load_error(path).find("`appearance.shelf_focus_color` must be a quoted colour"), std::string::npos);
 }
 
 } // namespace

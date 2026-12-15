@@ -187,6 +187,32 @@ void read_output(int output, EventQueue& events, int stop)
     events.push(event::OutputClosed{});
 }
 
+// A made-up conversation for the shelf's preview, until requests are answered in it (S4). It
+// sends nothing and places nothing.
+void add_sample_conversation(Transcript& transcript)
+{
+    const auto suggestion = [](std::string_view command, std::string_view description)
+    {
+        return Suggestion{.command = CommandLine::create(command).value(), .description = std::string(description)};
+    };
+    const std::uint64_t first = transcript.submit("how do I find the biggest files under this folder?");
+    transcript.resolve(
+        first, AssistantReply{
+                   .text = "du adds up the space each entry uses, and sort puts the biggest at the end.",
+                   .commands = {
+                       suggestion("du -ah . | sort -h | tail", "The biggest files and folders under this one."),
+                       suggestion("find . -type f -size +100M", "Only the files over 100 MiB."),
+                   }});
+    transcript.resolve(transcript.submit("undo my last commit but keep the changes"), Cancelled{});
+    transcript.resolve(transcript.submit("why is the port already in use?"), Failed{.message = "No reply in time."});
+    const std::uint64_t fourth = transcript.submit("show hidden files too");
+    transcript.resolve(
+        fourth,
+        AssistantReply{
+            .text = "", .commands = {suggestion("ls -la", "Every entry, hidden ones included, with its details.")}});
+    transcript.submit("compress the logs folder");
+}
+
 } // namespace
 
 std::jthread start_keyboard_reader(int keyboard, EventQueue& events, int stop)
@@ -261,9 +287,26 @@ void Core::set_session_history(SessionHistory history)
     capture_.emplace(std::string(token_.as_hex()));
 }
 
-void Core::enable_shelf()
+void Core::enable_shelf(ShelfAppearance appearance)
 {
-    shelf_.emplace(screen_size(), charset_ == Charset::Utf8);
+    shelf_appearance_ = std::move(appearance);
+    shelf_appearance_.utf8 = charset_ == Charset::Utf8;
+    shelf_appearance_.keys = "F7 closes";
+    add_sample_conversation(transcript_);
+    // The preview of shelf focus starts at the oldest message, to show the note about newer
+    // ones: the keys that scroll come with focus (S3).
+    if (shelf_appearance_.focus == ShelfFocus::Shelf)
+    {
+        const std::vector<TranscriptRow> rows =
+            layout_transcript(transcript_, screen_size().columns - 1U, shelf_appearance_.utf8);
+        transcript_scroll_.home(rows, kShelfRows - 1);
+    }
+    shelf_.emplace(
+        screen_size(),
+        [this](ShelfLayout layout, std::uint16_t columns)
+        {
+            return render_shelf(transcript_, transcript_scroll_, shelf_appearance_, layout.shelf_rows, columns);
+        });
 }
 
 ShelfContext Core::shelf_context() const

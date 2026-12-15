@@ -10,6 +10,7 @@
 
 #include "ben/shell/chat_settings.hpp"
 #include "child_command.hpp"
+#include "transcript_view.hpp"
 
 #include <filesystem>
 #include <string>
@@ -47,6 +48,11 @@ inline constexpr std::string_view kFocusKeyEnvVar = "BEN_FOCUS_KEY";
 //   - the nearest of the 256 colours, `38;5;N`, if `TERM` names a 256-colour terminal;
 //   - otherwise `90`, the grey of 16-colour terminals.
 [[nodiscard]] std::string hint_style(Rgb color, const ChildCommand& command);
+
+// The SGR parameters of the shelf's separator on the terminal of `command`, as `hint_style`
+// judges it: grey with bash focus, `focus_color` with shelf focus. A 16-colour terminal has
+// its grey and its yellow.
+[[nodiscard]] SeparatorColors separator_colors(Rgb focus_color, const ChildCommand& command);
 
 // Keeps Ben's own settings out of bash's environment. With Anthropic selected, bash does
 // not inherit `ANTHROPIC_API_KEY` either, so programs run in the shell never get an API key

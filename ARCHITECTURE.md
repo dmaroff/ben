@@ -963,7 +963,7 @@ The worker does one step at a time and the core decides the next one, because on
 
 ## AI shelf
 
-**Decided 2026-12-15 (D-58 to D-63); S0 and S1 done, S2 to S7 planned** ([ROADMAP.md](ROADMAP.md#ai-shelf--answers-below-bash-in-the-same-terminal-decided-2026-12-15)). Requirements SHF, TRB-13 to TRB-19 and CFG-11 to CFG-13. The terminal technique was validated by a proof of concept on `dmaroff/master/feature/ai-shelf-poc`, kept as a reference; production code ports it rather than merging that branch. The focus shortcut is F7 by default (D-60), measured in Konsole, VS Code and tmux. It toggles in both directions, and Esc also returns to Bash.
+**Decided 2026-12-15 (D-58 to D-63); S0 to S2 done, S3 to S7 planned** ([ROADMAP.md](ROADMAP.md#ai-shelf--answers-below-bash-in-the-same-terminal-decided-2026-12-15)). Requirements SHF, TRB-13 to TRB-19 and CFG-11 to CFG-13. The terminal technique was validated by a proof of concept on `dmaroff/master/feature/ai-shelf-poc`, kept as a reference; production code ports it rather than merging that branch. The focus shortcut is F7 by default (D-60), measured in Konsole, VS Code and tmux. It toggles in both directions, and Esc also returns to Bash.
 
 ```
  ~/projects $ make                                            ┐
@@ -1016,10 +1016,16 @@ The worker does one step at a time and the core decides the next one, because on
 
 ### The transcript
 
-- A plain value type in `ben-shell`, owned by the core: a list of messages, the session's most recent 1,000 exchanges, with a marker when older ones are removed (SHF-6), each `User`, `Assistant`, `Thinking`, `Error`, `Cancelled`, `Preview` (prepared history) or `Divider` (conversation ended), with the commands of an assistant message kept separately, so they can be selected.
+- A plain value type in `ben-shell`, owned by the core (`transcript.hpp`): a list of exchanges, each a request and its outcome, `Thinking`, `AssistantReply` (text and commands, each a validated `CommandLine` with its description), `Failed` or `Cancelled`, held in a `std::variant`. It keeps the session's most recent 1,000 exchanges and marks that older ones were removed (SHF-6). S5 and S6 add the conversation's divider and the prepared-history preview. It has no knowledge of the terminal.
 - Rendering is a pure function from the transcript, the width, the height and the scroll position to the shelf's rows, so it is tested without a terminal. Requests are right-aligned and replies left-aligned. Wrapping is by display width (`wcwidth`, conservative for unknown characters), reusing the model dialog's `cut_to_width`. All text is sanitized first (SEC-11).
 - Scrolling follows the newest message while the view is at the bottom; otherwise it keeps its position and shows an indicator for newer messages (SHF-8).
 - **Colours.** The separator is neutral grey with Bash focus, and `shelf_focus_color` with shelf focus. The fallback is the prompt mark's, `hint_style`: 24-bit when `COLORTERM` says so, otherwise the nearest of 256 colours (`#C5A344` is colour 179), otherwise a basic colour; with `NO_COLOR` or a dumb terminal, the label alone.
+
+**As built in S2 (2026-12-15).** `transcript_view.hpp` lays the transcript out as rows and keeps the scroll position, with no I/O. Requests wrap to three quarters of the width and stand against the right; replies start a column in; commands keep their spaces. Widths are the C library's `wcwidth` under a `C.UTF-8` locale of its own, an unknown character counting as two columns. A scrolled view is anchored to an exchange and row, so it holds its place when messages arrive or the text rewraps. The newer-messages note is on the separator, which costs no row. Ben turns autowrap off while it draws, so a width it underestimates cuts a row and never scrolls the screen.
+
+Until S4, `BEN_SHELF_PREVIEW=1` shows a made-up conversation, and `BEN_SHELF_PREVIEW=focus` shows it as with shelf focus, at its oldest message. The keys that move the focus and scroll arrive in S3.
+
+**Known limit, VS Code.** The narrowing limit described under S1 is more visible with a conversation: right-aligned rows are long, so more of them wrap, and pieces of the old shelf can stay above the new prompt and reach scrollback. Ben does not erase them, as it cannot tell them from Bash's own lines that rewrapped. No output is lost.
 
 ### Command assistance in the shelf
 

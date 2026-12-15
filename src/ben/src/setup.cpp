@@ -135,6 +135,7 @@ public:
         // A new file is created with the default when setup saves.
         ai_shortcut_ = shortcut ? *ai_shortcut_from(*shortcut) : ben::shell::kDefaultAiShortcut;
         hint_color_ = file->hint_color().value_or(ben::shell::kDefaultHintColor);
+        shelf_focus_color_ = file->shelf_focus_color().value_or(ben::shell::kDefaultShelfFocusColor);
         if (const std::optional<std::string_view> provider = file->get(Property::Provider))
         {
             saved_provider_ = std::string(*provider);
@@ -396,6 +397,7 @@ private:
                     .api_key = *key_,
                     .hint_color = hint_color_,
                     .ai_shortcut = ai_shortcut_,
+                    .shelf_focus_color = shelf_focus_color_,
                 }});
     }
 
@@ -445,6 +447,7 @@ private:
     std::optional<std::string> saved_model_;
     // From the file, which setup does not change.
     ben::shell::Rgb hint_color_ = ben::shell::kDefaultHintColor;
+    ben::shell::Rgb shelf_focus_color_ = ben::shell::kDefaultShelfFocusColor;
     ben::shell::AiShortcut ai_shortcut_ = ben::shell::kDefaultAiShortcut;
 
     std::optional<ben::ai::ApiKey> key_;

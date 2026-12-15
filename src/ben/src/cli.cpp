@@ -265,6 +265,7 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
         .hint_color = file->hint_color().value_or(ben::shell::kDefaultHintColor),
         // Checked when the file was read.
         .ai_shortcut = *ai_shortcut_from(*shortcut),
+        .shelf_focus_color = file->shelf_focus_color().value_or(ben::shell::kDefaultShelfFocusColor),
     };
 }
 

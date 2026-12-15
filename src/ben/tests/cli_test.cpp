@@ -1456,12 +1456,18 @@ public:
         return !then_prompt || wait_until(
                                    [](const std::vector<std::string>& rows)
                                    {
-                                       const auto in_use = std::ranges::find_if(
-                                           rows.rbegin(), rows.rend(),
+                                       // Bash's rows are those above the separator.
+                                       auto above = std::ranges::find_if(
+                                           rows,
                                            [](const std::string& row)
                                            {
-                                               return !row.empty() && !row.contains("\u2500") &&
-                                                      !row.contains(kShelfText) && !row.contains("F7 closes");
+                                               return row.contains(kShelfText);
+                                           });
+                                       const auto in_use = std::find_if(
+                                           std::make_reverse_iterator(above), rows.rend(),
+                                           [](const std::string& row)
+                                           {
+                                               return !row.empty();
                                            });
                                        return in_use != rows.rend() && in_use->ends_with(" $");
                                    });
@@ -1540,7 +1546,7 @@ private:
 // Whether the shelf is drawn below `bash_rows` rows, its rule first, and nothing of it above.
 bool shelf_below(const std::vector<std::string>& rows, std::size_t bash_rows)
 {
-    if (rows.size() < bash_rows + 2 || !rows[bash_rows].starts_with("─") || !rows[bash_rows + 1].contains(kShelfText))
+    if (rows.size() < bash_rows + 2 || !rows[bash_rows].starts_with("─") || !rows[bash_rows].contains(kShelfText))
     {
         return false;
     }
@@ -1733,13 +1739,7 @@ TEST(ShelfInTmux, FullScreenProgramsUseTheRowsAboveAndTheShelfComesBack)
         }
         else
         {
-            for (std::size_t row = 18; row < running.size(); ++row)
-            {
-                const bool shelf_row = running[row].starts_with("─") || running[row].contains(kShelfText) ||
-                                       running[row].contains("F7 closes");
-                EXPECT_TRUE(shelf_row || running[row].empty())
-                    << program.command << " row " << row << ": " << running[row];
-            }
+            EXPECT_TRUE(shelf_below(running, 18)) << program.command << ::testing::PrintToString(running);
         }
         ben.type(program.quit);
         EXPECT_TRUE(ben.wait_until(
@@ -1816,7 +1816,7 @@ TEST(ShelfInTmux, ResizingRedrawsTheShelfAndTooFewRowsGiveThemAllToBash)
     EXPECT_TRUE(ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
-            return shelf_below(rows, 18) && rows[18].size() < 3 * 50;
+            return shelf_below(rows, 18) && rows[18].size() <= 3 * 50;
         }))
         << ::testing::PrintToString(ben.rows());
     ben.press("C-u");
@@ -2051,6 +2051,45 @@ TEST(ShelfInTmux, BensOwnLinesBelowThePromptNeverCostALineOfOutput)
     ben.press("F7");
     ASSERT_TRUE(ben.wait_until(no_shelf));
     EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << ::testing::PrintToString(ben.history());
+}
+
+TEST(ShelfInTmux, TheConversationIsAlignedAndDrawnAgainAtEachWidth)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-conversation");
+    TmuxBen ben(*tmux, dir, true);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    for (int cycle = 0; cycle < 3; ++cycle)
+    {
+        ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
+        const std::vector<std::string> rows = ben.rows();
+        // The newest exchange is at the bottom: its request on the right, its state on the left.
+        EXPECT_TRUE(rows[22].ends_with(std::string(20, ' ') + "compress the logs folder")) << rows[22];
+        EXPECT_EQ(rows[23], " Thinking, please wait...");
+        ben.press("F7");
+        ASSERT_TRUE(ben.wait_until(no_shelf)) << ::testing::PrintToString(ben.rows());
+    }
+    ASSERT_TRUE(open_shelf(ben));
+    ben.resize(50, 24);
+    EXPECT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return shelf_below(rows, 18) && rows[22].ends_with(" compress the logs folder") && rows[22].size() == 49 &&
+                   rows[23] == " Thinking, please wait...";
+        }))
+        << ::testing::PrintToString(ben.rows());
+    // Six rows of a 12-row terminal would leave bash too few: four, and the newest still shows.
+    ben.resize(80, 12);
+    EXPECT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return shelf_below(rows, 8) && rows.size() == 12 && rows[11] == " Thinking, please wait...";
+        }))
+        << ::testing::PrintToString(ben.rows());
 }
 
 } // namespace

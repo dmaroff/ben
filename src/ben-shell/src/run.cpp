@@ -184,7 +184,7 @@ std::expected<bool, std::string> relay(
     const ChatSettings& settings,
     const ModelEditing& editing,
     EventQueue& events,
-    bool shelf)
+    const std::optional<ShelfAppearance>& shelf)
 {
     SessionProvider provider(settings);
     std::expected<PtyWriter, IoError> pty_input = PtyWriter::start(session.master());
@@ -235,7 +235,7 @@ std::expected<bool, std::string> relay(
         });
     if (shelf)
     {
-        core.enable_shelf();
+        core.enable_shelf(*shelf);
     }
     const ProviderShutdown provider_shutdown(provider);
 
@@ -314,8 +314,10 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
     // terminal cannot show it.
     const char* preview = std::getenv("BEN_SHELF_PREVIEW");
     const char* terminal = std::getenv("TERM");
-    const bool shelf = preview != nullptr && std::string_view(preview) == "1" && terminal != nullptr &&
-                       !std::string_view(terminal).empty() && std::string_view(terminal) != "dumb";
+    // `focus` previews the shelf as it looks with focus.
+    const std::string_view mode = preview != nullptr ? preview : "";
+    const bool shelf = (mode == "1" || mode == "focus") && terminal != nullptr && !std::string_view(terminal).empty() &&
+                       std::string_view(terminal) != "dumb";
     const ChildCommand command = bash_command(*script, *pipe, *token_file, settings, shelf);
     // Declared after the session directory, so bash is stopped before the directory is
     // removed.
@@ -356,8 +358,13 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
         std::cerr << "ben: window resizing is unavailable: " << watcher.error().message << std::endl;
     }
 
-    std::expected<bool, std::string> at_line_start =
-        relay(*session, std::move(*token), *pipe, settings, editing, events, shelf);
+    std::expected<bool, std::string> at_line_start = relay(
+        *session, std::move(*token), *pipe, settings, editing, events,
+        shelf ? std::optional(
+                    ShelfAppearance{
+                        .focus = mode == "focus" ? ShelfFocus::Shelf : ShelfFocus::Bash,
+                        .colors = separator_colors(settings.shelf_focus_color, command)})
+              : std::nullopt);
     if (!at_line_start)
     {
         return std::unexpected(at_line_start.error());
