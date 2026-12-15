@@ -21,6 +21,8 @@
 // the key. Bash always replies with what it did (`PlacementMessage`). The expiry, in
 // microseconds since the epoch, is the request's deadline, so a key that reaches bash late
 // changes nothing. See ARCHITECTURE.md, "Placement: Bash performs and acknowledges it".
+// Recall uses the same request as `recall <n> <expiry> <expected> <request>`, where `-`
+// stands for an empty line.
 //
 // A request that times out has already handed its key to bash's input, and Ben cannot take
 // it back. Bash may still act on that key later, and an edit it makes cannot be undone. So
@@ -126,6 +128,19 @@ public:
         const SessionToken& token,
         std::string_view expected,
         const CommandLine& command,
+        const KeySender& keys,
+        Clock::time_point now,
+        Clock::duration timeout);
+
+    // As `start_place`, for recall (AIH-12): places the recalled `request`, or with none the
+    // empty line, over `expected`, which may be empty. Bash forgets the question and the
+    // suggestion it held, so the AI shortcut over a recalled request is a new request. Only a
+    // validated `CommandLine`, or nothing, can be placed (SH-7). The reply arrives through
+    // `handle_placement`.
+    [[nodiscard]] std::expected<void, LineError> start_recall(
+        const SessionToken& token,
+        std::string_view expected,
+        const std::optional<CommandLine>& request,
         const KeySender& keys,
         Clock::time_point now,
         Clock::duration timeout);

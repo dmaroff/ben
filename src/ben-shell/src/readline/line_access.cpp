@@ -101,6 +101,32 @@ std::expected<void, LineError> LineAccess::start_place(
         kReplaceTrigger, keys, now, timeout, true);
 }
 
+std::expected<void, LineError> LineAccess::start_recall(
+    const SessionToken& token,
+    std::string_view expected,
+    const std::optional<CommandLine>& request,
+    const KeySender& keys,
+    Clock::time_point now,
+    Clock::duration timeout)
+{
+    // An empty field would vanish between spaces, so `-` stands for it.
+    const auto field = [](std::string_view text)
+    {
+        return text.empty() ? std::string("-") : encode_hex(text);
+    };
+    const auto expiry = std::chrono::duration_cast<std::chrono::microseconds>(
+        (std::chrono::system_clock::now() + timeout).time_since_epoch());
+    const std::string fields = std::to_string(expiry.count()) + " " + field(expected) + " " +
+                               field(request ? request->text() : std::string_view{});
+    return start(
+        token,
+        [&fields](std::uint64_t number)
+        {
+            return "recall " + std::to_string(number) + " " + fields;
+        },
+        kReplaceTrigger, keys, now, timeout, true);
+}
+
 std::optional<PlacementMessage> LineAccess::handle_placement(const AuthenticatedPayload& payload, Clock::time_point now)
 {
     check_timeout(now);

@@ -428,6 +428,7 @@ Ben validates every reply itself, because the content is untrusted and a schema 
 - It always replies with the outcome and the line as it leaves it: `placement;request=<n>;outcome=<o>;mode=<emacs|vi>;line=<hex>;point=<n>`, where the outcome is `placed`, `used`, `invalid`, `expired`, `typing` or `changed`. Ben shows the indicator only after an acknowledgement that the command was placed.
 - Before sending, Ben requires `AtPrompt`, no `start` since the request was confirmed, no line request pending, and line requests not suspended.
 - No reply in time is reported as `Placement not confirmed`, nothing is retried, and line requests are suspended for the session, as they are today.
+- **Recall (P4, implemented).** `recall <n> <expiry> <expected line> <request>` is the same request for recall (AIH-12): the same handler, checks and reply, except that `-` stands for an empty expected line or an empty result, and that a placed recall forgets the question and the suggestion instead of recording them, so the AI shortcut over a recalled request is a new request, never a toggle. `place` still refuses `-`, so no suggestion is placed over or as an empty line. Ben builds the request only from a `CommandLine`, or from nothing for the empty line (`LineAccess::start_recall`).
 
 This answers the late-edit limitation of [Readline line access](#readline-line-access): a late trigger finds an expired request, a served number or a different line, and changes nothing.
 
@@ -766,6 +767,14 @@ The worker does one step at a time and the core decides the next one, because on
 - **Execution keys (D-54).** Enter, Ctrl+J and, in emacs, Ctrl+O are discarded during recall, as D-28 treats them, with a reminder beneath the prompt naming the AI shortcut (`Press Ctrl+] to ask Ben`).
 - **Esc (D-54).** In emacs mode Esc ends recall and restores the line that existed before recall began, which is empty; nothing typed is lost. In vi modes Esc keeps its meaning.
 - Recalled text is placed as a `CommandLine`, so a stored request that is not one (it was refused at submission) is skipped. Nothing is added to Bash's history.
+- **Implemented (P4).** In `Core` (`src/ben-shell/src/event_loop.hpp`), through the `recall` request above. Choices made in implementation:
+  - With no request to recall, the shortcut on an empty line rings the bell and shows `No requests to recall yet.`
+  - Ctrl+Up on the oldest request rings the bell and keeps the line, as Bash's own Up does at the start of its history.
+  - The reminder is drawn only while the cursor is still at the end of the line, where bash left it; once a movement key has been forwarded, the row below may be part of the line, so only the bell rings. A read holding an execution key outside a paste is discarded whole, as D-28 discards it.
+  - Keys typed while a recall placement awaits bash are discarded with the bell, never silently (AIH-11).
+  - The bytes typed behind the shortcut while bash confirms it are dropped, as for a request (ASK-6).
+  - Recall, its keys and the placements write nothing to AI History; the shortcut over a recalled request records a new request, as any request.
+  - Tests (TEST-51): real bash in emacs, vi insert and vi command mode, with a recording provider; `tmux` and terminals that take Ctrl+Up and Ctrl+Down are left to the manual checks of P8.
 
 ### RequestClassifier (D-50)
 

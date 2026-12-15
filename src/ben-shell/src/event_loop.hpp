@@ -86,6 +86,22 @@
 // after cycling the toggle brings back the one selected, and suggestion mode resumes with it. Any other line is a new
 // request, whose reply replaces the suggestions. Up and Down are always bash's own.
 //
+// Recall (AIH-5 to AIH-12, D-47, D-54). The AI shortcut on an exactly empty line sends no
+// request: the core reads the session's distinct requests, newest first, from AI History and
+// asks bash to place the newest over the empty line (`LineAccess::start_recall`), as a
+// placement is made: conditionally, acknowledged, and never run. Bash forgets the question and
+// the suggestion it held, so the shortcut over a recalled request submits it as a new request.
+// Once placed, recall mode: Ctrl+Up and Ctrl+Down, each alone in a read at the prompt outside
+// a paste, place the next older or newer request over the one shown; Ctrl+Down on the newest
+// places the empty line and ends recall. Enter, Ctrl+J and, in emacs, Ctrl+O are discarded, the
+// whole read as D-28 does, and `Press Ctrl+] to ask Ben` (with the configured shortcut) is
+// shown below the line while the cursor is still at its end, or only the bell otherwise, as
+// the row below may then be part of the line. In emacs mode Esc places the empty line, the line
+// before recall began, and ends recall; in vi modes it is forwarded. Keys that only move the
+// cursor keep recall; any other key ends it, keeping the text, and is forwarded. A prompt or a
+// command start ends it too. Keys typed while a recall placement awaits bash are discarded
+// with the bell. Recall writes nothing to AI History or to Bash's history.
+//
 // Cancelling is immediate and does not wait for the provider. The request's worker is asked
 // to stop, which ends its network transfer soon after where it can, and is set aside; its
 // reply, whenever it comes, is not for the pending request and is ignored, and the worker is
@@ -439,6 +455,13 @@ public:
         return placing_;
     }
 
+    // Whether recall mode is on: a recalled request is on the line, placed by bash, and only
+    // keys that move the cursor have been typed since.
+    [[nodiscard]] bool recalling() const
+    {
+        return recall_ && recall_->active;
+    }
+
     // How the last placement ended, if one has.
     [[nodiscard]] const std::optional<PlacementOutcome>& placement_outcome() const
     {
@@ -491,6 +514,20 @@ private:
         bool type_out);
     // Places the next or previous suggestion over the selected one (SUG-4).
     [[nodiscard]] std::expected<void, IoError> cycle(CycleDirection direction);
+    // Starts recall over the empty line with the newest request, or says there is none (AIH-5).
+    [[nodiscard]] std::expected<void, IoError> start_recall();
+    // Places the older or newer request over the one shown, or the empty line past the newest
+    // (AIH-6).
+    [[nodiscard]] std::expected<void, IoError> browse_recall(CycleDirection direction);
+    // Sends the conditional placement of recalled request `target`, or of the empty line, over
+    // `expected`. If it cannot be sent, ends recall, rings the bell and shows why.
+    [[nodiscard]] std::expected<void, IoError> place_recalled(
+        std::optional<std::size_t> target,
+        std::string_view expected);
+    // Ends the pending recall placement with bash's reply.
+    [[nodiscard]] std::expected<void, IoError> handle_recall_placement(
+        const readline::PlacementMessage& reply,
+        std::optional<std::size_t> target);
     // Draws the suggestion indicator when it is wanted and not drawn, or at a new width, and
     // removes it when it is drawn and no longer wanted.
     [[nodiscard]] std::expected<void, IoError> update_indicator();
@@ -512,13 +549,17 @@ private:
     // line, before any.
     [[nodiscard]] readline::EditingMode editing_mode() const
     {
-        return suggestions_ ? suggestions_->mode : readline::EditingMode::Emacs;
+        if (suggestions_)
+        {
+            return suggestions_->mode;
+        }
+        return recall_ ? recall_->mode : readline::EditingMode::Emacs;
     }
     // Whether the thinking line is wanted: a request or its first placement is pending, not a
-    // cycle.
+    // cycle or a recall.
     [[nodiscard]] bool thinking() const
     {
-        return pending_ask_ || (placing_ && !cycling_to_);
+        return pending_ask_ || (placing_ && !cycling_to_ && !recalling_);
     }
     // The terminal's size, as `set_screen_size` decides.
     [[nodiscard]] WindowSize screen_size() const;
@@ -630,6 +671,30 @@ private:
     std::optional<SuggestionState> suggestions_;
     // The suggestion a cycle is placing, until bash replies. Empty for the first placement.
     std::optional<std::size_t> cycling_to_;
+    // Recall (AIH-5 to AIH-12): the requests to browse, from its start until it ends.
+    struct RecallState
+    {
+        // The session's distinct requests that pass `CommandLine`, newest first (AIH-7).
+        std::vector<CommandLine> requests;
+        // The one on the line.
+        std::size_t shown = 0;
+        // Recall mode: the shown request is on the line, placed by bash, and only keys that
+        // move the cursor have been typed since. Only then do Ben's recall keys act.
+        bool active = false;
+        // No key has been forwarded since bash left the cursor at the end of the line, so the
+        // row below is free for the reminder.
+        bool cursor_at_end = false;
+        // The editing mode bash reported with the last placement.
+        readline::EditingMode mode = readline::EditingMode::Emacs;
+    };
+    std::optional<RecallState> recall_;
+    // A recall placement awaiting bash's reply, and what it places: a request, or the empty
+    // line when `target` is empty.
+    struct RecallPlacement
+    {
+        std::optional<std::size_t> target;
+    };
+    std::optional<RecallPlacement> recalling_;
     // Esc in emacs sent the ask sequence for bash's toggle: until bash says `toggled` or
     // `declined`, a prompt or a command start, or this deadline, keys are discarded (D-28).
     std::optional<readline::Clock::time_point> escape_toggle_until_;

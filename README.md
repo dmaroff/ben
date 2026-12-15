@@ -71,12 +71,12 @@ Cancelling before sending sends nothing. If sending has started, the provider ma
 | Changing the model while Ben runs | Implemented: `Alt+M` at the Bash prompt shows the current provider and model, and lets you choose another. See [Changing the model](#changing-the-model) |
 | Bash running inside Ben, with resizing and full-screen programs | Implemented: `ben` checks its settings, then starts Bash in a pseudo-terminal. Typing `ben` inside Ben is refused with `ben: Nested Ben sessions are not supported.`; `ben get`, `ben set`, `ben fingerprint` and `ben --help` still work there |
 | Reading and replacing the shell's command line | Implemented inside the shell session (authenticated with a per-session token); not used yet, because placing a command is off |
-| Local session database | Implemented, not yet connected |
+| Local session database | Implemented, in memory: holds the requests you make in the session (AI History) |
 | Local text embeddings | Implemented, not yet connected |
-| Session history: your earlier requests recalled with `Ctrl+]` on an empty line, and the commands you run with their output, kept in memory | Planned |
+| Session history: your earlier requests recalled with `Ctrl+]` on an empty line, and the commands you run with their output, kept in memory | In progress: `Ctrl+]` on an empty line brings back your most recent request of the session, never run and never sent. `Ctrl+Up` shows older ones and `Ctrl+Down` newer ones, each once; `Ctrl+Down` past the newest, or `Esc` in emacs mode, empties the line again. `Ctrl+]` sends the request shown; Enter does nothing and says `Press Ctrl+] to ask Ben`; any edit makes the line yours. Commands you run are not recorded yet |
 | Commands from plain words with `Ctrl+]`, placed on the command line, `Ctrl+Up` and `Ctrl+Down` to cycle | In progress: `Ctrl+]`, or the key you chose, sends the line and the fingerprint, and Ben checks the reply. `Thinking, please wait...` shows beneath the prompt meanwhile, and `Esc` or `Ctrl+]` cancels. The best command replaces your request on the line, typed out in about half a second, never run; `Suggestion 1 of 3 · Ctrl+↑/↓ to cycle` beneath it, and `Ctrl+Up` and `Ctrl+Down` show the others at once, without a new request. `Ctrl+]` switches between the command shown and your request; an Enter typed before the command is back on the line is ignored, with the bell, and so is `Ctrl+O` in emacs mode. Keys you have bound yourself to run the line are not recognized. When no command can be offered, the bell rings and a short status beneath the prompt says why, for example that the command was split over several lines; Ben never shows a command it rejected. `Ctrl+]` at a `>` continuation prompt does nothing |
 | AI integration | Implemented: Anthropic, used by Ben Setup and the AI shortcut |
-| Chat preview | Ben's earlier, separate chat screen. No key opens it, and it is to be removed. See [The Chat preview (removed)](#the-chat-preview-removed) |
+| Chat preview | Removed. See [The Chat preview (removed)](#the-chat-preview-removed) |
 | Troubleshooting with your session history, with Send, Review and Cancel | Planned |
 | Scripts | Deferred |
 | Windows and macOS support | Planned |
@@ -161,7 +161,7 @@ While a program is running, every one of these keys goes to the program. If you 
 
 ## The Chat preview (removed)
 
-The Chat preview was Ben's first way of asking questions, on a separate screen. Ben has chosen a different direction, commands on the Bash line, and has no conversations. No key opens the preview any more: `Ctrl+]` is the AI shortcut, and `BEN_CHAT_PREVIEW` does nothing. Its code is to be removed in the Session History milestone.
+The Chat preview was Ben's first way of asking questions, on a separate screen. Ben has chosen a different direction, commands on the Bash line, and has no conversations. No key opens the preview any more: `Ctrl+]` is the AI shortcut, and `BEN_CHAT_PREVIEW` does nothing. Its code was removed in the Session History milestone.
 
 ## Documentation
 

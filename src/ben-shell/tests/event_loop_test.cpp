@@ -1267,8 +1267,8 @@ TEST(AskCore, KeysTypedWhileTheRequestIsPendingAreDiscardedEnterIncluded)
 TEST(AskCore, ALineThatCannotBeSentRingsTheBellAndSendsNothing)
 {
     const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    // An exactly empty line starts recall instead (ASK-4, AIH-5).
     const std::pair<std::string, RequestLineError> lines[] = {
-        {"", RequestLineError::Blank},
         {"   ", RequestLineError::Blank},
         {std::string(kMaxRequestCharacters + 1, 'a'), RequestLineError::TooLong},
         {"ls \xff", RequestLineError::InvalidUtf8},
@@ -2701,10 +2701,12 @@ TEST(SuggestionCore, ANewRequestReplacesTheSuggestions)
 class AskSession
 {
 public:
+    // `history`: requests already in AI History, oldest first.
     explicit AskSession(
         const ai::Provider& provider,
         const std::optional<std::string>& bashrc = std::nullopt,
-        AiShortcut shortcut = AiShortcut::CtrlSpace)
+        AiShortcut shortcut = AiShortcut::CtrlSpace,
+        const std::vector<std::string>& history = {})
         : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(support::make_home(dir_, bashrc))
     {
         enlarge(screen_);
@@ -2721,12 +2723,20 @@ public:
         session_.emplace(ShellSession::spawn(WindowSize{.rows = 24, .columns = 80}, command).value());
         output_ = start_output_reader(session_->master(), events_, stop_.descriptor());
         core_ = std::jthread(
-            [this, &provider, shortcut, token = std::move(token),
+            [this, &provider, shortcut, history, token = std::move(token),
              pty = PtyWriter::start(session_->master()).value()]() mutable
             {
                 {
                     Core core(std::move(pty), screen_.write_end.get(), std::move(token), readline::LineAccess(fifo_));
                     core.set_assistant(Assistant{.provider = &provider, .replies = events_});
+                    SessionHistory requests = SessionHistory::open().value();
+                    for (const std::string& request : history)
+                    {
+                        const std::optional<std::int64_t> id =
+                            requests.request_submitted(request, ai::reply_source::LocalStandIn{});
+                        requests.request_ended(id.value(), RequestEnd{.status = RequestEnd::Status::Unable});
+                    }
+                    core.set_session_history(std::move(requests));
                     core.set_ai_shortcut(shortcut);
                     core.set_screen_size(
                         [this]
@@ -2737,6 +2747,7 @@ public:
                     ask_outcome_ = core.ask_outcome();
                     ask_conflict_ = core.ask_conflict();
                     placement_outcome_ = core.placement_outcome();
+                    recalled_after_ = core.session_history()->recall();
                     events_.close();
                 }
                 finished_ = true;
@@ -2823,6 +2834,11 @@ public:
     {
         return placement_outcome_;
     }
+    // What recall would list once the core has finished, newest first.
+    [[nodiscard]] const std::vector<std::string>& recalled_after() const
+    {
+        return recalled_after_;
+    }
 
 private:
     SessionDir dir_;
@@ -2838,6 +2854,7 @@ private:
     std::optional<AskOutcome> ask_outcome_;
     bool ask_conflict_ = false;
     std::optional<PlacementOutcome> placement_outcome_;
+    std::vector<std::string> recalled_after_;
     std::atomic<WindowSize> size_ = WindowSize{.rows = 24, .columns = 80};
     std::atomic<bool> finished_ = false;
     // Declared last, so both threads are joined before the members they use are destroyed.
@@ -3063,13 +3080,21 @@ TEST(AskWithBash, ALineThatCannotBeSentIsKeptAndNothingIsSent)
             std::optional<AskOutcome>(ask_outcome::Refused{.error = RequestLineError::ProhibitedCharacter}));
     }
     {
-        // Nothing typed.
+        // Only spaces.
         AskSession session(provider);
-        session.type("\0"s);
+        session.type("   \0"s);
         ASSERT_TRUE(session.wait_for(kBell));
         session.finish();
         EXPECT_EQ(
             session.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Refused{.error = RequestLineError::Blank}));
+    }
+    {
+        // Nothing typed, and nothing to recall yet (AIH-5).
+        AskSession session(provider);
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for("No requests to recall yet.")) << session.shown();
+        session.finish();
+        EXPECT_EQ(session.ask_outcome(), std::nullopt);
     }
     EXPECT_TRUE(provider.requests().empty());
 }
@@ -3757,6 +3782,217 @@ TEST(AskWithBash, EscapeInEmacsPutsTheQuestionBackAndTheShortcutTheSelectedComma
     EXPECT_TRUE(session.enter_until(kSecondRan));
     session.finish();
     EXPECT_EQ(provider.requests().size(), 1U);
+}
+
+// Recall with real bash in every keymap (AIH-5 to AIH-12, D-47, D-54, TEST-51). Under `tmux`, and
+// in terminals that take Ctrl+Up and Ctrl+Down, recall is checked by hand (P8).
+
+// Requests in AI History. Each displays a marker when run that its typed text does not, and
+// they start differently, so readline draws each whole.
+constexpr std::string_view kOldest = "echo old\"\"est-request";
+constexpr std::string_view kOldestRan = "oldest-request\r\n";
+constexpr std::string_view kNewest = "printf '%s\\n' new\"\"est-request";
+constexpr std::string_view kNewestRan = "newest-request\r\n";
+
+// AI History, oldest first: `kNewest` twice, which recall shows once, at its most recent
+// (AIH-7), and a request that is not a `CommandLine`, which recall skips (AIH-12). Recall
+// lists `kNewest`, then `kOldest`.
+std::vector<std::string> recall_history()
+{
+    return {std::string(kNewest), std::string(kOldest), "echo bad\tline", std::string(kNewest)};
+}
+
+// The reminder that Enter shows during recall, with the sessions' shortcut, Ctrl+Space.
+constexpr std::string_view kReminder = "Press Ctrl+Space to ask Ben";
+
+// Types `keymap.after_placement` on the empty line, then the AI shortcut, and waits until
+// bash shows the newest request.
+void start_recall_in(AskSession& session, const Keymap& keymap)
+{
+    if (!keymap.after_placement.empty())
+    {
+        session.type(keymap.after_placement);
+        // Past readline's key sequence timeout, so Escape is not taken as Meta.
+        session.watch(800ms);
+    }
+    const std::size_t before = session.shown().size();
+    session.type("\0"s);
+    ASSERT_TRUE(session.wait_for(kNewest, before))
+        << keymap.name << ": " << ::testing::PrintToString(session.shown().substr(before));
+    session.watch(200ms);
+}
+
+// Types `key` and waits until bash shows `line`.
+void browse_in(AskSession& session, std::string_view key, std::string_view line, const char* name)
+{
+    const std::size_t before = session.shown().size();
+    session.type(key);
+    ASSERT_TRUE(session.wait_for(line, before))
+        << name << ": " << ::testing::PrintToString(session.shown().substr(before));
+    session.watch(200ms);
+}
+
+// The requests recall lists, newest first.
+std::vector<std::string> recall_list()
+{
+    return {std::string(kNewest), "echo bad\tline", std::string(kOldest)};
+}
+
+TEST(RecallWithBash, TheShortcutOnAnEmptyLineRecallsAndCtrlUpAndDownBrowseInEveryKeymap)
+{
+    for (const Keymap& keymap : kKeymaps)
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc), AiShortcut::CtrlSpace, recall_history());
+        start_recall_in(session, keymap);
+        // Moving the cursor keeps recall.
+        session.type("\x1b[D");
+        session.watch(200ms);
+        browse_in(session, kPrevious, kOldest, keymap.name);
+        // Nothing is older: the bell, and the line stays.
+        std::size_t before = session.shown().size();
+        session.type(kPrevious);
+        ASSERT_TRUE(session.wait_for(kBell, before)) << keymap.name;
+        session.watch(200ms);
+        browse_in(session, kNext, kNewest, keymap.name);
+        // Past the newest, the empty line: recall has ended, and Enter runs nothing.
+        before = session.shown().size();
+        session.type(kNext);
+        session.watch(300ms);
+        session.type("\r");
+        session.watch(kRunWait);
+        EXPECT_EQ(session.shown().find(kReminder, before), std::string::npos) << keymap.name;
+        session.finish();
+        EXPECT_TRUE(provider.requests().empty()) << keymap.name << ": recall sends nothing (AIH-5)";
+        EXPECT_EQ(session.shown().find(kNewestRan), std::string::npos) << keymap.name;
+        EXPECT_EQ(session.shown().find(kOldestRan), std::string::npos) << keymap.name;
+        EXPECT_EQ(session.recalled_after(), recall_list()) << keymap.name << ": recall records nothing";
+    }
+}
+
+TEST(RecallWithBash, EnterCtrlJAndCtrlORunNothingAndTheShortcutSubmitsInEveryKeymap)
+{
+    for (const Keymap& keymap : kKeymaps)
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc), AiShortcut::CtrlSpace, recall_history());
+        start_recall_in(session, keymap);
+        browse_in(session, kPrevious, kOldest, keymap.name);
+        std::vector<std::string_view> keys = {"\r", "\n"};
+        if (std::string_view(keymap.name) == "emacs")
+        {
+            keys.emplace_back("\x0f");
+        }
+        for (const std::string_view key : keys)
+        {
+            const std::size_t before = session.shown().size();
+            session.type(key);
+            ASSERT_TRUE(session.wait_for(kReminder, before))
+                << keymap.name << " " << ::testing::PrintToString(key) << ": "
+                << ::testing::PrintToString(session.shown().substr(before));
+            session.watch(200ms);
+        }
+        // The shortcut submits the recalled request as a new request (AIH-8).
+        const std::size_t before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(provider.wait_for_requests(1)) << keymap.name;
+        ASSERT_TRUE(session.wait_for(kSuggested, before)) << keymap.name;
+        session.finish();
+        EXPECT_EQ(provider.requests().front().line(), kOldest) << keymap.name;
+        EXPECT_EQ(session.shown().find(kOldestRan), std::string::npos) << keymap.name;
+        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name;
+        EXPECT_EQ(session.recalled_after().front(), kOldest) << keymap.name << ": recorded as the newest";
+    }
+}
+
+TEST(RecallWithBash, AnEditEndsRecallAndKeepsTheText)
+{
+    for (const Keymap& keymap : {kKeymaps[0], kKeymaps[1]})
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc), AiShortcut::CtrlSpace, recall_history());
+        start_recall_in(session, keymap);
+        session.type("; echo edi\"\"ted");
+        ASSERT_TRUE(session.wait_for("edi\"\"ted")) << keymap.name;
+        session.watch(200ms);
+        // Ctrl+Up now reaches bash, which by default does nothing with it.
+        const std::size_t before = session.shown().size();
+        session.type(kPrevious);
+        session.watch(300ms);
+        EXPECT_EQ(session.shown().find(kOldest, before), std::string::npos) << keymap.name;
+        // Enter is the user's again: it runs the edited line.
+        EXPECT_TRUE(session.enter_until("edited\r\n")) << keymap.name;
+        session.finish();
+        EXPECT_NE(session.shown().find(kNewestRan), std::string::npos) << keymap.name;
+        EXPECT_TRUE(provider.requests().empty()) << keymap.name;
+    }
+}
+
+TEST(RecallWithBash, EscapeInEmacsRestoresTheEmptyLine)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, "set -o emacs\n", AiShortcut::CtrlSpace, recall_history());
+    start_recall_in(session, kKeymaps[0]);
+    browse_in(session, kPrevious, kOldest, "emacs");
+    session.type("\x1b");
+    // Past readline's key sequence timeout: nothing of Escape reached readline as a prefix.
+    session.watch(800ms);
+    // A recalled text left on the line would come before what is typed now.
+    session.type("echo \"[e\"\"nd]\"\r");
+    EXPECT_TRUE(session.wait_for("\r[end]\r\n")) << ::testing::PrintToString(session.shown());
+    session.finish();
+    EXPECT_EQ(session.shown().find(kOldestRan), std::string::npos);
+    EXPECT_TRUE(provider.requests().empty());
+}
+
+TEST(RecallWithBash, EscapeInViKeepsItsMeaningAndRecall)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, "set -o vi\n", AiShortcut::CtrlSpace, recall_history());
+    start_recall_in(session, kKeymaps[1]);
+    // Escape enters vi command mode, as always.
+    session.type("\x1b");
+    session.watch(800ms);
+    browse_in(session, kPrevious, kOldest, "vi");
+    const std::size_t before = session.shown().size();
+    session.type("\r");
+    EXPECT_TRUE(session.wait_for(kReminder, before));
+    session.finish();
+    EXPECT_EQ(session.shown().find(kOldestRan), std::string::npos);
+    EXPECT_TRUE(provider.requests().empty());
+}
+
+TEST(RecallWithBash, UpAndDownStayBashsHistoryAndRecallNeverEntersIt)
+{
+    for (const Keymap& keymap : {kKeymaps[0], kKeymaps[1]})
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, std::string(keymap.bashrc), AiShortcut::CtrlSpace, recall_history());
+        session.type("echo bash-hi\"\"story\r");
+        ASSERT_TRUE(session.wait_for("bash-history\r\n")) << keymap.name;
+        start_recall_in(session, keymap);
+        // Up ends recall, and is bash's own.
+        browse_in(session, "\x1b[A", "bash-hi\"\"story", keymap.name);
+        ASSERT_TRUE(session.enter_until("bash-history\r\n")) << keymap.name;
+        session.type("echo \"[$(history | grep -c 'est-req''uest')]\"\r");
+        EXPECT_TRUE(session.wait_for("[0]")) << keymap.name << ": " << session.shown();
+        session.finish();
+        EXPECT_TRUE(provider.requests().empty()) << keymap.name;
+        EXPECT_EQ(session.shown().find(kNewestRan), std::string::npos) << keymap.name;
+    }
+}
+
+TEST(RecallWithBash, BrowsingWorksAfterAResize)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, "set -o emacs\n", AiShortcut::CtrlSpace, recall_history());
+    start_recall_in(session, kKeymaps[0]);
+    session.resize(WindowSize{.rows = 30, .columns = 100});
+    session.watch(300ms);
+    browse_in(session, kPrevious, kOldest, "emacs");
+    browse_in(session, kNext, kNewest, "emacs");
+    session.finish();
+    EXPECT_TRUE(provider.requests().empty());
 }
 
 } // namespace

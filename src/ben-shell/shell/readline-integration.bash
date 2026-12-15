@@ -22,6 +22,7 @@
 #   <token> read <request>
 #   <token> replace <request> <hex>
 #   <token> place <request> <expiry> <expected hex> <command hex>
+#   <token> recall <request> <expiry> <expected hex or -> <request hex or ->
 # Each key takes the most recent command in the pipe, and acts only if it carries the
 # session token and matches the key. Replies are bash line messages that start with the
 # token and repeat the request number; a placement's reply also says what was done.
@@ -183,7 +184,8 @@ __ben_send_line() {
 
 # The replace key: `replace` replaces the line unconditionally, then sends the new line back
 # so Ben can check the result (not used by the running application); `place` places a
-# suggestion only if the line is still what Ben expects (below).
+# suggestion, and `recall` a recalled request, only if the line is still what Ben expects
+# (below).
 __ben_replace_line() {
     local -
     # Automatic export (set -a) would export the placement's state.
@@ -191,8 +193,8 @@ __ben_replace_line() {
     local token kind request hex line
     __ben_read_latest_command
     __ben_is_authentic "$token" || return
-    if [ "$kind" = place ]; then
-        __ben_place "$request" "$hex"
+    if [ "$kind" = place ] || [ "$kind" = recall ]; then
+        __ben_place "$request" "$hex" "$kind"
         return
     fi
     [ "$kind" = replace ] || return
@@ -244,8 +246,15 @@ __ben_now_microseconds() {
 #   `placement;request=<n>;outcome=<o>;mode=<emacs|vi>;line=<hex>;point=<n>`
 # where the outcome is placed, used, invalid, expired, typing or changed. A placement over the
 # last suggestion, when cycling, keeps the question.
+#
+# With $3 `recall` (AIH-12, D-47), the same checks and reply place a recalled request, or the
+# empty line, and `-` stands for an empty expected line or an empty result. A recalled
+# request is the user's own text, not a suggestion: the question and the suggestion are
+# forgotten, so the AI shortcut over it is a new request, never a toggle.
 __ben_place() {
-    local request=$1 expiry expected command decoded now outcome=placed mode=emacs hex point
+    local request=$1 kind=${3-place} expiry expected command decoded now outcome=placed mode=emacs hex point
+    local field='[0-9a-f]+'
+    [[ $kind == recall ]] && field='-|[0-9a-f]+'
     [[ $request =~ ^[0-9]{1,18}$ ]] || return
     [[ -o vi ]] && mode=vi
     if (( 10#$request <= __ben_last_place )); then
@@ -253,8 +262,8 @@ __ben_place() {
     else
         __ben_last_place=$(( 10#$request ))
         # The fields are copied before __ben_decode_hex, whose own match replaces BASH_REMATCH.
-        if [[ $2 =~ ^([0-9]{1,18})\ ([0-9a-f]+)\ ([0-9a-f]+)$ ]] &&
-            expiry=${BASH_REMATCH[1]} expected=${BASH_REMATCH[2]} command=${BASH_REMATCH[3]} &&
+        if [[ $2 =~ ^([0-9]{1,18})\ ($field)\ ($field)$ ]] &&
+            expiry=${BASH_REMATCH[1]} expected=${BASH_REMATCH[2]#-} command=${BASH_REMATCH[3]#-} &&
             __ben_decode_hex "$expected" && expected=$decoded &&
             __ben_decode_hex "$command" && command=$decoded; then
             __ben_now_microseconds
@@ -265,11 +274,15 @@ __ben_place() {
             elif [[ $READLINE_LINE != "$expected" ]]; then
                 outcome=changed
             else
-                if [[ -z $__ben_suggestion || $expected != "$__ben_suggestion" ]]; then
-                    __ben_question=$expected
+                if [[ $kind == recall ]]; then
+                    __ben_question= __ben_suggestion= __ben_shown=
+                else
+                    if [[ -z $__ben_suggestion || $expected != "$__ben_suggestion" ]]; then
+                        __ben_question=$expected
+                    fi
+                    __ben_suggestion=$command
+                    __ben_shown=command
                 fi
-                __ben_suggestion=$command
-                __ben_shown=command
                 READLINE_LINE=$command
                 # At the end, in characters of the active locale, as READLINE_POINT counts.
                 READLINE_POINT=${#READLINE_LINE}

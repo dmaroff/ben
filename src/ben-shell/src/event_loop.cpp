@@ -49,18 +49,20 @@ constexpr std::chrono::milliseconds kStatusLifetime{5000};
 // typed out (`TypingEffect`). Bash redraws as its handler returns, so normally at once.
 constexpr std::chrono::milliseconds kRedrawWait{500};
 
-// Whether `bytes` hold Enter.
-// Why bash refused a placement, for the status below the prompt.
-std::string_view refusal_text(readline::PlacementResult result)
+// Why bash refused a placement, for the status below the prompt: of a suggestion, or of a
+// recalled request or the empty line.
+std::string_view refusal_text(readline::PlacementResult result, bool recall)
 {
     switch (result)
     {
         case readline::PlacementResult::Changed:
-            return "The line changed, so the suggestion was not placed.";
+            return recall ? "The line changed, so it was not replaced."
+                          : "The line changed, so the suggestion was not placed.";
         case readline::PlacementResult::Typing:
-            return "Keys were typed, so the suggestion was not placed.";
+            return recall ? "Keys were typed, so the line was not replaced."
+                          : "Keys were typed, so the suggestion was not placed.";
         default:
-            return "The suggestion was not placed.";
+            return recall ? "The line was not replaced." : "The suggestion was not placed.";
     }
 }
 
@@ -461,6 +463,11 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
         {
             return cancel_ask();
         }
+        // Not silently while a recalled request is being placed (AIH-11).
+        if (recalling_)
+        {
+            return write_screen(kBell);
+        }
         return {};
     }
     if (typing_.active())
@@ -479,6 +486,46 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
         }
     }
     const bool at_prompt = prompt_state_ == readline::PromptState::AtPrompt;
+    if (recall_ && !bytes.empty())
+    {
+        RecallState& state = *recall_;
+        if (state.active && at_prompt && !paste_.in_paste())
+        {
+            // Ben's own keys in recall mode, each alone in its read (AIH-6, AIH-10).
+            if (const std::optional<CycleDirection> direction = cycle_direction(bytes))
+            {
+                paste_.observe(bytes);
+                return browse_recall(*direction);
+            }
+            if (state.mode == readline::EditingMode::Emacs && bytes == "\x1b")
+            {
+                // Back to the line before recall began, which was empty (D-54). Bash places
+                // it only over the request shown, unedited.
+                paste_.observe(bytes);
+                return place_recalled(std::nullopt, state.requests[state.shown].text());
+            }
+            // A key that runs the line, outside a paste: the whole read is discarded, as D-28
+            // discards it, and the line is neither run nor submitted (AIH-10).
+            if (without_execution_keys(bytes, paste_, state.mode).size() != bytes.size())
+            {
+                paste_.observe(bytes);
+                if (!state.cursor_at_end)
+                {
+                    return write_screen(kBell);
+                }
+                return show_status(std::format("Press {} to ask Ben", ai_shortcut_key(handoff_.ai_shortcut()).name));
+            }
+        }
+        // Only keys that move the cursor keep recall, and Esc in vi modes; anything else ends
+        // it and keeps the text (AIH-9).
+        state.cursor_at_end = false;
+        const bool keeps_mode =
+            only_cursor_movement(bytes, state.mode) || (state.mode == readline::EditingMode::Vi && bytes == "\x1b");
+        if (!keeps_mode || paste_.in_paste())
+        {
+            recall_.reset();
+        }
+    }
     // No keys, as after a toggle with nothing typed behind the shortcut, change nothing.
     if (suggestions_ && !bytes.empty())
     {
@@ -581,8 +628,10 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
     }
     if (granted->target == readline::Target::Ask)
     {
-        // Bash has forgotten the question and the suggestions: this line is a new request.
+        // Bash has forgotten the question and the suggestions: this line is a new request, or
+        // starts recall.
         suggestions_.reset();
+        recall_.reset();
         // The bytes held after the shortcut are dropped (ASK-6). An Escape that ends them, or
         // the shortcut again, was pressed while bash confirmed: the request is cancelled
         // before anything is sent.
@@ -599,6 +648,11 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
 
 std::expected<void, IoError> Core::start_ask(const std::string& line)
 {
+    // Exactly empty: recall, with nothing sent (ASK-4, AIH-5). Whitespace is refused below.
+    if (line.empty())
+    {
+        return start_recall();
+    }
     if (const std::expected<void, RequestLineError> checked = check_request_line(line); !checked)
     {
         ask_outcome_ = ask_outcome::Refused{.error = checked.error()};
@@ -819,9 +873,121 @@ std::expected<void, IoError> Core::cycle(CycleDirection direction)
     return place(state.suggestions[next], state.suggestions[state.selected].command.text(), false);
 }
 
+std::expected<void, IoError> Core::start_recall()
+{
+    std::vector<CommandLine> requests;
+    if (history_)
+    {
+        for (const std::string& text : history_->recall())
+        {
+            // Placed only as a `CommandLine`: one that is not is skipped (AIH-12).
+            if (std::expected<CommandLine, CommandLineError> request = CommandLine::create(text))
+            {
+                requests.push_back(std::move(*request));
+            }
+        }
+    }
+    if (requests.empty())
+    {
+        return show_status("No requests to recall yet.");
+    }
+    recall_ = RecallState{.requests = std::move(requests)};
+    return place_recalled(0, "");
+}
+
+std::expected<void, IoError> Core::browse_recall(CycleDirection direction)
+{
+    RecallState& state = *recall_;
+    std::optional<std::size_t> target;
+    if (direction == CycleDirection::Previous)
+    {
+        // Ctrl+Up: older. At the oldest there is nothing further, as with Bash's own Up.
+        if (state.shown + 1 >= state.requests.size())
+        {
+            return write_screen(kBell);
+        }
+        target = state.shown + 1;
+    }
+    else if (state.shown > 0)
+    {
+        target = state.shown - 1;
+    }
+    // Ctrl+Down on the newest leaves `target` empty: the empty line, and recall ends.
+    state.cursor_at_end = false;
+    return place_recalled(target, state.requests[state.shown].text());
+}
+
+std::expected<void, IoError> Core::place_recalled(std::optional<std::size_t> target, std::string_view expected)
+{
+    std::optional<std::string> not_sent;
+    std::optional<CommandLine> request;
+    if (target)
+    {
+        request = recall_->requests[*target];
+    }
+    if (prompt_state_ != readline::PromptState::AtPrompt)
+    {
+        not_sent = "bash is not at its prompt";
+    }
+    else if (std::expected<void, readline::LineError> started = line_access_.start_recall(
+                 token_, expected, request,
+                 [this](std::string_view keys)
+                 {
+                     return pty_.send(keys);
+                 },
+                 readline::Clock::now(), kPlacementTimeout);
+             !started)
+    {
+        not_sent = readline::to_string(started.error());
+    }
+    if (not_sent)
+    {
+        std::string status = "The line was not replaced: " + *not_sent + ".";
+        placement_outcome_ = placement_outcome::NotSent{.reason = std::move(*not_sent)};
+        recall_.reset();
+        return show_status(status);
+    }
+    placing_ = true;
+    recalling_ = RecallPlacement{.target = target};
+    // Shown at once, never typed out.
+    awaited_redraw_.reset();
+    return {};
+}
+
+std::expected<void, IoError> Core::handle_recall_placement(
+    const readline::PlacementMessage& reply,
+    std::optional<std::size_t> target)
+{
+    if (reply.result == readline::PlacementResult::Placed)
+    {
+        placement_outcome_ = placement_outcome::Placed{.command = reply.line};
+        if (recall_ && target)
+        {
+            recall_->shown = *target;
+            recall_->active = true;
+            recall_->cursor_at_end = true;
+            recall_->mode = reply.mode;
+        }
+        else
+        {
+            // The empty line is back: recall has ended.
+            recall_.reset();
+        }
+        return {};
+    }
+    placement_outcome_ = placement_outcome::Refused{.result = reply.result};
+    // The line is the user's: bash replaced nothing.
+    recall_.reset();
+    return show_status(refusal_text(reply.result, true));
+}
+
 std::expected<void, IoError> Core::handle_placement(const readline::PlacementMessage& reply)
 {
     placing_ = false;
+    if (const std::optional<RecallPlacement> recalled = std::exchange(recalling_, std::nullopt))
+    {
+        return handle_recall_placement(reply, recalled->target);
+    }
     const std::optional<std::size_t> cycled_to = std::exchange(cycling_to_, std::nullopt);
     if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
     {
@@ -857,7 +1023,7 @@ std::expected<void, IoError> Core::handle_placement(const readline::PlacementMes
     {
         suggestions_.reset();
     }
-    return show_status(refusal_text(reply.result));
+    return show_status(refusal_text(reply.result, false));
 }
 
 std::expected<void, IoError> Core::placement_timed_out()
@@ -868,6 +1034,8 @@ std::expected<void, IoError> Core::placement_timed_out()
     // Bash may have placed it or not: nothing it holds is known any more.
     suggestions_.reset();
     cycling_to_.reset();
+    recall_.reset();
+    recalling_.reset();
     if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
     {
         return hidden;
@@ -1196,6 +1364,7 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         ++shell_messages_;
         awaited_redraw_.reset();
         suggestions_.reset();
+        recall_.reset();
         escape_toggle_until_.reset();
         if (*message == readline::ShellMessage::Prompt)
         {

@@ -155,6 +155,44 @@ TEST(LineAccess, PlaceSendsTheExpiryTheExpectedLineAndTheCommandThenTheReplaceKe
     EXPECT_EQ(fake.line_access.deadline(), std::nullopt) << "the request is complete";
 }
 
+TEST(LineAccess, RecallSendsDashesForAnEmptyLineAndEndsWithAPlacementReply)
+{
+    Fake fake;
+    ASSERT_TRUE(
+        fake.line_access
+            .start_recall(fake.token, "", CommandLine::create("ls").value(), fake.sender, Clock::now(), kTimeout)
+            .has_value());
+    EXPECT_EQ(fake.keys, kReplaceTrigger);
+    std::istringstream fields(read_file(fake.path));
+    std::string token;
+    std::string kind;
+    std::string request;
+    std::int64_t expiry = 0;
+    std::string expected;
+    std::string placed;
+    fields >> token >> kind >> request >> expiry >> expected >> placed;
+    EXPECT_EQ(kind, "recall");
+    EXPECT_EQ(request, "1");
+    EXPECT_EQ(expected, "-") << "the empty line";
+    EXPECT_EQ(placed, "6c73");
+    EXPECT_EQ(
+        fake.offer_placement(fake.reply("placement;request=1;outcome=placed;mode=emacs;line=6c73;point=2")),
+        (PlacementMessage{
+            .request = 1, .result = PlacementResult::Placed, .mode = EditingMode::Emacs, .line = "ls", .cursor = 2}));
+
+    // Back to the empty line, over the request shown.
+    ASSERT_TRUE(
+        fake.line_access.start_recall(fake.token, "ls", std::nullopt, fake.sender, Clock::now(), kTimeout).has_value());
+    // The pipe's stand-in keeps every command written: the second is the last line.
+    std::string commands = read_file(fake.path);
+    commands.pop_back();
+    std::istringstream second(commands.substr(commands.rfind('\n') + 1));
+    second >> token >> kind >> request >> expiry >> expected >> placed;
+    EXPECT_EQ(request, "2");
+    EXPECT_EQ(expected, "6c73");
+    EXPECT_EQ(placed, "-");
+}
+
 TEST(LineAccess, APlacementReplyDoesNotEndALineRequest)
 {
     Fake fake;
@@ -505,10 +543,11 @@ std::optional<std::string> place_raw(
     std::string_view request,
     std::int64_t expiry,
     std::string_view expected_hex,
-    std::string_view command_hex)
+    std::string_view command_hex,
+    std::string_view kind = "place")
 {
     bash.write_to_pipe(
-        std::format("{} place {} {} {} {}", bash.token_hex(), request, expiry, expected_hex, command_hex));
+        std::format("{} {} {} {} {} {}", bash.token_hex(), kind, request, expiry, expected_hex, command_hex));
     bash.type(kReplaceTrigger);
     return next_placement(bash);
 }
@@ -662,6 +701,44 @@ TEST(Placement, TheAskHandlerTogglesBetweenTheQuestionAndTheUneditedSuggestion)
         bash.type(kAskSequence);
         EXPECT_EQ(next_ask(bash), "toggled;id=4;shown=command") << mode;
         EXPECT_EQ(line_of(bash), "ls -lS") << mode;
+    }
+}
+
+TEST(Placement, RecallPlacesOverOrLeavesAnEmptyLineAndForgetsTheToggle)
+{
+    IntegratedBash bash = bash_with_ask(std::nullopt);
+    const std::int64_t later = expiry_in(10s);
+    // A recall over a placed suggestion, even of the same text, ends the toggle: the shortcut
+    // over a recalled request asks (AIH-8).
+    bash.type("show files");
+    ASSERT_TRUE(bash.wait_for("show files"));
+    ASSERT_TRUE(bash.place_line("show files", CommandLine::create("ls -lS").value(), 5s).value().has_value());
+    EXPECT_EQ(
+        place_raw(bash, "2", later, hex("ls -lS"), hex("ls -lS"), "recall"),
+        "placement;request=2;outcome=placed;mode=emacs;line=" + hex("ls -lS") + ";point=6");
+    bash.type(kAskSequence);
+    const std::optional<std::string> asked = next_ask(bash);
+    ASSERT_TRUE(asked.has_value());
+    EXPECT_TRUE(asked->starts_with("activate;")) << *asked;
+    EXPECT_EQ(line_of(bash), "ls -lS");
+    // `-` is the empty line, for recall only: a suggestion is never placed over or as one.
+    EXPECT_EQ(
+        place_raw(bash, "3", later, hex("ls -lS"), "-", "recall"),
+        "placement;request=3;outcome=placed;mode=emacs;line=;point=0");
+    EXPECT_EQ(
+        place_raw(bash, "4", later, "-", hex("ls")), "placement;request=4;outcome=invalid;mode=emacs;line=;point=0");
+    EXPECT_EQ(
+        place_raw(bash, "5", later, "-", hex("ls"), "recall"),
+        "placement;request=5;outcome=placed;mode=emacs;line=" + hex("ls") + ";point=2");
+    for (const auto& [request, expected, command] : {
+             std::tuple{"6", std::string("--"), hex("pwd")},
+             std::tuple{"7", std::string(""), hex("pwd")},
+             std::tuple{"8", hex("ls"), std::string("6c7")},
+         })
+    {
+        EXPECT_EQ(
+            place_raw(bash, request, later, expected, command, "recall"),
+            std::format("placement;request={};outcome=invalid;mode=emacs;line={};point=2", request, hex("ls")));
     }
 }
 
