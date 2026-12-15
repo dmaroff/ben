@@ -294,6 +294,13 @@ public:
         return ai_shortcut_;
     }
 
+    // Enter was forwarded and bash has not shown its prompt since, so keys may be meant for
+    // the command that is starting.
+    [[nodiscard]] bool after_enter() const
+    {
+        return after_enter_;
+    }
+
     // Bash showed its prompt (its `prompt` message): the AI shortcut is recognized again
     // after Enter.
     void prompt_shown()

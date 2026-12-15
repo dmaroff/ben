@@ -182,7 +182,9 @@ std::expected<bool, std::string> relay(
     SessionToken token,
     const std::filesystem::path& pipe,
     const ChatSettings& settings,
-    const ModelEditing& editing)
+    const ModelEditing& editing,
+    EventQueue& events,
+    bool shelf)
 {
     SessionProvider provider(settings);
     std::expected<PtyWriter, IoError> pty_input = PtyWriter::start(session.master());
@@ -195,7 +197,6 @@ std::expected<bool, std::string> relay(
     {
         return std::unexpected(stop.error().message);
     }
-    EventQueue events(kEventCapacity);
     // The token now lives only in the core, inside `LineAccess`'s requests.
     Core core(std::move(*pty_input), STDOUT_FILENO, std::move(token), readline::LineAccess(pipe));
     // The AI shortcut's requests are answered by the chosen provider, on the core's workers. Its replies come back
@@ -226,6 +227,15 @@ std::expected<bool, std::string> relay(
     if (std::expected<SessionHistory, std::string> history = SessionHistory::open(); history)
     {
         core.set_session_history(std::move(*history));
+    }
+    core.set_pty_resize(
+        [&session](WindowSize size)
+        {
+            session.resize(size);
+        });
+    if (shelf)
+    {
+        core.enable_shelf();
     }
     const ProviderShutdown provider_shutdown(provider);
 
@@ -300,7 +310,13 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
         return std::unexpected(token_file.error().message);
     }
 
-    const ChildCommand command = bash_command(*script, *pipe, *token_file, settings);
+    // The AI shelf is a preview until its phases are done (ROADMAP.md, "AI shelf"). A dumb
+    // terminal cannot show it.
+    const char* preview = std::getenv("BEN_SHELF_PREVIEW");
+    const char* terminal = std::getenv("TERM");
+    const bool shelf = preview != nullptr && std::string_view(preview) == "1" && terminal != nullptr &&
+                       !std::string_view(terminal).empty() && std::string_view(terminal) != "dumb";
+    const ChildCommand command = bash_command(*script, *pipe, *token_file, settings, shelf);
     // Declared after the session directory, so bash is stopped before the directory is
     // removed.
     std::expected<ShellSession, std::string> session = ShellSession::spawn(*size, command);
@@ -318,8 +334,20 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
     }
     std::optional<RawModeGuard> raw_mode(std::move(*enabled));
 
+    if (shelf)
+    {
+        install_terminal_reset(STDOUT_FILENO);
+    }
+    // Declared before the watcher, which posts to it until it is destroyed.
+    EventQueue events(kEventCapacity);
     std::optional<SignalWatcher> signals;
-    if (std::expected<SignalWatcher, IoError> watcher = SignalWatcher::start(*session); watcher)
+    if (std::expected<SignalWatcher, IoError> watcher = SignalWatcher::start(
+            *session,
+            [&events]
+            {
+                events.push(event::Resized{});
+            });
+        watcher)
     {
         signals.emplace(std::move(*watcher));
     }
@@ -328,7 +356,8 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
         std::cerr << "ben: window resizing is unavailable: " << watcher.error().message << std::endl;
     }
 
-    std::expected<bool, std::string> at_line_start = relay(*session, std::move(*token), *pipe, settings, editing);
+    std::expected<bool, std::string> at_line_start =
+        relay(*session, std::move(*token), *pipe, settings, editing, events, shelf);
     if (!at_line_start)
     {
         return std::unexpected(at_line_start.error());

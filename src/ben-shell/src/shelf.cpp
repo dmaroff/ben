@@ -1,0 +1,840 @@
+#include "shelf.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <format>
+#include <utility>
+
+namespace ben::shell
+{
+
+namespace
+{
+
+constexpr char kEscape = '\x1b';
+// A sequence longer than this is not one Ben needs to read: it passes as it is.
+constexpr std::size_t kMaxSequence = 256;
+// SGR sequences kept beyond this are replaced by the latest one alone.
+constexpr std::size_t kMaxAttributes = 512;
+
+// The numeric parameters of a CSI sequence's parameter bytes, an empty one as 0. Nothing if
+// they hold anything but digits and `;`.
+std::optional<std::vector<unsigned>> numbers(std::string_view parameters)
+{
+    std::vector<unsigned> values;
+    while (true)
+    {
+        const std::size_t end = parameters.find(';');
+        const std::string_view part = parameters.substr(0, end);
+        unsigned value = 0;
+        if (!part.empty())
+        {
+            const auto [pointer, error] = std::from_chars(part.data(), part.data() + part.size(), value);
+            if (error != std::errc{} || pointer != part.data() + part.size())
+            {
+                return std::nullopt;
+            }
+        }
+        values.push_back(value);
+        if (end == std::string_view::npos)
+        {
+            return values;
+        }
+        parameters.remove_prefix(end + 1);
+    }
+}
+
+std::string cursor_to(unsigned row, unsigned column)
+{
+    return "\x1b[" + std::to_string(row) + ";" + std::to_string(column) + "H";
+}
+
+} // namespace
+
+std::optional<ShelfLayout> shelf_layout(WindowSize size)
+{
+    if (size.columns < kMinShelfColumns || size.rows < kMinBashRows + kMinShelfRows)
+    {
+        return std::nullopt;
+    }
+    const auto shelf = static_cast<std::uint16_t>(std::min<int>(kShelfRows, size.rows - kMinBashRows));
+    return ShelfLayout{.shelf_rows = shelf, .bash_rows = static_cast<std::uint16_t>(size.rows - shelf)};
+}
+
+std::optional<CursorReply> take_cursor_reply(std::string& keys, std::string& partial, std::size_t& skip, ReplyForm form)
+{
+    std::string text = std::move(partial) + keys;
+    partial.clear();
+    std::size_t from = 0;
+    while (true)
+    {
+        const std::size_t start = text.find("\x1b[", from);
+        if (start == std::string::npos)
+        {
+            break;
+        }
+        // `ESC [ [?] digits ; digits [; digits] R`, or the start of one at the end of the read.
+        std::size_t at = start + 2;
+        const bool extended = at < text.size() && text[at] == '?';
+        if (extended)
+        {
+            ++at;
+        }
+        const auto number = [&text, &at](std::uint16_t& value)
+        {
+            const std::size_t first = at;
+            while (at < text.size() && at - first < 5 && text[at] >= '0' && text[at] <= '9')
+            {
+                ++at;
+            }
+            std::from_chars(text.data() + first, text.data() + at, value);
+            return at > first;
+        };
+        CursorPosition position;
+        const bool has_row = number(position.row);
+        bool complete = false;
+        bool possible = at == text.size();
+        if (has_row && at < text.size() && text[at] == ';')
+        {
+            ++at;
+            const bool has_column = number(position.column);
+            std::uint16_t page = 0;
+            if (extended && has_column && at < text.size() && text[at] == ';')
+            {
+                ++at;
+                number(page);
+            }
+            possible = at == text.size();
+            complete = has_column && at < text.size() && text[at] == 'R';
+        }
+        if (complete && (form == ReplyForm::Any || (form == ReplyForm::Extended) == extended))
+        {
+            if (!extended && skip > 0)
+            {
+                --skip;
+                from = at + 1;
+                continue;
+            }
+            text.erase(start, at + 1 - start);
+            keys = std::move(text);
+            return CursorReply{.position = position, .extended = extended};
+        }
+        if (possible)
+        {
+            partial = text.substr(start);
+            text.erase(start);
+            break;
+        }
+        from = start + 1;
+    }
+    // A lone ESC at the end may start a reply too.
+    if (partial.empty() && !text.empty() && text.back() == kEscape)
+    {
+        partial = "\x1b";
+        text.pop_back();
+    }
+    keys = std::move(text);
+    return std::nullopt;
+}
+
+std::string ShelfOutputFilter::take_remainder()
+{
+    return std::exchange(remainder_, {});
+}
+
+bool ShelfOutputFilter::take_erased()
+{
+    return std::exchange(erased_, false);
+}
+
+bool ShelfOutputFilter::take_released()
+{
+    return std::exchange(released_, false);
+}
+
+std::size_t ShelfOutputFilter::take_cursor_queries()
+{
+    return std::exchange(cursor_queries_, 0);
+}
+
+std::string ShelfOutputFilter::filter(std::string_view output)
+{
+    std::string out;
+    out.reserve(output.size() + 16);
+    // The bytes that can begin anything the filter follows: Escape, Shift Out and Shift In.
+    constexpr std::string_view kFollowed("\x1b\x0e\x0f", 3);
+    for (std::size_t index = 0; index < output.size(); ++index)
+    {
+        if (state_ == State::Text)
+        {
+            // Plain text passes in runs, up to the next byte the filter follows.
+            const std::size_t next = std::min(output.find_first_of(kFollowed, index), output.size());
+            out.append(output.substr(index, next - index));
+            if (next == output.size())
+            {
+                break;
+            }
+            index = next;
+        }
+        const char byte = output[index];
+        const auto unsigned_byte = static_cast<unsigned char>(byte);
+        switch (state_)
+        {
+            case State::Text:
+                if (byte == kEscape)
+                {
+                    pending_ = byte;
+                    state_ = State::Escape;
+                }
+                else
+                {
+                    if (byte == '\x0e')
+                    {
+                        shifted_ = true;
+                    }
+                    else if (byte == '\x0f')
+                    {
+                        shifted_ = false;
+                    }
+                    out += byte;
+                }
+                break;
+            case State::Escape:
+                pending_ += byte;
+                if (byte == '[')
+                {
+                    state_ = State::Csi;
+                }
+                else if (byte == ']' || byte == 'P' || byte == '_' || byte == '^' || byte == 'X')
+                {
+                    // Strings pass as they arrive: nothing in them is changed.
+                    out += pending_;
+                    pending_.clear();
+                    state_ = State::String;
+                }
+                else if (byte == '(' || byte == ')' || byte == '*' || byte == '+')
+                {
+                    charset_slot_ = byte;
+                    state_ = State::Charset;
+                }
+                else if (unsigned_byte >= 0x20 && unsigned_byte <= 0x2f)
+                {
+                    state_ = State::EscapeIntermediate;
+                }
+                else
+                {
+                    if (byte == 'c')
+                    {
+                        // RIS: everything is reset, the scrolling region and the screen too.
+                        erased_ = true;
+                        alternate_screen_ = false;
+                        origin_mode_ = false;
+                        attributes_.clear();
+                        g0_ = g1_ = 'B';
+                        shifted_ = false;
+                        out += pending_;
+                        if (bash_rows_)
+                        {
+                            // The cursor is at home after RIS, so setting the region moves nothing.
+                            out += "\x1b[1;" + std::to_string(*bash_rows_) + "r";
+                        }
+                    }
+                    else
+                    {
+                        out += pending_;
+                    }
+                    pending_.clear();
+                    state_ = State::Text;
+                }
+                break;
+            case State::Charset:
+                pending_ += byte;
+                if (unsigned_byte >= 0x20 && unsigned_byte <= 0x2f)
+                {
+                    break;
+                }
+                if (charset_slot_ == '(')
+                {
+                    g0_ = byte;
+                }
+                else if (charset_slot_ == ')')
+                {
+                    g1_ = byte;
+                }
+                out += pending_;
+                pending_.clear();
+                state_ = State::Text;
+                break;
+            case State::EscapeIntermediate:
+                pending_ += byte;
+                if (unsigned_byte < 0x20 || unsigned_byte > 0x2f)
+                {
+                    out += pending_;
+                    pending_.clear();
+                    state_ = State::Text;
+                }
+                break;
+            case State::Csi:
+                if (byte == kEscape)
+                {
+                    // An interrupted sequence: written as it was, and a new one starts.
+                    out += pending_;
+                    pending_ = byte;
+                    state_ = State::Escape;
+                    break;
+                }
+                pending_ += byte;
+                if (unsigned_byte >= 0x40 && unsigned_byte <= 0x7e)
+                {
+                    const bool goes_on = control_sequence(pending_, out);
+                    pending_.clear();
+                    state_ = State::Text;
+                    if (!goes_on)
+                    {
+                        remainder_ = output.substr(index + 1);
+                        return out;
+                    }
+                }
+                else if (pending_.size() > kMaxSequence)
+                {
+                    out += pending_;
+                    pending_.clear();
+                    state_ = State::Text;
+                }
+                break;
+            case State::String:
+                out += byte;
+                if (byte == '\x07')
+                {
+                    state_ = State::Text;
+                }
+                else if (byte == kEscape)
+                {
+                    state_ = State::StringEscape;
+                }
+                break;
+            case State::StringEscape:
+                out += byte;
+                state_ = byte == '\\' ? State::Text : State::String;
+                break;
+        }
+    }
+    return out;
+}
+
+bool ShelfOutputFilter::control_sequence(std::string_view sequence, std::string& out)
+{
+    // `ESC [`, then parameter bytes, intermediate bytes and the final byte.
+    std::string_view body = sequence.substr(2);
+    const char final_byte = body.back();
+    body.remove_suffix(1);
+    const std::size_t intermediates_at = body.find_first_of(" !\"#$%&'()*+,-./");
+    const std::string_view intermediates =
+        intermediates_at == std::string_view::npos ? std::string_view{} : body.substr(intermediates_at);
+    std::string_view parameters = body.substr(0, intermediates_at);
+    char private_marker = 0;
+    if (!parameters.empty() && (parameters.front() == '?' || parameters.front() == '<' || parameters.front() == '=' ||
+                                parameters.front() == '>'))
+    {
+        private_marker = parameters.front();
+        parameters.remove_prefix(1);
+    }
+    const std::optional<std::vector<unsigned>> values = numbers(parameters);
+    const bool plain = private_marker == 0 && intermediates.empty() && values.has_value();
+
+    if (plain && final_byte == 'r' && bash_rows_)
+    {
+        // DECSTBM: the region is never below the bash rows; 0 or none means the last row.
+        const unsigned rows = *bash_rows_;
+        unsigned top = !values->empty() && values->front() > 0 ? values->front() : 1;
+        unsigned bottom = values->size() > 1 && (*values)[1] > 0 ? (*values)[1] : rows;
+        bottom = std::min(bottom, rows);
+        top = std::min(top, rows);
+        out += "\x1b[" + std::to_string(top) + ";" + std::to_string(bottom) + "r";
+        return true;
+    }
+    if (plain && (final_byte == 'H' || final_byte == 'f' || final_byte == 'd') && bash_rows_ && !values->empty() &&
+        values->front() > *bash_rows_ && !origin_mode_)
+    {
+        // An absolute row below the bash rows is the last bash row.
+        std::string changed = "\x1b[" + std::to_string(*bash_rows_);
+        const std::size_t rest = parameters.find(';');
+        if (rest != std::string_view::npos)
+        {
+            changed += parameters.substr(rest);
+        }
+        out += changed + final_byte;
+        return true;
+    }
+    if ((private_marker == 0 || private_marker == '?') && intermediates.empty() && final_byte == 'J' && values &&
+        (values->front() == 0 || values->front() == 2) && !alternate_screen_)
+    {
+        erased_ = true;
+    }
+    if (private_marker == 0 && intermediates == "!" && final_byte == 'p')
+    {
+        // DECSTR: a soft reset, of the scrolling region, origin mode and attributes among others.
+        erased_ = true;
+        origin_mode_ = false;
+        attributes_.clear();
+        g0_ = g1_ = 'B';
+        shifted_ = false;
+    }
+    bool entered = false;
+    bool left = false;
+    if (private_marker == '?' && intermediates.empty() && (final_byte == 'h' || final_byte == 'l') && values)
+    {
+        for (const unsigned mode : *values)
+        {
+            if (mode == 1049 || mode == 1047 || mode == 47)
+            {
+                const bool entering = final_byte == 'h';
+                if (alternate_screen_ != entering)
+                {
+                    entered = entering;
+                    left = !entering;
+                }
+                alternate_screen_ = entering;
+            }
+            else if (mode == 6)
+            {
+                origin_mode_ = final_byte == 'h';
+            }
+        }
+    }
+    if (left)
+    {
+        // Back on the main screen: the region may have been reset with the switch.
+        erased_ = true;
+    }
+    if (plain && final_byte == 'm')
+    {
+        if (values->front() == 0 && (values->size() == 1 || parameters.starts_with("0;") || parameters.empty()))
+        {
+            attributes_.clear();
+        }
+        if (!(values->size() == 1 && values->front() == 0))
+        {
+            if (attributes_.size() + sequence.size() > kMaxAttributes)
+            {
+                attributes_.clear();
+            }
+            attributes_ += sequence;
+        }
+    }
+    if (plain && final_byte == 'n' && values->size() == 1 && values->front() == 6)
+    {
+        ++cursor_queries_;
+    }
+    out += sequence;
+    if (entered && bash_rows_)
+    {
+        // The program has the whole screen, and Ben draws nothing on it (SHF-13).
+        out += "\x1b[r";
+        bash_rows_.reset();
+        released_ = true;
+    }
+    return !(left && hold_after_alternate_);
+}
+
+std::string ShelfOutputFilter::restore_state() const
+{
+    std::string restore = attributes_;
+    restore += std::string("\x1b(") + g0_ + "\x1b)" + g1_;
+    restore += shifted_ ? '\x0e' : '\x0f';
+    return restore;
+}
+
+std::vector<std::string> shelf_placeholder(ShelfLayout layout, std::uint16_t columns, bool utf8)
+{
+    // One column is left free on every row, so the last character never waits to wrap.
+    const std::size_t width = columns > 1 ? columns - 1U : 0U;
+    std::vector<std::string> lines;
+    std::string rule;
+    for (std::size_t column = 0; column < width; ++column)
+    {
+        rule += utf8 ? "─" : "-";
+    }
+    lines.push_back(rule);
+    for (const std::string_view text :
+         {" Ben AI shelf (preview): requests and replies will appear here.",
+          " F7 closes it. Bash keeps the rows above."})
+    {
+        lines.emplace_back(text.substr(0, std::min(text.size(), width)));
+    }
+    lines.resize(layout.shelf_rows);
+    return lines;
+}
+
+std::string draw_shelf(
+    ShelfLayout layout,
+    std::uint16_t screen_rows,
+    const std::vector<std::string>& lines,
+    CursorPosition cursor,
+    std::string_view restore)
+{
+    std::string out;
+    if (cursor.row > layout.bash_rows)
+    {
+        // Line feeds on the last row of the whole screen scroll it into scrollback.
+        out += "\x1b[r" + cursor_to(screen_rows, 1) + std::string(cursor.row - layout.bash_rows, '\n');
+    }
+    out += "\x1b[1;" + std::to_string(layout.bash_rows) + "r";
+    for (std::uint16_t index = 0; index < layout.shelf_rows; ++index)
+    {
+        // Plain attributes and the ASCII character set, whatever bash's output left.
+        out += cursor_to(layout.bash_rows + 1U + index, 1) + "\x1b[0m\x1b(B\x0f\x1b[2K";
+        if (index < lines.size())
+        {
+            out += lines[index];
+        }
+    }
+    out += cursor_to(std::min(cursor.row, layout.bash_rows), cursor.column) + "\x1b[0m";
+    out += restore;
+    return out;
+}
+
+std::string shelf_clear_below(CursorPosition cursor)
+{
+    return cursor_to(cursor.row + 1U, 1) + "\x1b[0m\x1b[J";
+}
+
+std::string close_shelf(
+    std::uint16_t bash_rows,
+    std::uint16_t screen_rows,
+    CursorPosition cursor,
+    std::string_view restore)
+{
+    std::string out = "\x1b[r";
+    if (bash_rows < screen_rows)
+    {
+        out += cursor_to(bash_rows + 1U, 1) + "\x1b[0m\x1b[J";
+    }
+    out += cursor_to(cursor.row, cursor.column) + "\x1b[0m";
+    out += restore;
+    return out;
+}
+
+std::string shelf_exit_reset(std::uint16_t bash_rows)
+{
+    // Split literals: a hex escape would otherwise take the digit that follows.
+    return std::string(
+               "\x1b"
+               "7\x1b[r") +
+           cursor_to(bash_rows + 1U, 1) +
+           "\x1b[0m\x1b[J\x1b"
+           "8";
+}
+
+std::optional<ShelfLayout> Shelf::target() const
+{
+    if (!wanted_ || unsupported_ || filter_.alternate_screen())
+    {
+        return std::nullopt;
+    }
+    return shelf_layout(size_);
+}
+
+void Shelf::resize(ShelfStep& step, WindowSize bash_size)
+{
+    if (bash_size != pty_size_)
+    {
+        pty_size_ = bash_size;
+        step.resize = bash_size;
+    }
+}
+
+void Shelf::begin_query(ShelfStep& step, readline::Clock::time_point now)
+{
+    switch (query_kind_)
+    {
+        case QueryKind::Extended:
+            step.query = kCursorQueryExtended;
+            break;
+        case QueryKind::Plain:
+            step.query = kCursorQuery;
+            break;
+        case QueryKind::Unknown:
+            // Both: a terminal that answers the extended one answers it first.
+            step.query = std::string(kCursorQueryExtended) + std::string(kCursorQuery);
+            break;
+    }
+    query_deadline_ = now + kShelfQueryTimeout;
+}
+
+ShelfStep Shelf::toggle(const ShelfContext& context)
+{
+    ShelfStep step;
+    if (query_deadline_)
+    {
+        return step;
+    }
+    if (wanted_)
+    {
+        wanted_ = false;
+        filter_.set_hold_after_alternate_screen(false);
+    }
+    else
+    {
+        size_ = context.size;
+        if (unsupported_)
+        {
+            step.refused = ShelfRefusal::NoCursorReport;
+            return step;
+        }
+        if (!shelf_layout(size_))
+        {
+            step.refused = ShelfRefusal::TooSmall;
+            return step;
+        }
+        wanted_ = true;
+        filter_.set_hold_after_alternate_screen(true);
+    }
+    if (open_ || target())
+    {
+        begin_query(step, context.now);
+    }
+    return step;
+}
+
+ShelfStep Shelf::input(std::string& keys, const ShelfContext& context)
+{
+    ShelfStep step;
+    if (stale_reply_)
+    {
+        std::size_t none = 0;
+        std::string partial;
+        if (take_cursor_reply(keys, partial, none, ReplyForm::Plain))
+        {
+            stale_reply_ = false;
+        }
+        keys += partial;
+    }
+    if (query_deadline_)
+    {
+        const ReplyForm form = query_kind_ == QueryKind::Extended ? ReplyForm::Extended
+                               : query_kind_ == QueryKind::Plain  ? ReplyForm::Plain
+                                                                  : ReplyForm::Any;
+        if (const std::optional<CursorReply> reply = take_cursor_reply(keys, partial_reply_, bash_queries_, form))
+        {
+            if (query_kind_ == QueryKind::Unknown)
+            {
+                query_kind_ = reply->extended ? QueryKind::Extended : QueryKind::Plain;
+                if (reply->extended)
+                {
+                    // The plain reply to the same query follows, perhaps in this read.
+                    std::size_t none = 0;
+                    std::string partial;
+                    stale_reply_ = !take_cursor_reply(keys, partial, none, ReplyForm::Plain);
+                    keys += partial;
+                }
+            }
+            complete(step, reply->position, context);
+        }
+    }
+    else
+    {
+        std::string copy = keys;
+        std::string partial;
+        std::size_t none = 0;
+        while (bash_queries_ > 0 && take_cursor_reply(copy, partial, none, ReplyForm::Plain))
+        {
+            --bash_queries_;
+        }
+    }
+    return step;
+}
+
+ShelfStep Shelf::output(std::string_view output, const ShelfContext& context)
+{
+    ShelfStep step;
+    if (query_deadline_)
+    {
+        // Held until the terminal says where the cursor is: output now would move it.
+        held_output_ += output;
+        return step;
+    }
+    step.screen = filter_.filter(output);
+    bash_queries_ += filter_.take_cursor_queries();
+    if (filter_.take_erased() && open_)
+    {
+        redraw_wanted_ = true;
+    }
+    if (filter_.take_released())
+    {
+        open_.reset();
+        redraw_wanted_ = false;
+        // Not when the program has already left again: the redraw sizes bash's terminal.
+        if (filter_.alternate_screen())
+        {
+            resize(step, size_);
+        }
+    }
+    held_output_ = filter_.take_remainder();
+    if (!held_output_.empty())
+    {
+        // The program left the alternate screen: the shelf goes back before anything more.
+        begin_query(step, context.now);
+    }
+    return step;
+}
+
+void Shelf::close(ShelfStep& step, std::optional<CursorPosition> cursor)
+{
+    if (open_)
+    {
+        if (cursor)
+        {
+            step.screen += close_shelf(open_->bash_rows, size_.rows, *cursor, filter_.restore_state());
+        }
+        open_.reset();
+        filter_.set_bash_rows(std::nullopt);
+    }
+    resize(step, size_);
+}
+
+void Shelf::complete(ShelfStep& step, std::optional<CursorPosition> cursor, const ShelfContext& context)
+{
+    query_deadline_.reset();
+    const std::optional<ShelfLayout> layout = target();
+    if (!cursor)
+    {
+        if (!answered_)
+        {
+            // This terminal does not report the cursor: there is no shelf here.
+            unsupported_ = true;
+            wanted_ = false;
+            filter_.set_hold_after_alternate_screen(false);
+            step.refused = ShelfRefusal::NoCursorReport;
+        }
+        // Nothing is drawn, as the cursor could not be put back. A redraw is tried again later;
+        // bash has the rows it can have meanwhile.
+        redraw_wanted_ = open_.has_value();
+        resize(step, open_ && layout ? WindowSize{.rows = layout->bash_rows, .columns = size_.columns} : size_);
+    }
+    else if (!layout)
+    {
+        answered_ = true;
+        redraw_wanted_ = false;
+        close(step, cursor);
+    }
+    else
+    {
+        answered_ = true;
+        if (resized_ && context.at_prompt && cursor->row < layout->bash_rows)
+        {
+            step.screen += shelf_clear_below(*cursor);
+        }
+        // While a command runs, the next prompt clears what it left (ARCHITECTURE.md).
+        resized_ = resized_ && !context.at_prompt;
+        step.screen += draw_shelf(
+            *layout, size_.rows, shelf_placeholder(*layout, size_.columns, utf8_), *cursor, filter_.restore_state());
+        open_ = layout;
+        filter_.set_bash_rows(layout->bash_rows);
+        redraw_wanted_ = false;
+        // After the drawing, so readline's redraw for the new size comes after it.
+        resize(step, WindowSize{.rows = layout->bash_rows, .columns = size_.columns});
+    }
+    next_redraw_ = context.now + kShelfRetry;
+    step.keys = std::exchange(partial_reply_, {});
+    step.output = std::exchange(held_output_, {});
+}
+
+ShelfStep Shelf::check(const ShelfContext& context)
+{
+    ShelfStep step;
+    if (query_deadline_)
+    {
+        if (context.now >= *query_deadline_)
+        {
+            complete(step, std::nullopt, context);
+        }
+        return step;
+    }
+    const bool can_draw = context.can_draw && filter_.idle() && !filter_.alternate_screen() && !filter_.origin_mode();
+    if (context.size != size_)
+    {
+        size_ = context.size;
+        const std::optional<ShelfLayout> layout = target();
+        if (open_ && layout)
+        {
+            // Bash's output is kept to its new rows at once, and the shelf is drawn again. At
+            // the prompt bash gets its new size once that is done; otherwise at once, as a
+            // running program must not wait for it.
+            open_ = layout;
+            filter_.set_bash_rows(layout->bash_rows);
+            resized_ = true;
+            redraw_wanted_ = true;
+            next_redraw_ = context.now;
+            if (!context.at_prompt || !can_draw)
+            {
+                resize(step, WindowSize{.rows = layout->bash_rows, .columns = size_.columns});
+            }
+        }
+        else
+        {
+            // Too small for a shelf, or none shown: bash gets every row.
+            filter_.set_bash_rows(std::nullopt);
+            resize(step, size_);
+        }
+    }
+    if (resized_ && open_ && context.at_prompt)
+    {
+        redraw_wanted_ = true;
+    }
+    const bool differs = open_ != target();
+    if ((redraw_wanted_ || differs) && can_draw && context.now >= next_redraw_)
+    {
+        begin_query(step, context.now);
+    }
+    return step;
+}
+
+std::optional<readline::Clock::time_point> Shelf::deadline(readline::Clock::time_point now) const
+{
+    if (query_deadline_)
+    {
+        return query_deadline_;
+    }
+    // A time already past is not waited for: what was in the way ends with an event.
+    if ((redraw_wanted_ || open_ != target()) && next_redraw_ > now)
+    {
+        return next_redraw_;
+    }
+    return std::nullopt;
+}
+
+std::string Shelf::own_screen_entered() const
+{
+    return open_ ? std::string("\x1b[r") : std::string();
+}
+
+std::string Shelf::own_screen_left()
+{
+    if (!open_)
+    {
+        return {};
+    }
+    redraw();
+    return std::format(
+        "\x1b"
+        "7\x1b[1;{}r\x1b"
+        "8",
+        open_->bash_rows);
+}
+
+std::string Shelf::exit_bytes()
+{
+    std::string bytes = fatal_reset_bytes();
+    open_.reset();
+    wanted_ = false;
+    filter_.set_bash_rows(std::nullopt);
+    return bytes;
+}
+
+std::string Shelf::fatal_reset_bytes() const
+{
+    return open_ ? shelf_exit_reset(open_->bash_rows) : std::string();
+}
+
+} // namespace ben::shell

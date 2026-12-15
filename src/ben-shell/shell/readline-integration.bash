@@ -37,7 +37,7 @@
 # is not read; Ben removes it with the session directory.
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
     printf 'ben: shell integration disabled: bash %s is older than 4.4\n' "$BASH_VERSION" >&2
-    unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_HINT_SGR BEN_AI_SHORTCUT BEN_AI_SHORTCUT_NAME
+    unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_HINT_SGR BEN_AI_SHORTCUT BEN_AI_SHORTCUT_NAME BEN_FOCUS_KEY
     if [ -r "$HOME/.bashrc" ]; then
         . "$HOME/.bashrc"
     fi
@@ -89,6 +89,10 @@ __ben_pattern='^(\\C-[]@^]|\\eO[QRS]|\\e\[1[5789]~|\\e\[20~)$'
 __ben_pattern='^[]^+[:alnum:]]{1,16}$'
 [[ $__ben_ai_shortcut_name =~ $__ben_pattern ]] || __ben_ai_shortcut=
 unset __ben_pattern
+# The AI shelf's key, only in the one form Ben gives.
+__ben_focus_key=${BEN_FOCUS_KEY-}
+[[ $__ben_focus_key == '\e[18~' ]] || __ben_focus_key=
+export -n __ben_focus_key
 # Not exported, even if automatic export (set -a) is on.
 export -n __ben_session_token __ben_command_fifo __ben_mark_wanted __ben_mark_style \
     __ben_ai_shortcut __ben_ai_shortcut_name
@@ -98,7 +102,7 @@ fi
 # Read-only, so ~/.bashrc cannot change or unset it. Empty if setup failed.
 readonly __ben_session_token
 unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_HINT_SGR BEN_AI_SHORTCUT BEN_AI_SHORTCUT_NAME \
-    __ben_setup_error
+    BEN_FOCUS_KEY __ben_setup_error
 unset -f __ben_take_token
 
 # Reports this bash's version to Ben, once, for the machine fingerprint (FP-1). Sent before
@@ -637,6 +641,35 @@ __ben_install_model_key() {
     printf '\033]7777;token=%s;model-activation-available\007' "$__ben_session_token"
 }
 
+# Binds the AI shelf's focus key to nothing, in every keymap, but only if no keymap has a
+# binding of the user's own for it; readline has none by default. Ben acts on the key itself at
+# the prompt and does not forward it then. The binding covers a key that reaches bash anyway,
+# such as one typed right after Enter, which readline would otherwise insert as `~`. `$_` is
+# passed so that it is kept. Once bound, tells Ben, which takes the key only when told.
+__ben_install_focus_key() {
+    local keymap bound key=$__ben_focus_key
+    [[ -n $key ]] || return 0
+    if [[ $key == "$__ben_ai_shortcut" ]]; then
+        printf '%s\n' 'ben: the AI shelf is unavailable: its key, F7, is the AI shortcut.' >&2
+        return 0
+    fi
+    for keymap in emacs vi-insert vi-command; do
+        bound=$( { bind -m "$keymap" -p; bind -m "$keymap" -s
+            bind -m "$keymap" -X; } 2>/dev/null | grep -F "\"$key\"")
+        if [[ -n $bound ]]; then
+            printf '%s\n' 'ben: the AI shelf is unavailable: your Bash configuration binds F7.' \
+                'Your binding is kept.' >&2
+            return 0
+        fi
+    done
+    for keymap in emacs vi-insert vi-command; do
+        bind -m "$keymap" -x "\"$key\": : \"\$_\""
+    done
+    local -
+    set +x
+    printf '\033]7777;token=%s;focus-available\007' "$__ben_session_token"
+}
+
 # Makes Ben's prompt hook the last thing PROMPT_COMMAND runs, after the user's hooks, which
 # keep their order and see what they saw before (D-48). On bash 5.1 and later, which runs an
 # array element by element, PROMPT_COMMAND becomes or stays an array, with Ben's hook last:
@@ -719,7 +752,7 @@ export -n __ben_max_line_bytes __ben_command_fd __ben_command_fifo __ben_activat
     __ben_prompt_hook __ben_prompts __ben_line_wanted
 export -nf __ben_read_latest_command __ben_is_authentic __ben_encode_line __ben_print_line \
     __ben_send_line __ben_replace_line __ben_prompt __ben_mark_prompt __ben_start \
-    __ben_install_hooks __ben_await_answer __ben_activate __ben_install_model_key __ben_ask __ben_install_ask __ben_place __ben_decode_hex \
+    __ben_install_hooks __ben_await_answer __ben_activate __ben_install_model_key __ben_install_focus_key __ben_ask __ben_install_ask __ben_place __ben_decode_hex \
     __ben_now_microseconds __ben_hook_position __ben_history_state __ben_report_line \
     __ben_install_execution_keys
 
@@ -740,6 +773,8 @@ if [ -n "${__ben_command_fd-}" ]; then
     __ben_install_execution_keys
     __ben_install_model_key
     __ben_install_ask
+    __ben_install_focus_key
 fi
-unset -f __ben_install_hooks __ben_install_execution_keys __ben_install_model_key __ben_install_ask
-unset __ben_ai_shortcut __ben_ai_shortcut_name
+unset -f __ben_install_hooks __ben_install_execution_keys __ben_install_model_key __ben_install_ask \
+    __ben_install_focus_key
+unset __ben_ai_shortcut __ben_ai_shortcut_name __ben_focus_key

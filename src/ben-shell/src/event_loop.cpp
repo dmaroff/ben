@@ -1,5 +1,7 @@
 #include "event_loop.hpp"
 
+#include "signal_watcher.hpp"
+
 #include "terminal.hpp"
 
 #include <poll.h>
@@ -214,6 +216,12 @@ Core::~Core()
     static_cast<void>(write_screen(toast_.dismiss()));
     static_cast<void>(write_screen(thinking_.hide()));
     static_cast<void>(write_screen(indicator_.hide()));
+    if (shelf_)
+    {
+        // The whole screen goes back to the shell, and the fatal reset has nothing left to do.
+        static_cast<void>(write_screen(shelf_->exit_bytes()));
+        set_terminal_reset({});
+    }
     // `lister_`, declared last, and the ask workers are joined now, before the other members are
     // destroyed.
 }
@@ -251,6 +259,99 @@ void Core::set_session_history(SessionHistory history)
 {
     history_.emplace(std::move(history));
     capture_.emplace(std::string(token_.as_hex()));
+}
+
+void Core::enable_shelf()
+{
+    shelf_.emplace(screen_size(), charset_ == Charset::Utf8);
+}
+
+ShelfContext Core::shelf_context() const
+{
+    return ShelfContext{
+        .size = screen_size(),
+        .at_prompt = prompt_state_ == readline::PromptState::AtPrompt,
+        .can_draw = !model_dialog_ && !typing_.active(),
+        .now = readline::Clock::now(),
+    };
+}
+
+std::expected<void, IoError> Core::apply(ShelfStep step)
+{
+    if (!step.screen.empty())
+    {
+        if (std::expected<void, IoError> drawn = write_screen(step.screen); !drawn)
+        {
+            return drawn;
+        }
+        // The drawing may have cleared the thinking line, below the prompt.
+        if (thinking())
+        {
+            if (std::expected<void, IoError> shown = write_screen(thinking_.show(kThinkingText, screen_size())); !shown)
+            {
+                return shown;
+            }
+        }
+    }
+    const bool reserved = shelf_->drawn();
+    toast_.set_rows_below_reserved(reserved);
+    thinking_.set_rows_below_reserved(reserved);
+    indicator_.set_rows_below_reserved(reserved);
+    set_terminal_reset(shelf_->fatal_reset_bytes());
+    if (step.resize && resize_pty_)
+    {
+        resize_pty_(*step.resize);
+    }
+    if (std::expected<void, IoError> asked = write_screen(step.query); !asked)
+    {
+        return asked;
+    }
+    if (!step.keys.empty())
+    {
+        if (std::expected<void, IoError> handled = handle_input(step.keys); !handled)
+        {
+            return handled;
+        }
+    }
+    if (std::expected<void, IoError> shown = display(step.output); !shown)
+    {
+        return shown;
+    }
+    if (step.refused)
+    {
+        return show_toast(
+            *step.refused == ShelfRefusal::TooSmall ? "AI shelf unavailable: the terminal is too small."
+                                                    : "AI shelf unavailable: the terminal does not report the cursor.");
+    }
+    return {};
+}
+
+std::expected<void, IoError> Core::shelf_input(std::string keys)
+{
+    if (std::expected<void, IoError> applied = apply(shelf_->input(keys, shelf_context())); !applied)
+    {
+        return applied;
+    }
+    // The focus key, alone in its read, at bash's own prompt, with nothing of Ben's in
+    // progress. Otherwise it goes on, to bash or the running program, like any key.
+    if (keys == kFocusKey && focus_available_ && prompt_state_ == readline::PromptState::AtPrompt &&
+        !handoff_.after_enter() && !handoff_.deadline() && !waiting() && !model_dialog_ && !typing_.active() &&
+        !paste_.in_paste())
+    {
+        // The lines below the prompt are where the shelf may be drawn.
+        if (std::expected<void, IoError> removed =
+                write_screen(toast_.dismiss() + thinking_.hide() + indicator_.hide());
+            !removed)
+        {
+            return removed;
+        }
+        return apply(shelf_->toggle(shelf_context()));
+    }
+    if (keys.empty())
+    {
+        return {};
+    }
+    return handle_input(keys);
 }
 
 void Core::capture_output(std::string_view output)
@@ -310,13 +411,15 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             model_dialog_ || toast_.visible() || thinking() || indicator_.visible()
                 ? std::optional(readline::Clock::now() + kResizeCheck)
                 : std::nullopt;
+        const std::optional<readline::Clock::time_point> shelf_wait =
+            shelf_ ? shelf_->deadline(readline::Clock::now()) : std::nullopt;
         Event event;
         const std::optional<readline::Clock::time_point> redraw_wait =
             awaited_redraw_ ? std::optional(awaited_redraw_->until) : std::nullopt;
         const PopStatus status = events.pop(
             event, earliest(
                        {line_access_.deadline(), handoff_.deadline(), model_escape, resize_check, toast_.deadline(),
-                        typing_.deadline(), redraw_wait, escape_toggle_until_}));
+                        typing_.deadline(), redraw_wait, escape_toggle_until_, shelf_wait}));
         if (status == PopStatus::Closed)
         {
             break;
@@ -326,7 +429,15 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             std::expected<void, IoError> handled;
             if (const auto* input = std::get_if<event::Input>(&event))
             {
-                handled = handle_input(input->bytes);
+                handled = shelf_ ? shelf_input(input->bytes) : handle_input(input->bytes);
+            }
+            else if (std::holds_alternative<event::Resized>(event))
+            {
+                // With the shelf, `check` below sizes bash's terminal.
+                if (!shelf_ && resize_pty_)
+                {
+                    resize_pty_(screen_size());
+                }
             }
             else if (auto* output = std::get_if<event::Output>(&event))
             {
@@ -465,6 +576,13 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         if (std::expected<void, IoError> updated = update_indicator(); !updated)
         {
             return updated;
+        }
+        if (shelf_)
+        {
+            if (std::expected<void, IoError> checked = apply(shelf_->check(shelf_context())); !checked)
+            {
+                return checked;
+            }
         }
     }
     return {};
@@ -1198,6 +1316,13 @@ std::expected<void, IoError> Core::leave_screen()
     {
         return left;
     }
+    if (shelf_)
+    {
+        if (std::expected<void, IoError> restored = write_screen(shelf_->own_screen_left()); !restored)
+        {
+            return restored;
+        }
+    }
     const std::string output = std::exchange(output_while_dialog_, std::string{});
     return display(output);
 }
@@ -1213,6 +1338,13 @@ std::expected<void, IoError> Core::open_model_dialog(std::string_view held)
     if (std::expected<void, IoError> entered = write_screen(kEnterScreen); !entered)
     {
         return entered;
+    }
+    if (shelf_)
+    {
+        if (std::expected<void, IoError> released = write_screen(shelf_->own_screen_entered()); !released)
+        {
+            return released;
+        }
     }
     return model_input(held);
 }
@@ -1365,6 +1497,22 @@ std::expected<void, IoError> Core::show_toast(std::string_view message)
 
 std::expected<void, IoError> Core::display(std::string_view output)
 {
+    if (!shelf_ || output.empty())
+    {
+        return present(output);
+    }
+    // Only what reaches the screen is changed; execution capture has the bytes as bash wrote
+    // them.
+    ShelfStep step = shelf_->output(output, shelf_context());
+    if (std::expected<void, IoError> presented = present(std::exchange(step.screen, {})); !presented)
+    {
+        return presented;
+    }
+    return apply(std::move(step));
+}
+
+std::expected<void, IoError> Core::present(std::string_view output)
+{
     if (output.empty())
     {
         return {};
@@ -1511,6 +1659,10 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
                 return resolve(std::move(*resolution));
             }
         }
+    }
+    else if (authenticated->fields() == "focus-available")
+    {
+        focus_available_ = true;
     }
     else if (const std::optional<readline::SubmittedLine> line = readline::parse_submitted_line(*authenticated))
     {

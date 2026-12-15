@@ -963,7 +963,7 @@ The worker does one step at a time and the core decides the next one, because on
 
 ## AI shelf
 
-**Decided 2026-12-15 (D-58 to D-63); S0 done, S1 to S7 planned** ([ROADMAP.md](ROADMAP.md#ai-shelf--answers-below-bash-in-the-same-terminal-decided-2026-12-15)). Requirements SHF, TRB-13 to TRB-19 and CFG-11 to CFG-13. The terminal technique was validated by a proof of concept on `dmaroff/master/feature/ai-shelf-poc`, kept as a reference; production code ports it rather than merging that branch. The focus shortcut is F7 by default (D-60), measured in Konsole, VS Code and tmux. It toggles in both directions, and Esc also returns to Bash.
+**Decided 2026-12-15 (D-58 to D-63); S0 and S1 done, S2 to S7 planned** ([ROADMAP.md](ROADMAP.md#ai-shelf--answers-below-bash-in-the-same-terminal-decided-2026-12-15)). Requirements SHF, TRB-13 to TRB-19 and CFG-11 to CFG-13. The terminal technique was validated by a proof of concept on `dmaroff/master/feature/ai-shelf-poc`, kept as a reference; production code ports it rather than merging that branch. The focus shortcut is F7 by default (D-60), measured in Konsole, VS Code and tmux. It toggles in both directions, and Esc also returns to Bash.
 
 ```
  ~/projects $ make                                            ┐
@@ -984,7 +984,7 @@ The worker does one step at a time and the core decides the next one, because on
 - **Drawing.** Ben does not assume the terminal's saved-cursor slot (DECSC) is free, because Bash's programs may be using it. Before drawing, the core asks the terminal for the cursor's position (`CSI 6n`), holds Bash's output until the reply, draws with absolute moves, and then puts the cursor, the attributes and the character sets back.
 - **Resizing.** The core owns Bash's terminal size. At the prompt, Ben clears below the cursor and redraws the shelf, then resizes the PTY, so readline redraws its line after the shelf is in place.
 
-**S1 hardens the proof of concept's known limits:**
+**S1 hardened the proof of concept's known limits:**
 
 | Limit in the proof of concept | In production |
 |---|---|
@@ -992,9 +992,18 @@ The worker does one step at a time and the core decides the next one, because on
 | A resize while a command runs leaves leftovers | The first prompt after such a resize clears below the cursor and redraws the shelf. |
 | Full-screen programs hide the shelf | Entering the alternate screen releases the shelf: Ben resets the scroll region and gives Bash every row. Leaving it restores the shelf (UI-8, SHF-13). |
 | The size is polled every 100 ms | The signal watcher posts a resize event to the core, which resizes the PTY in every case, with the shelf open or not. |
-| A cursor reply can be ambiguous | Queries are sent only at the prompt with Bash's output held, and Bash's own queries are counted, so their replies reach Bash. DECXCPR is used where the terminal answers it (measurements below); otherwise CPR, with a short timeout, and a reply that does not fit is not used. |
+| A cursor reply can be ambiguous | A query is sent when the shelf is opened or closed at the prompt, and again after something moved or erased the screen (a resize, a clear, a full-screen program ending), which may be while a command runs. Bash's output is held until the reply, and Bash's own queries are counted, so their replies reach Bash. DECXCPR is used where the terminal answers it (measurements below); otherwise CPR, with a short timeout, and a reply that does not fit is not used. |
 | Abnormal termination leaves the scroll region | Ben resets on exit and on every fatal signal it can catch, with one async-signal-safe `write(2)` of a fixed reset. `SIGKILL` cannot be caught: documented, `reset` fixes it. |
 | Closing over a wrapped readline line | The shelf is erased and Bash's rows restored before the PTY grows, so readline's redraw is the last writer. |
+
+**As built in S1 (2026-12-15).** `shelf.hpp` holds the layout, the display filter and a `Shelf` state machine that does no I/O: each call returns a `ShelfStep` that the core applies. It shows placeholder text only, behind `BEN_SHELF_PREVIEW=1` (removed once the shelf is complete); without it nothing changes. F7 opens and closes it, at the prompt, and only when the integration script could bind it: a binding of the user's own is kept, and Ben says the shelf cannot be focused.
+
+- While the shelf is drawn, the toast, the thinking line and the indicator clear only their own row.
+- A terminal that becomes too small hides the shelf and gives Bash every row; it returns when the terminal grows again. Opening it on too small a terminal, or one that reports no cursor position, is refused with a message.
+- Ben's own alternate-screen dialog gets every row, and the shelf is drawn again after it.
+- Ben learns of a full-screen program only when it enters the alternate screen, so the program may start with Bash's N rows and is resized at once. Programs handle this as any resize; `vim` started with no file loses its intro text.
+- **Checked in VS Code's terminal engine** (VS Code's own `@xterm/headless` and `node-pty`, run by its Electron): lines scrolled out of Bash's rows reach the scrollback once each and in order, through opening, closing, resizing and `vim`.
+- **Known limit.** When a terminal narrows, xterm.js moves the cursor down by the number of lines it wraps below it, without Ben being involved. The shelf's rule and text are such lines, so an old copy of the prompt can stay above the new one. Nothing is lost.
 
 ### Focus, keys and placement
 

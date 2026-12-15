@@ -133,6 +133,7 @@
 #include "request_line.hpp"
 #include "session_history.hpp"
 #include "session_token.hpp"
+#include "shelf.hpp"
 #include "suggestions.hpp"
 #include "terminal.hpp"
 #include "toast.hpp"
@@ -174,6 +175,11 @@ struct OutputClosed
 {
 };
 
+// The user's terminal changed size.
+struct Resized
+{
+};
+
 // The classification of the AI shortcut's request `id`, from the core's ask worker (CLS-1).
 struct Classified
 {
@@ -201,6 +207,7 @@ using Event = std::variant<
     event::Input,
     event::Output,
     event::OutputClosed,
+    event::Resized,
     event::Classified,
     event::CommandReply,
     event::ModelsListed>;
@@ -417,6 +424,24 @@ public:
     // `history`. Without it, nothing is recorded. Call before `run`.
     void set_session_history(SessionHistory history);
 
+    // How the core gives bash's terminal a new size, after `event::Resized` and as the AI shelf
+    // takes and gives back rows. Call before `run`.
+    void set_pty_resize(std::function<void(WindowSize)> resize_pty)
+    {
+        resize_pty_ = std::move(resize_pty);
+    }
+
+    // Turns on the AI shelf, which in S1 shows placeholder text: the focus key at the prompt
+    // opens and closes it. Call after `set_charset`, `set_screen_size` and `set_pty_resize`,
+    // and before `run`.
+    void enable_shelf();
+
+    // Whether the shelf is drawn, for tests.
+    [[nodiscard]] bool shelf_drawn() const
+    {
+        return shelf_ && shelf_->drawn();
+    }
+
     // The session's history, if it has one. The core is its only user: for tests, read it
     // only while `run` is not running.
     [[nodiscard]] SessionHistory* session_history()
@@ -615,6 +640,18 @@ private:
     // takes the Bash version from it, or offers it to the pending line request. A payload
     // without the token is discarded and changes nothing.
     [[nodiscard]] std::expected<void, IoError> handle_payload(const std::string& payload);
+    // Writes bash's output, already filtered, with Ben's own lines around it.
+    [[nodiscard]] std::expected<void, IoError> present(std::string_view output);
+    // What the shelf needs to know of the session.
+    [[nodiscard]] ShelfContext shelf_context() const;
+    // Does what the shelf decided, in the order `ShelfStep` gives.
+    [[nodiscard]] std::expected<void, IoError> apply(ShelfStep step);
+    // Takes the keys read: the shelf's cursor reply and the focus key are Ben's, the rest go on.
+    [[nodiscard]] std::expected<void, IoError> shelf_input(std::string keys);
+    std::function<void(WindowSize)> resize_pty_;
+    std::optional<Shelf> shelf_;
+    // Bash has bound the focus key, so Ben may take it.
+    bool focus_available_ = false;
     // Gives the execution capture bash's output between two messages.
     void capture_output(std::string_view output);
     // Records an execution the capture closed, if any.

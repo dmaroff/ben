@@ -90,7 +90,8 @@ ChildCommand bash_command(
     const std::filesystem::path& script,
     const std::filesystem::path& pipe,
     const std::filesystem::path& token_file,
-    const ChatSettings& settings)
+    const ChatSettings& settings,
+    bool shelf)
 {
     ChildCommand command = ChildCommand::inherit(std::string(kBash));
     command.arguments = {"--init-file", script.string()};
@@ -107,6 +108,14 @@ ChildCommand bash_command(
     const AiShortcutKey& shortcut = ai_shortcut_key(settings.ai_shortcut);
     command.environment.insert_or_assign(std::string(kAiShortcutEnvVar), std::string(shortcut.readline));
     command.environment.insert_or_assign(std::string(kAiShortcutNameEnvVar), std::string(shortcut.name));
+    if (shelf)
+    {
+        command.environment.insert_or_assign(std::string(kFocusKeyEnvVar), "\\e[18~");
+    }
+    else
+    {
+        command.environment.erase(std::string(kFocusKeyEnvVar));
+    }
     command.environment.insert_or_assign(std::string(kTokenFileEnvVar), token_file.string());
     // Bash and every program it runs inherit the marker, so a `ben` started there refuses to
     // start (SH-12). Set in the child's copy of the environment only, never in Ben's own.

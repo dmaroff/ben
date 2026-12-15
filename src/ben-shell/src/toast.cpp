@@ -136,7 +136,8 @@ std::string Toast::dismiss()
         return {};
     }
     shown_.reset();
-    return std::string(kMakeRoom) + std::string(kToRowBelow) + std::string(kClearBelow) + std::string(kRestoreCursor);
+    return std::string(kMakeRoom) + std::string(kToRowBelow) +
+           std::string(rows_below_reserved_ ? kClearRow : kClearBelow) + std::string(kRestoreCursor);
 }
 
 std::optional<std::size_t> Toast::shade_at(readline::Clock::duration elapsed, readline::Clock::duration lifetime)
@@ -179,7 +180,8 @@ std::string LineBelow::hide()
         return {};
     }
     drawn_ = false;
-    return std::string(kMakeRoom) + std::string(kToRowBelow) + std::string(kClearBelow) + std::string(kRestoreCursor);
+    return std::string(kMakeRoom) + std::string(kToRowBelow) +
+           std::string(rows_below_reserved_ ? kClearRow : kClearBelow) + std::string(kRestoreCursor);
 }
 
 std::string Toast::draw() const

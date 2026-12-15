@@ -2942,7 +2942,8 @@ public:
         const std::optional<std::string>& bashrc = std::nullopt,
         AiShortcut shortcut = AiShortcut::CtrlSpace,
         const std::vector<std::string>& history = {},
-        bool history_fails = false)
+        bool history_fails = false,
+        bool shelf = false)
         : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(support::make_home(dir_, bashrc))
     {
         enlarge(screen_);
@@ -2955,11 +2956,15 @@ public:
         const AiShortcutKey& key = ai_shortcut_key(shortcut);
         command.environment.insert_or_assign("BEN_AI_SHORTCUT", std::string(key.readline));
         command.environment.insert_or_assign("BEN_AI_SHORTCUT_NAME", std::string(key.name));
+        if (shelf)
+        {
+            command.environment.insert_or_assign("BEN_FOCUS_KEY", "\\e[18~");
+        }
         support::deliver_token(token, dir_, command);
         session_.emplace(ShellSession::spawn(WindowSize{.rows = 24, .columns = 80}, command).value());
         output_ = start_output_reader(session_->master(), events_, stop_.descriptor());
         core_ = std::jthread(
-            [this, &provider, shortcut, history, history_fails, token = std::move(token),
+            [this, &provider, shortcut, history, history_fails, shelf, token = std::move(token),
              pty = PtyWriter::start(session_->master()).value()]() mutable
             {
                 {
@@ -2988,6 +2993,17 @@ public:
                         {
                             return size_.load();
                         });
+                    if (shelf)
+                    {
+                        // As `run` does with `BEN_SHELF_PREVIEW=1`.
+                        core.set_pty_resize(
+                            [this](WindowSize size)
+                            {
+                                pty_rows_ = size.rows;
+                                session_->resize(size);
+                            });
+                        core.enable_shelf();
+                    }
                     result_ = core.run(events_);
                     ask_outcome_ = core.ask_outcome();
                     ask_conflict_ = core.ask_conflict();
@@ -3028,6 +3044,19 @@ public:
     {
         size_.store(size);
         session_->resize(size);
+    }
+
+    // The rows the core last gave bash's terminal, with the shelf.
+    [[nodiscard]] std::uint16_t pty_rows() const
+    {
+        return pty_rows_.load();
+    }
+    // Changes the terminal's size and tells the core, as the signal watcher does with the
+    // shelf: the core resizes bash's terminal itself.
+    void resize_screen(WindowSize size)
+    {
+        size_.store(size);
+        ASSERT_TRUE(events_.push(event::Resized{}));
     }
 
     // Reads the screen for `duration`.
@@ -3108,6 +3137,7 @@ private:
     std::vector<std::string> recalled_after_;
     std::vector<RecordedExecution> executions_after_;
     std::atomic<WindowSize> size_ = WindowSize{.rows = 24, .columns = 80};
+    std::atomic<std::uint16_t> pty_rows_ = 24;
     std::atomic<bool> finished_ = false;
     // Declared last, so both threads are joined before the members they use are destroyed.
     std::jthread output_;
@@ -4459,6 +4489,205 @@ TEST(CaptureWithBash, APasteOfSeveralLinesAndReverseSearchAreRecorded)
     EXPECT_EQ(recorded[2].command, "echo sear\"\"ched");
     EXPECT_EQ(recorded[3].command, "echo sear\"\"ched");
     EXPECT_EQ(recorded[3].attribution, "Certain");
+}
+
+// The AI shelf's placeholder, with a real bash. The screen is a pipe, so each test answers the
+// core's cursor queries as a terminal that only answers the plain form would.
+constexpr std::string_view kShelfText = "Ben AI shelf";
+
+// Waits for the core's next cursor query after `from`, and answers it with `reply`.
+void answer_cursor_query(AskSession& session, std::size_t from, std::string_view reply)
+{
+    ASSERT_TRUE(session.wait_for(kCursorQuery, from)) << ::testing::PrintToString(session.shown().substr(from));
+    session.type(reply);
+}
+
+// Waits until the core has given bash's terminal `rows` rows.
+bool wait_for_pty_rows(const AskSession& session, std::uint16_t rows)
+{
+    const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+    while (session.pty_rows() != rows && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(10ms);
+    }
+    return session.pty_rows() == rows;
+}
+
+// Opens the shelf at bash's prompt, the cursor at `reply`'s position, on a 24-row screen.
+void open_shelf(AskSession& session, std::string_view reply = "\x1b[5;3R")
+{
+    const std::size_t before = session.shown().size();
+    session.type(kFocusKey);
+    answer_cursor_query(session, before, reply);
+    ASSERT_TRUE(session.wait_for(kShelfText, before)) << ::testing::PrintToString(session.shown().substr(before));
+    ASSERT_TRUE(wait_for_pty_rows(session, 18));
+}
+
+// An interactive bash with the shelf available, its prompt `$ `.
+struct ShelfSession
+{
+    explicit ShelfSession(const std::string& bashrc = "PS1='$ '\n")
+        : provider(suggested_reply()), session(provider, bashrc, AiShortcut::CtrlSpace, {}, false, true)
+    {
+        // The script's report that the focus key is bound comes before the first prompt ends.
+        session.watch(200ms);
+    }
+
+    CommandProvider provider;
+    AskSession session;
+};
+
+TEST(ShelfWithBash, APartlyTypedLineSurvivesOpeningAndClosingAndRunsAsTyped)
+{
+    ShelfSession shelf;
+    AskSession& session = shelf.session;
+    session.type("echo par");
+    ASSERT_TRUE(session.wait_for("echo par"));
+    std::size_t before = session.shown().size();
+    open_shelf(session, "\x1b[5;11R");
+    const std::string opened = session.shown().substr(before);
+    EXPECT_NE(opened.find("\x1b[1;18r"), std::string::npos) << ::testing::PrintToString(opened);
+    EXPECT_NE(opened.find("\x1b[5;11H\x1b[0m"), std::string::npos) << ::testing::PrintToString(opened);
+    session.watch(200ms);
+
+    run_line(session, "tial\r", "partial\r\n");
+    session.type("echo again");
+    ASSERT_TRUE(session.wait_for("echo again"));
+    before = session.shown().size();
+    session.type(kFocusKey);
+    answer_cursor_query(session, before, "\x1b[7;13R");
+    ASSERT_TRUE(session.wait_for("\x1b[r\x1b[19;1H\x1b[0m\x1b[J\x1b[7;13H\x1b[0m", before))
+        << ::testing::PrintToString(session.shown().substr(before));
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+    session.watch(200ms);
+    run_line(session, "\r", "again\r\n");
+    session.finish();
+    EXPECT_EQ(recorded_commands(session), (std::vector<std::string>{"echo partial", "echo again"}));
+}
+
+// Runs a command that resets the scroll region and moves below the shelf, and returns what
+// Execution History recorded of it.
+RecordedExecution run_region_escape(bool with_shelf)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, std::string("PS1='$ '\n"), AiShortcut::CtrlSpace, {}, false, with_shelf);
+    if (with_shelf)
+    {
+        session.watch(200ms);
+        open_shelf(session);
+    }
+    const std::size_t before = session.shown().size();
+    run_line(
+        session, "printf 'a\\e[r\\e[30;1Hb\\n'\r",
+        with_shelf ? "a\x1b[1;18r\x1b[18;1Hb\r\n" : "a\x1b[r\x1b[30;1Hb\r\n");
+    EXPECT_EQ(session.shown().find("\x1b[30;1Hb", before) == std::string::npos, with_shelf)
+        << ::testing::PrintToString(session.shown().substr(before));
+    session.finish();
+    EXPECT_EQ(session.executions_after().size(), 1U);
+    return session.executions_after().empty() ? RecordedExecution{} : session.executions_after().front();
+}
+
+TEST(ShelfWithBash, OnlyTheScreenSeesTheClampedSequencesAndCaptureIsUnchanged)
+{
+    const RecordedExecution with_shelf = run_region_escape(true);
+    const RecordedExecution without = run_region_escape(false);
+    EXPECT_EQ(with_shelf.output, without.output);
+    EXPECT_EQ(with_shelf.command, without.command);
+    EXPECT_TRUE(with_shelf.output.has_value());
+}
+
+TEST(ShelfWithBash, TheFocusKeyReachesAProgramReadingIt)
+{
+    ShelfSession shelf;
+    AskSession& session = shelf.session;
+    const std::size_t before = session.shown().size();
+    session.type("read -r v; echo \"got-${#v}\"\r");
+    session.watch(300ms);
+    session.type(kFocusKey);
+    session.type("\r");
+    ASSERT_TRUE(session.wait_for("got-5", before)) << ::testing::PrintToString(session.shown().substr(before));
+    EXPECT_EQ(session.shown().find(kCursorQuery, before), std::string::npos);
+    session.finish();
+}
+
+TEST(ShelfWithBash, AUsersOwnBindingOfTheFocusKeyIsKept)
+{
+    ShelfSession shelf("PS1='$ '\nbind '\"\\e[18~\": \"mine\"'\n");
+    AskSession& session = shelf.session;
+    EXPECT_NE(session.shown().find("F7"), std::string::npos) << "Ben says the shelf cannot be focused";
+    const std::size_t before = session.shown().size();
+    session.type(kFocusKey);
+    ASSERT_TRUE(session.wait_for("mine", before)) << ::testing::PrintToString(session.shown().substr(before));
+    EXPECT_EQ(session.shown().find(kCursorQuery, before), std::string::npos);
+    EXPECT_EQ(session.pty_rows(), 24);
+    session.finish();
+}
+
+TEST(ShelfWithBash, ErasingTheScreenAndResizingDrawTheShelfAgainAndTooSmallHidesIt)
+{
+    ShelfSession shelf;
+    AskSession& session = shelf.session;
+    open_shelf(session);
+
+    std::size_t before = session.shown().size();
+    session.type("printf '\\e[H\\e[2J'\r");
+    answer_cursor_query(session, before, "\x1b[2;3R");
+    ASSERT_TRUE(session.wait_for(kShelfText, before)) << ::testing::PrintToString(session.shown().substr(before));
+    session.watch(200ms);
+
+    before = session.shown().size();
+    session.resize_screen(WindowSize{.rows = 30, .columns = 80});
+    answer_cursor_query(session, before, "\x1b[2;3R");
+    ASSERT_TRUE(session.wait_for("\x1b[1;24r", before)) << ::testing::PrintToString(session.shown().substr(before));
+    EXPECT_TRUE(wait_for_pty_rows(session, 24));
+    session.watch(200ms);
+
+    before = session.shown().size();
+    session.resize_screen(WindowSize{.rows = 9, .columns = 80});
+    answer_cursor_query(session, before, "\x1b[2;3R");
+    ASSERT_TRUE(session.wait_for("\x1b[r", before)) << ::testing::PrintToString(session.shown().substr(before));
+    EXPECT_TRUE(wait_for_pty_rows(session, 9));
+    session.watch(200ms);
+
+    // It comes back when the terminal grows again.
+    before = session.shown().size();
+    session.resize_screen(WindowSize{.rows = 24, .columns = 80});
+    answer_cursor_query(session, before, "\x1b[2;3R");
+    ASSERT_TRUE(session.wait_for(kShelfText, before)) << ::testing::PrintToString(session.shown().substr(before));
+    EXPECT_TRUE(wait_for_pty_rows(session, 18));
+    session.finish();
+}
+
+TEST(ShelfWithBash, AFullScreenProgramHasEveryRowAndTheShelfComesBackAfterIt)
+{
+    ShelfSession shelf;
+    AskSession& session = shelf.session;
+    open_shelf(session);
+    std::size_t before = session.shown().size();
+    session.type("printf '\\e[?1049h'; read -r v; printf '\\e[?1049l'; echo ba''ck\r");
+    ASSERT_TRUE(session.wait_for("\x1b[?1049h\x1b[r", before))
+        << ::testing::PrintToString(session.shown().substr(before));
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+    session.watch(300ms);
+    before = session.shown().size();
+    session.type("\r");
+    answer_cursor_query(session, before, "\x1b[3;1R");
+    ASSERT_TRUE(session.wait_for("back\r\n", before)) << ::testing::PrintToString(session.shown().substr(before));
+    const std::string after = session.shown().substr(before);
+    EXPECT_LT(after.find(kShelfText), after.find("back\r\n")) << "drawn before anything more of the program's";
+    EXPECT_TRUE(wait_for_pty_rows(session, 18));
+    session.finish();
+}
+
+TEST(ShelfWithBash, ExitingGivesTheWholeScreenBack)
+{
+    ShelfSession shelf;
+    AskSession& session = shelf.session;
+    open_shelf(session);
+    const std::size_t before = session.shown().size();
+    session.finish();
+    EXPECT_NE(session.shown().find("\x1b[r", before), std::string::npos)
+        << ::testing::PrintToString(session.shown().substr(before));
 }
 
 } // namespace

@@ -83,6 +83,12 @@ public:
     // Removes the toast at once. Returns what to write, empty when none is shown.
     [[nodiscard]] std::string dismiss();
 
+    // While the rows further down belong to the AI shelf, only the toast's own row is cleared.
+    void set_rows_below_reserved(bool reserved)
+    {
+        rows_below_reserved_ = reserved;
+    }
+
     // The step of the fade at `elapsed` into `lifetime`: 0 is fully visible, 4 the dimmest,
     // and none once the lifetime has ended. Steps 1 to 4 each take an eighth of the
     // lifetime, after the first half.
@@ -106,6 +112,7 @@ private:
     [[nodiscard]] std::string draw() const;
 
     std::optional<Shown> shown_;
+    bool rows_below_reserved_ = false;
 };
 
 // What the thinking line says.
@@ -134,7 +141,14 @@ public:
     // Removes it. Returns what to write, empty when it is not drawn.
     [[nodiscard]] std::string hide();
 
+    // As `Toast::set_rows_below_reserved`.
+    void set_rows_below_reserved(bool reserved)
+    {
+        rows_below_reserved_ = reserved;
+    }
+
 private:
+    bool rows_below_reserved_ = false;
     std::optional<WindowSize> size_;
     bool drawn_ = false;
 };

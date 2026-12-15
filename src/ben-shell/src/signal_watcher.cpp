@@ -2,6 +2,7 @@
 
 #include "file_descriptor.hpp"
 
+#include <algorithm>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -30,6 +31,25 @@ struct SignalPipe
 // only lock-free atomics.
 std::atomic<int> g_handler_pipe{-1};
 static_assert(std::atomic<int>::is_always_lock_free);
+
+// The bytes a fatal signal writes, and where. The length is published after the bytes, so the
+// handler reads a complete reset or none.
+std::array<char, 64> g_reset_bytes{};
+std::atomic<std::size_t> g_reset_size{0};
+std::atomic<int> g_reset_descriptor{-1};
+static_assert(std::atomic<std::size_t>::is_always_lock_free);
+
+void handle_fatal_signal(int signal)
+{
+    const std::size_t size = g_reset_size.load();
+    const int descriptor = g_reset_descriptor.load();
+    if (size > 0 && descriptor >= 0)
+    {
+        [[maybe_unused]] const ssize_t written = ::write(descriptor, g_reset_bytes.data(), size);
+    }
+    // `SA_RESETHAND` has given the signal its default action back.
+    ::raise(signal);
+}
 
 void handle_signal(int signal)
 {
@@ -74,7 +94,7 @@ void drain(int descriptor)
 }
 
 // The thread: acts on each signal until the stop signal is raised or bash is stopped.
-void watch(int signals, int stop, const ShellSession& session)
+void watch(int signals, int stop, const ShellSession& session, const std::function<void()>& on_resize)
 {
     std::array<pollfd, 2> entries{
         pollfd{.fd = signals, .events = POLLIN, .revents = 0},
@@ -99,11 +119,7 @@ void watch(int signals, int stop, const ShellSession& session)
         {
             if (signal == SIGWINCH)
             {
-                const std::expected<WindowSize, IoError> size = terminal_size();
-                if (size)
-                {
-                    session.resize(*size);
-                }
+                on_resize();
             }
             else
             {
@@ -116,7 +132,7 @@ void watch(int signals, int stop, const ShellSession& session)
 
 } // namespace
 
-std::expected<SignalWatcher, IoError> SignalWatcher::start(const ShellSession& session)
+std::expected<SignalWatcher, IoError> SignalWatcher::start(const ShellSession& session, std::function<void()> on_resize)
 {
     const std::expected<const SignalPipe*, IoError> pipe = signal_pipe();
     if (!pipe)
@@ -145,7 +161,9 @@ std::expected<SignalWatcher, IoError> SignalWatcher::start(const ShellSession& s
     SignalWatcher watcher(std::move(*stop));
     try
     {
-        watcher.thread_ = std::jthread(watch, (*pipe)->read_end.get(), watcher.stop_.descriptor(), std::cref(session));
+        // The thread gets its own copy of `on_resize`.
+        watcher.thread_ = std::jthread(
+            watch, (*pipe)->read_end.get(), watcher.stop_.descriptor(), std::cref(session), std::move(on_resize));
     }
     catch (const std::system_error& error)
     {
@@ -158,6 +176,35 @@ std::expected<SignalWatcher, IoError> SignalWatcher::start(const ShellSession& s
     }
     g_handler_pipe.store((*pipe)->write_end.get());
     return watcher;
+}
+
+void install_terminal_reset(int descriptor)
+{
+    g_reset_descriptor.store(descriptor);
+    for (const int signal : {SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGINT, SIGQUIT, SIGSEGV})
+    {
+        struct sigaction current{};
+        if (::sigaction(signal, nullptr, &current) != 0 || (current.sa_flags & SA_SIGINFO) != 0 ||
+            current.sa_handler != SIG_DFL)
+        {
+            continue;
+        }
+        struct sigaction action{};
+        action.sa_handler = handle_fatal_signal;
+        sigemptyset(&action.sa_mask);
+        action.sa_flags = SA_RESETHAND | SA_NODEFER;
+        ::sigaction(signal, &action, nullptr);
+    }
+}
+
+void set_terminal_reset(std::string_view bytes)
+{
+    g_reset_size.store(0);
+    if (bytes.size() <= g_reset_bytes.size())
+    {
+        std::ranges::copy(bytes, g_reset_bytes.begin());
+        g_reset_size.store(bytes.size());
+    }
 }
 
 SignalWatcher::~SignalWatcher()

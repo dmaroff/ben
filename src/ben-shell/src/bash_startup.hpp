@@ -37,6 +37,10 @@ inline constexpr std::string_view kAiShortcutEnvVar = "BEN_AI_SHORTCUT";
 // about a conflict.
 inline constexpr std::string_view kAiShortcutNameEnvVar = "BEN_AI_SHORTCUT_NAME";
 
+// The environment variable that tells bash to bind the AI shelf's focus key to nothing, in
+// readline's notation. Set only while the shelf is on; bash keeps a binding of the user's own.
+inline constexpr std::string_view kFocusKeyEnvVar = "BEN_FOCUS_KEY";
+
 // The SGR parameters for `color` on the terminal of `command`, judged from its environment:
 //   - none if `NO_COLOR` is set and not empty, or `TERM` is unset, empty or `dumb`;
 //   - 24-bit colour, `38;2;R;G;B`, if `COLORTERM` is `truecolor` or `24bit`;
@@ -54,11 +58,13 @@ void bash_environment(ChildCommand& command, const ChatSettings& settings);
 // directory cannot be read, for example because it was deleted, bash starts in the home
 // directory. The prompt mark's colour is passed in
 // `BEN_HINT_SGR`, from `settings.hint_color` and `hint_style`. The nested-session marker,
-// `kActiveSessionEnvVar`, is set to `1`, replacing any inherited value.
+// `kActiveSessionEnvVar`, is set to `1`, replacing any inherited value. With `shelf`, the AI
+// shelf's focus key is named in `kFocusKeyEnvVar`.
 [[nodiscard]] ChildCommand bash_command(
     const std::filesystem::path& script,
     const std::filesystem::path& pipe,
     const std::filesystem::path& token_file,
-    const ChatSettings& settings);
+    const ChatSettings& settings,
+    bool shelf = false);
 
 } // namespace ben::shell
