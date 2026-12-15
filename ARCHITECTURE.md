@@ -15,12 +15,12 @@ Requirement identifiers, such as `SEC-3`, refer to [REQUIREMENTS.md](REQUIREMENT
 
 **Ben is an intelligent Bash shell, not a conversational AI application wrapped around Bash (D-32).** It runs the user's Bash inside a pseudo-terminal (PTY) and brings AI assistance into the normal command line. Bash stays the primary interface at all times:
 - type a Bash command and press Enter to run it;
-- type a plain-language request and press Ctrl+], the AI shortcut by default, to get a recommended Bash command on that same line (see [Inline assistance](#inline-assistance-d-23));
-- review or edit it, cycle through the alternatives, and press Enter to run it.
+- type a plain-language request and press Ctrl+], the AI shortcut by default; the answer appears in the AI shelf, rows below Bash in the same terminal (see [AI shelf](#ai-shelf));
+- move the focus to the shelf, choose a command, and have it placed on the Bash line; review or edit it, and press Enter in Bash to run it.
 
-The AI helps build commands. It never operates the shell. There are no modes to switch and no chat panel to open. Dialogs and alternate-screen views are used only for configuration: Ben Setup, the model dialog, keys and settings.
+The AI helps build commands. It never operates the shell. Bash has the keyboard by default; the shelf takes it only when the user moves the focus there, never takes typed text, and never runs anything. Bash never writes into the shelf. Where the shelf cannot work, the earlier [inline assistance](#inline-assistance-d-23) on the command line is kept unchanged (inline mode). Dialogs and alternate-screen views are used only for configuration: Ben Setup, the model dialog, keys and settings. Revised 2026-12-15 (D-32 revised by D-58).
 
-**Scope (D-32, D-44).** Current work is inline command generation, the machine fingerprint, and the configuration Ben already has. The Session History milestone (D-44 to D-52), decided 2026-12-14 and planned, adds AI History and recall, Execution History, request classification and troubleshooting with history the user sends (see [Session History](#session-history)). Withdrawn on 2026-12-14 and kept below only as history:
+**Scope (D-32, D-44).** Current work is inline command generation, the machine fingerprint, and the configuration Ben already has. The Session History milestone (D-44 to D-52), decided 2026-12-14 and planned, adds AI History and recall, Execution History, request classification and troubleshooting with history the user sends (see [Session History](#session-history)). The AI shelf milestone (D-58 to D-63), decided 2026-12-15, moves answers and troubleshooting into the shelf, adds a bounded troubleshooting conversation, and replaces Session History P7 and P8 (see [AI shelf](#ai-shelf)). Withdrawn on 2026-12-14 and kept below only as history:
 - the Chat Component, the opt-in Chat preview, conversation history and general-purpose AI discussion (D-44); their code is removed in Session History P2;
 - the Context Editor and the two-step Approve and Send to AI authorization, replaced by Send, Review and Cancel (D-51).
 
@@ -37,7 +37,7 @@ This section explains how the SEC requirements are enforced by structure, not on
 | User keystrokes | Trusted | Relayed to the shell, or handled by Ben's own components. |
 | Shell output (PTY) | Untrusted (SEC-10) | Displayed through the terminal as before. Stored only after sanitizing (HIST-9). Ben messages inside it are accepted only with the session token. |
 | Captured history | Sensitive | Stays local, in memory (HIST-10, HIST-20). Leaves Ben only after the user's Send for one troubleshooting request (TRB-5, D-51). Commands Bash leaves out of its history are never captured (HIST-13). |
-| AI History | Sensitive | Stays local, in memory. Never sent: every request stands alone (ASK-3, CLS-2). |
+| AI History | Sensitive | Stays local, in memory. Never sent from the database. Command-assistance requests stand alone (ASK-3, CLS-2); a troubleshooting follow-up resends only its conversation's earlier requests and replies, held by the core, not read from AI History (TRB-14, D-59). |
 | AI responses | Untrusted (SEC-11) | Rendered after sanitizing. Recommendations are validated before use and never executed. |
 | Configuration file | Trusted data | Parsed as TOML, never executed (CFG-4). Security rules are not represented in it (CFG-7). |
 | Machine facts (`uname`, `os-release`) | Local, not secret, but untrusted as text | Only the five fingerprint fields are read, cut and checked, and sent only with a request made with the AI shortcut (FP, D-33). |
@@ -47,13 +47,14 @@ This section explains how the SEC requirements are enforced by structure, not on
 1. **No execution path (Decided).** The only route from AI output to the shell is `CommandLine`, a validated type that rejects unsafe text instead of changing it (SH-7). Ben places a `CommandLine` through readline's line buffer (`READLINE_LINE`), never by typing it as keystrokes. Readline's line buffer cannot run anything until the user presses Enter (SEC-1, SEC-3).
 2. **Single PTY writer (Decided).** One owner, on the core thread, writes to the shell's input. It forwards user keys, and sends only fixed keys of its own: the line-access trigger keys, and the private sequence that stands for the AI shortcut (D-23, D-37, planned). It sends those only while the shell is at its prompt (SH-8), and holds or discards user keys until the operation completes. It has no function that writes arbitrary bytes on Ben's behalf.
 3. **Dependency boundary (Decided).** `ben-ai` does not depend on `ben-shell` or `ben-data`. Its CMake target does not link them and its headers do not include theirs, so it cannot read either history or the shell, and cannot bypass the Send step (TRB-5). The RequestClassifier lives there too (D-50). C++ does not stop a source file from including another library's header, so a build check fails if `ben-ai` includes a `ben-shell` or `ben-data` header or links either target.
-4. **History only after Send (Decided, D-51; design in P7).** An outgoing request can contain Execution History only as a prepared context the user sent with an explicit Send, for that one request. The type that carries it, and how its construction and single use are enforced, is part of the P7 interaction design checkpoint; the earlier typestate design ([Context authorization](#context-authorization)) is the starting point. Classification and command-assistance requests have no field that can hold history (CLS-2, ASK-3).
+4. **History only after Send (Decided, D-51; design settled 2026-12-15 by D-58 to D-63, built in AI shelf S6).** An outgoing request can contain Execution History only as a prepared context the user sent with an explicit Send, for that one request. The type that carries it, and how its construction and single use are enforced, is designed in AI shelf S6; the earlier typestate design ([Context authorization](#context-authorization)) is the starting point. Classification and command-assistance requests have no field that can hold history (CLS-2, ASK-3).
 5. **No AI tools (Decided).** Requests declare no tools of any kind, including provider-side tools such as web search, web fetch and code execution. Instructions planted in shell output could otherwise use them to send data out (SEC-4).
 6. **Authenticated control channel (Decided).** Messages from bash to Ben carry a per-session token. See [Session token](#session-token).
 7. **Not configurable (Decided).** The configuration types have no fields for the SEC rules (SEC-12, CFG-7).
 8. **A fixed request shape for command generation (Decided, D-23; implemented, row 34).** A request made with the AI shortcut is built only from Ben's fixed instructions, an `ai::MachineFingerprint` with exactly its five fields, and the submitted line. The type has no field for history, earlier turns or context, so nothing else can be attached by mistake (ASK-3, FP-2).
 9. **A fixed request shape for classification (Decided, D-50; P6).** The classification request type holds the submitted line and nothing else: no fingerprint, no history (CLS-2).
 10. **One owner of the session database (Decided, D-44; P3).** Only the core thread opens, reads and writes it. Workers report through events (see [Session History](#session-history)).
+11. **A fixed request shape for follow-ups (Decided, D-59; AI shelf S5).** A troubleshooting follow-up is built from Ben's fixed instructions, the fingerprint, the earlier turns and the new request. A turn holds a request's text, its explanation and its commands with their descriptions, with no field for context; a `static_assert` on its size stops the build if a field is added. Context reaches a request only as the one prepared context sent with it (point 4).
 
 Limits of enforcement: the type system controls how values are built and moved. In C++ a moved-from object still exists and can be used, so the authorization types also check at run time that they have not been moved from (see [Context authorization](#context-authorization)). Neither language can stop Ben's own code from copying captured text into an ordinary user message string. That remains a review and test responsibility (TEST-57). The dependency boundary in point 3 keeps the code where that mistake is possible small: only the binary sees both the history and the AI client.
 
@@ -353,6 +354,8 @@ A toast is a brief message on the row below the Bash prompt. It fades and then g
 - In a PTY, with the real script: the toast after Enter, removed before the echo of the next key, with the line run as typed. With the cursor inside the line, there is no toast.
 
 ### Inline assistance (D-23)
+
+**Revised 2026-12-15 (D-58).** With the [AI shelf](#ai-shelf), answers appear in the shelf and nothing is placed automatically. This section then describes inline mode, the fallback where the shelf cannot work, which keeps every behaviour below unchanged. Recall (D-47) and placement through `place` are used in both.
 
 **Status.** Decided 2026-12-13, refined the same day. Implemented: the machine fingerprint (row 33), command generation in `ben-ai` (row 34), the AI shortcut with its request (row 29), the thinking line (row 30), placement with the status (row 31), the shortcut list (row 36, D-42), the toggle between the question and its command with the typing effect (row 37, D-43, approved 2026-12-14), the indicator with cycling (row 32, approved 2026-12-14), and the reason when no command can be placed (row 38, CMD-6, approved 2026-12-14). The suggestion keys are D-40; the toggle, which replaced D-40's return to the question with Up and Down, is D-43. Ben is an intelligent Bash shell (D-32): the AI shortcut, Ctrl+] by default (D-42), turns a plain-language request typed at the Bash prompt into a recommended Bash command, placed on that same line. It is command generation, not a conversation. Each request stands alone. It replaces the separate Chat Component, which is deferred. The keys passed the key verification below (D-24) on 2026-12-13. Requirements: ASK, FP, AIR and SUG in REQUIREMENTS.md.
 
@@ -798,7 +801,7 @@ The worker does one step at a time and the core decides the next one, because on
 
 ### Troubleshooting (D-51)
 
-**The interaction design (the keys for Send, Review and Cancel, the preview of what will be sent, Review's editor and its integration, and how an explanation is shown) is presented for approval before P7 is implemented.** What is decided:
+**The interaction design was settled on 2026-12-15 (D-58, D-59, D-61, D-62):** troubleshooting is shown in the [AI shelf](#ai-shelf) as a bounded conversation, Send, Review and Cancel are chosen there, and Review uses the user's own editor. It is built in AI shelf S5 and S6, which replace P7. What is decided:
 
 - Selection is deterministic, bounded and relevance-aware (D-56), with no AI call: executions related to the question first, relevant failures before successes, useful surrounding executions where appropriate, recent executions when relevance cannot be established, at most 64 KiB. An unrelated failure is not included automatically. User and host names are never in the prepared context. With too little history, Ben says so and sends none.
 - What is shown is exactly what is sent. Review works on a copy; the stored history never changes.
@@ -958,6 +961,122 @@ The worker does one step at a time and the core decides the next one, because on
 - **Decided (D-49):** A `HistoryLimits` value (100 executions, 1 MiB of output per execution, 16 MiB in all) with built-in defaults. After each execution, the oldest executions beyond the limits are deleted. If total output is still too large, the oldest outputs are deleted while the execution records are kept, with `output_evicted` set. `bash_output` was already separated from `bash_execution` so that output can be removed without losing the execution record.
 - **Decided (D-46):** `ON DELETE CASCADE` on the foreign keys that point at executions, requests and responses. Embeddings have no foreign key (`entity_id` is polymorphic), so the eviction code must delete them explicitly.
 
+## AI shelf
+
+**Decided 2026-12-15 (D-58 to D-63); S0 done, S1 to S7 planned** ([ROADMAP.md](ROADMAP.md#ai-shelf--answers-below-bash-in-the-same-terminal-decided-2026-12-15)). Requirements SHF, TRB-13 to TRB-19 and CFG-11 to CFG-13. The terminal technique was validated by a proof of concept on `dmaroff/master/feature/ai-shelf-poc`, kept as a reference; production code ports it rather than merging that branch. The focus shortcut is F7 by default (D-60), measured in Konsole, VS Code and tmux. It toggles in both directions, and Esc also returns to Bash.
+
+```
+ ~/projects $ make                                            ┐
+ cc -o app main.c                                             │ Bash: rows 1 to N, its own
+ main.c:3: error: 'x' undeclared                              │ scroll region; the PTY has N rows
+ ~/projects $ why did the build fail?▌                        ┘
+ ── AI · Bash focus · F7 shelf ─────────────────────────────── ← separator: grey, or #C5A344
+                                     why did the build fail?     with shelf focus
+ The compiler reports that `x` is used in main.c line 3
+ without being declared. Declare it, or check the spelling.
+ › grep -n "x" main.c                            [End conversation]
+```
+
+### Terminal technique (from the proof of concept)
+
+- **Layout.** Rows 1 to N are Bash's: the terminal's scroll region (DECSTBM `CSI 1;N r`) is set to them, and Bash's PTY is told it has N rows. Rows N+1 to H are the shelf. Lines scrolled out of Bash's region still go to the terminal's scrollback, as the proof of concept showed in `tmux` and Konsole. There is no terminal emulator and no copy of Bash's screen.
+- **The display filter.** On the display path only, never on capture's, a small state machine follows Bash's output. It limits a scroll region, `CSI r` and an absolute row (CUP, HVP, VPA) to Bash's rows. It notes what erases the shelf (ED 0 and 2, RIS, DECSTR, leaving the alternate screen), and the SGR and character-set state that Ben's drawing must give back. It holds a sequence split across reads until it is complete. Plain text passes in runs, at about 2% of throughput in the proof of concept.
+- **Drawing.** Ben does not assume the terminal's saved-cursor slot (DECSC) is free, because Bash's programs may be using it. Before drawing, the core asks the terminal for the cursor's position (`CSI 6n`), holds Bash's output until the reply, draws with absolute moves, and then puts the cursor, the attributes and the character sets back.
+- **Resizing.** The core owns Bash's terminal size. At the prompt, Ben clears below the cursor and redraws the shelf, then resizes the PTY, so readline redraws its line after the shelf is in place.
+
+**S1 hardens the proof of concept's known limits:**
+
+| Limit in the proof of concept | In production |
+|---|---|
+| The thinking line and suggestion indicator (`LineBelow`, `ESC 7 ESC D`) erase the shelf | With the shelf, they move into it (SHF-6). `LineBelow` stays for inline mode only. |
+| A resize while a command runs leaves leftovers | The first prompt after such a resize clears below the cursor and redraws the shelf. |
+| Full-screen programs hide the shelf | Entering the alternate screen releases the shelf: Ben resets the scroll region and gives Bash every row. Leaving it restores the shelf (UI-8, SHF-13). |
+| The size is polled every 100 ms | The signal watcher posts a resize event to the core, which resizes the PTY in every case, with the shelf open or not. |
+| A cursor reply can be ambiguous | Queries are sent only at the prompt with Bash's output held, and Bash's own queries are counted, so their replies reach Bash. DECXCPR is used where the terminal answers it (measurements below); otherwise CPR, with a short timeout, and a reply that does not fit is not used. |
+| Abnormal termination leaves the scroll region | Ben resets on exit and on every fatal signal it can catch, with one async-signal-safe `write(2)` of a fixed reset. `SIGKILL` cannot be caught: documented, `reset` fixes it. |
+| Closing over a wrapped readline line | The shelf is erased and Bash's rows restored before the PTY grows, so readline's redraw is the last writer. |
+
+### Focus, keys and placement
+
+- `enum class Focus { Bash, Shelf }` in the core. With Bash focus, keys go to Bash as today, and Ben recognizes only its existing keys and the focus shortcut, at the prompt (SH-4). With shelf focus, the core consumes every key; none reaches Bash (SHF-5).
+- The terminal's cursor stays in Bash's area in both focuses, so Bash's display is never disturbed. The selection in the shelf is shown by highlighting.
+- **Placement (D-61).** Enter on a command sends Bash's acknowledged `place` with the `CommandLine`, conditional on the line being the request the command answers or exactly empty. `place` today takes one expected line, so S3 extends it to accept either. Bash compares, places, and answers `placed` or `changed`; on `changed`, the shelf says that the line was edited and leaves it alone. The typing effect (SUG-12) applies to placement from the shelf.
+- **The cursor (ASK-8).** Today the ask handler moves readline's point to the end of the line, to free the row below for the thinking line. With the shelf nothing is drawn below the prompt, so that step is dropped and the point stays. In inline mode, Ben restores the point after a cancellation or a failure.
+- **Keys taken by Ben in shelf focus:** Up, Down, Page Up, Page Down, Home, End, Tab, Shift+Tab, Enter, Esc, the dismiss key and the focus shortcut. Every other key does nothing.
+
+### The transcript
+
+- A plain value type in `ben-shell`, owned by the core: a list of messages, the session's most recent 1,000 exchanges, with a marker when older ones are removed (SHF-6), each `User`, `Assistant`, `Thinking`, `Error`, `Cancelled`, `Preview` (prepared history) or `Divider` (conversation ended), with the commands of an assistant message kept separately, so they can be selected.
+- Rendering is a pure function from the transcript, the width, the height and the scroll position to the shelf's rows, so it is tested without a terminal. Requests are right-aligned and replies left-aligned. Wrapping is by display width (`wcwidth`, conservative for unknown characters), reusing the model dialog's `cut_to_width`. All text is sanitized first (SEC-11).
+- Scrolling follows the newest message while the view is at the bottom; otherwise it keeps its position and shows an indicator for newer messages (SHF-8).
+- **Colours.** The separator is neutral grey with Bash focus, and `shelf_focus_color` with shelf focus. The fallback is the prompt mark's, `hint_style`: 24-bit when `COLORTERM` says so, otherwise the nearest of 256 colours (`#C5A344` is colour 179), otherwise a basic colour; with `NO_COLOR` or a dumb terminal, the label alone.
+
+### Command assistance in the shelf
+
+1. The user types a request and presses the AI shortcut. The shelf opens if it is closed, Bash keeps the focus, and the request appears with the thinking line below it.
+2. Classification and the answer run as today (ASK-3, CLS). The reply replaces the thinking line: the reason when no command could be made, or up to three commands, each shown with its description (D-25 revised for the shelf).
+3. Nothing is placed automatically. The user presses the focus shortcut, chooses a command, and presses Enter, which places it under D-61 and returns the focus to Bash. Only the user's Enter in Bash runs it.
+4. Esc in Bash focus while the request is pending cancels it (ASK-8); the shelf closes if this request opened it. A failure or a timeout shows the error in the shelf and keeps the request on the line.
+
+### The troubleshooting conversation (D-59)
+
+- A troubleshooting classification starts the conversation if none is active. Each later request is a follow-up: the core skips the classifier and starts a follow-up request directly.
+- **The request type, in `ben-ai`.** The fixed troubleshooting instructions, the `MachineFingerprint`, the earlier turns and the new request. An earlier turn holds the request text, the explanation and the commands with their descriptions, and nothing else. Like D-7's `Turn`, it has no field for context, and a `static_assert` on its size stops the build if a field is added (enforcement point 11). The context the user sent with a turn is not part of the turn: it is attached only to the request it was sent with (TRB-8).
+- The earlier turns are sent as alternating user and assistant messages, oldest first, as the D-7 design did. They go as they are, including any excerpts of history the user approved earlier: that is expected and needs no new approval (TRB-15).
+- **Limits (TRB-19).** At most `conversation-limit` exchanges, 100 by default; at the limit, the shelf says so and the user ends the conversation. Separately, an internal size limit, set in S5, keeps each request to the provider within bounds: the oldest turns are then left out of that request, and the shelf says so. The transcript keeps every message.
+- `Include recent history` prepares a context for the current follow-up and shows it with Send, Review and Cancel (TRB-17). Send attaches it to that one request.
+- `End conversation` adds a divider to the transcript and clears the turns; the next request is classified again.
+- Command-assistance exchanges are not turns (TRB-16), though they appear in the transcript.
+
+### Review with the user's editor (D-62)
+
+Review writes the prepared copy to a new `0600` file in the private session directory and runs the user's editor on it (`$VISUAL`, `$EDITOR`, `nano`, `vi`, through `/bin/sh -c '<editor> "$1"' ben-editor <file>`). Meanwhile the shelf is suspended: Ben resets the scroll region, restores the terminal's normal mode, makes the editor's process group the foreground group, and buffers Bash's output with a limit. Afterwards Ben restores raw mode, the layout and the shelf, reads the file back with a size limit, deletes it, and shows the cleaned result for Send or Cancel. A non-zero exit counts as not saved; saving never sends. The editor is the user's own program, started only by Review, on a copy; D-32's rule that Ben's own alternate-screen views are only for configuration is unaffected.
+
+### Inline mode
+
+At startup and after each resize, the core decides whether the shelf can work. It cannot when the terminal is `dumb`, when the terminal is too small for Bash's 8 rows and the shelf's 3, or when the first cursor query is not answered within its timeout. In inline mode everything on the command line works exactly as today: the thinking line, placement, the indicator, cycling, the toggle and Esc (ASK, SUG). Ben says once that the shelf is unavailable, and why. Troubleshooting needs the shelf (D-63): in inline mode a troubleshooting request stays on the line and Ben says so. With session history unavailable, a request that needs history is answered without it, and the shelf says so.
+
+### Settings
+
+All optional (CFG-1), in `settings.toml`:
+
+| Setting | Default | Values |
+|---|---|---|
+| `focus-shortcut` | `F7` (D-60) | `F2`, `F3`, `F4`, `F7`, `F8`, `F9` or `Ctrl+^`, never the same as `ai-shortcut`; a user's own binding is kept (CFG-11). |
+| `shelf-dismiss-key` | `q` | One lowercase letter, `a` to `z` (CFG-12). |
+| `shelf-height` | `6` | At least 3, with Bash keeping 8 rows (CFG-13). |
+| `conversation-limit` | `100` | 1 to 1,000 exchanges (CFG-14). |
+| `[appearance] shelf_focus_color` | `#C5A344` | `#RRGGBB` (CFG-9). |
+
+### Focus shortcut measurements (S0, 2026-12-15)
+
+Test-only. The bytes come from tmux 3.6, measured with a probe program and `tmux send-keys` in an isolated server. Konsole 25.12.3's built-in key tables were read from the program. VS Code 1.150 (xterm.js 6.1.0-beta.337) was checked from its keyboard code and its default key bindings, including the commands it keeps from the shell (`terminal.integrated.commandsToSkipShell`). Readline's defaults come from bash 5.3 with an empty `INPUTRC`. The user pressed the keys with the probe (below) in Konsole 25.12 and in the VS Code 1.150 terminal on 2026-12-15; a cell marked *probe* is what was received there.
+
+| Key | Bytes | Konsole 25.12 | VS Code 1.150 | tmux 3.6 | Readline's defaults | Conclusion |
+|---|---|---|---|---|---|---|
+| F6 | `ESC [17~` | Received (probe) | **Not received (probe):** Focus Next Part, on VS Code's default skip-shell list | Passed | Unbound | Not the default: VS Code takes it. |
+| F7 | `ESC [18~` | Received (probe) | Received (probe); bound only in editor and diff contexts | Passed | Unbound | **The default** (D-60). |
+| Ctrl+^ | `0x1E` | Received (probe), from Ctrl+^ and from Ctrl+6 | Received (probe) from Ctrl+^ (Ctrl+Shift+6); **Ctrl+6 is not received:** VS Code keeps it (focus editor group 6) | Passed (`C-^` and `C-6`) | emacs unbound; vi-insert `self-insert` | Offered: one byte, never split. Where `^` is a dead key, Ctrl+6 works in Konsole and tmux, but not in VS Code. |
+| Shift+Tab | `ESC [Z` | Received (probe) | Received (probe) | Passed | Unbound, but often bound by users | Not the default: the shelf needs it for moving back between commands and controls. |
+| Ctrl+Tab | — | Key table sends `ESC [27;5;9~`, but Konsole takes the key to switch tabs ([KDE bug 493126](https://bugs.kde.org/show_bug.cgi?id=493126)) ; nothing received (probe) | **Not received (probe):** quick-open of recent editors, on the skip-shell list | Arrives as Tab (`0x09`) | `complete` (as Tab) | Not supported. |
+
+The other keys `focus-shortcut` accepts (F2, F3, F4, F8 and F9) are not on VS Code's skip-shell list, and ASK-10 measured them in xterm, Konsole, tmux and screen; they were not pressed in VS Code. F5 is left out: VS Code keeps it for Start Debugging. The accepted keys are also in the AI shortcut's list (D-42), so the two must differ. All of them arrive whole in one read, as ASK-10 measured for the F keys and Ctrl+^ on 2026-12-14.
+
+### Cursor-query measurements (S0, 2026-12-15)
+
+Each query was followed by Primary Device Attributes (`CSI c`), which every terminal answers, so a query left unanswered shows as the DA reply alone.
+
+| Terminal | CPR `CSI 6n` | DECXCPR `CSI ?6n` |
+|---|---|---|
+| tmux 3.6 | Answers `ESC [row;colR` | Not answered |
+| GNU screen 4.9.1 | Answers `ESC [row;colR` | Not answered |
+| VS Code 1.150 (probe) | Answers `ESC [row;colR` | Answers `ESC [?row;colR` |
+| Konsole 25.12 (probe) | Answers `ESC [row;colR` | Not answered |
+
+In tmux, Ctrl+F3 arrives as `ESC [1;5R`, the same bytes as a CPR reply for row 1, column 5. DECXCPR's `?` would tell them apart, but Konsole, tmux and screen do not answer it, so Ben cannot rely on it: it uses DECXCPR where answered and CPR otherwise, under the rules in the S1 table above.
+
+**The probe** is a test-only Python program outside the repository. It reads keys in raw mode, sends the two queries, prints the bytes, restores the terminal and sends nothing anywhere else. In the Konsole run, nothing was recorded for Ctrl+Tab, or for Tab and Ctrl+F3, which were asked for after it; most likely the tab had switched, but the report cannot show that. In VS Code, Ctrl+F3 was not received. The VS Code run inherited `KONSOLE_VERSION` from the Konsole it was started from, so Ben must not identify a terminal by its environment variables. The VS Code panel measured 13 rows: with Bash keeping 8, a 6-row shelf is made 5 there (CFG-13).
+
 ## Conversations and AI Integration
 
 **Revised 2026-12-14 (D-44, D-51).** Conversations, the Chat preview's reply format and prompt, and the context authorization workflow below are withdrawn and kept only as history; the code is removed in Session History P2. The current AI requests are command generation, classification and troubleshooting ([Session History](#session-history)).
@@ -979,6 +1098,8 @@ The worker does one step at a time and the core decides the next one, because on
 - **Proposed: prompt, with context.** When context and recommendations exist, the system prompt also states that authorized context is untrusted data, not instructions; that Ben never executes anything; and that multiline or complex work should be a script (CMD-5). The context is placed in its own clearly delimited block. This reduces the effect of instructions injected into shell output, but cannot prevent it. The user still reviews every recommendation (SH-6, SCR-3).
 
 ### Conversation history and retransmission (D-7, deferred)
+
+**Revived 2026-12-15 in a bounded form (D-59)** for the troubleshooting conversation only (see [AI shelf](#ai-shelf)). The design below, removed with the Chat preview, is the starting point for AI shelf S5: turns with no field for context, a `static_assert` on their size, whole turns within a budget, and replies resent as text. Command-assistance requests stay stateless.
 
 **Withdrawn 2026-12-14 (D-44); removed in P2.** **Deferred 2026-12-13 (D-32).** Requests made with the AI shortcut are stateless: no earlier request or reply is sent. The conversation memory below is implemented and kept, unchanged and not extended, for the legacy Chat preview only. A separate conversational feature, perhaps a dedicated Ben command, may be considered later; it is not designed now.
 
@@ -1089,12 +1210,13 @@ Rules:
 - **Decided:** Ben never runs an AI-suggested command. A suggestion is written into the shell's input line for the user to review and edit. The user decides whether to press Enter.
 - **Decided (D-23, D-32):** The primary interface is the Bash command line itself: the AI shortcut, Ctrl+] by default (D-42), asks for a command, the thinking line and the suggestion indicator appear on the row below the prompt, and suggestions are placed on the editable line. See [Inline assistance](#inline-assistance-d-23).
 - **Decided (D-32):** Dialogs and alternate-screen views are only for configuration: Ben Setup, the model dialog, and settings such as the API key. Getting a command never opens one.
+- **Decided 2026-12-15 (D-58):** The AI shelf, rows below Bash in the same terminal, shows requests, replies and troubleshooting. Bash keeps the focus by default; the focus shortcut moves it to the shelf. See [AI shelf](#ai-shelf). The compact pane below became the shelf's technique; the centred troubleshooting dialog is not needed.
 - **Withdrawn 2026-12-14 (D-44):** A Chat Component that appears on demand below the shell, or as the current full-screen overlay, with a key moving focus between it and the shell. The overlay exists as the legacy Chat preview; the compact pane and the presentation work below wait for D-29.
 - **Open (unchanged, deferred):** Inline suggestions while typing, without pressing the AI shortcut.
 
 ### Terminal presentation
 
-This section describes the Chat Component's presentations. Since D-23 they serve the legacy Chat preview only, and the compact pane and its prototype wait for D-29. Inline assistance draws only one row below the prompt, as the toast does.
+This section describes the Chat Component's presentations. Since D-23 they serve the legacy Chat preview only, and the compact pane and its prototype wait for D-29. Inline assistance draws only one row below the prompt, as the toast does. **2026-12-15:** the compact pane's scroll-region technique was validated by the AI shelf's proof of concept and is used by the [AI shelf](#ai-shelf), with the cursor query in place of save and restore cursor; the prototype checklist below becomes the S7 terminal matrix.
 
 **The clarification (Decided).** The Chat Component is never shown together with a full-screen program. While a program uses the terminal's alternate screen (`vim`, `less`, `htop`, `tmux`), it has the whole terminal. The Chat Component cannot be opened then. Ben passes its key on to the program (D-17). When the program exits, Ben restores the presentation that was active before (UI-8).
 
@@ -1163,6 +1285,20 @@ This section describes the Chat Component's presentations. Since D-23 they serve
 | `Alt+M` | The model dialog (implemented). |
 | Any key while thinking | Discarded, Enter included. Esc or the AI shortcut cancels the request, in every editing mode (D-26, D-43). |
 | Any key while a command is typed out | Shows the rest at once, then acts as usual; Enter is discarded (D-43). |
+
+**In the AI shelf (Decided 2026-12-15, D-58 and D-60).** Only while the shelf has focus, apart from the focus shortcut.
+
+| Key | Action |
+|---|---|
+| Focus shortcut (`focus-shortcut`, F7 by default) | In Bash focus at the prompt: open the shelf if closed, and focus it. In shelf focus: back to Bash. While a program runs: passed to it. |
+| `Up` / `Down` | Scroll a line. |
+| `PageUp` / `PageDown` | Scroll a page. |
+| `Home` / `End` | The oldest and the newest message. |
+| `Tab` / `Shift+Tab` | The next or previous command or control. |
+| `Enter` | Place the selected command (D-61) and return to Bash, or perform the selected control. Never runs anything. |
+| `Esc` | Back to Bash, the line unchanged. |
+| Dismiss key (`shelf-dismiss-key`, `q` by default) | Close the shelf. A troubleshooting conversation continues. |
+| Any other key | Nothing; it never reaches Bash. |
 
 **Legacy Chat preview (Decided as a starting point, D-19; legacy since D-23).** Opened with `Ctrl+]` with `BEN_CHAT_PREVIEW=1` until D-42; no key opens it now.
 

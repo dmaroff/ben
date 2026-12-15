@@ -27,7 +27,7 @@ The AI helps you build commands. It is an advisor, not an operator. Ben's own sc
 - **Commands that fit your system.** Ben tells the AI a few facts about your machine, such as your Linux distribution and Bash version, so it suggests commands that work there. See [Your Data Stays Yours](#your-data-stays-yours).
 - **One request at a time.** Each request stands on its own: Ben does not hold a conversation.
 
-In progress, in the Session History milestone: `Ctrl+]` on an empty line brings back your earlier requests (available now), and next you will be able to ask why a command failed, with Ben offering your recent commands and their output only once you have seen exactly what would be sent and chosen to send it. Scripts for bigger jobs are deferred. Each has to fit the same principle: Bash comes first.
+In progress, in the Session History milestone: `Ctrl+]` on an empty line brings back your earlier requests (available now), and next you will be able to ask why a command failed, with Ben offering your recent commands and their output only once you have seen exactly what would be sent and chosen to send it. Planned next, in the AI shelf milestone: Ben's answers and troubleshooting will appear in a few rows at the bottom of the terminal, below Bash, which Bash never writes into. You press a key to move to them, choose a command, and it is placed on your Bash line, never run. A troubleshooting question can have follow-ups, until you end the conversation. Terminals where the shelf cannot work keep the command-line suggestions described above. Scripts for bigger jobs are deferred. Each has to fit the same principle: Bash comes first.
 
 ## Your Data Stays Yours
 
@@ -79,7 +79,8 @@ Cancelling before sending sends nothing. If sending has started, the provider ma
 | Commands from plain words with `Ctrl+]`, placed on the command line, `Ctrl+Up` and `Ctrl+Down` to cycle | In progress: `Ctrl+]`, or the key you chose, sends the line and the fingerprint, and Ben checks the reply. `Thinking, please wait...` shows beneath the prompt meanwhile, and `Esc` or `Ctrl+]` cancels. The best command replaces your request on the line, typed out in about half a second, never run; `Suggestion 1 of 3 · Ctrl+↑/↓ to cycle` beneath it, and `Ctrl+Up` and `Ctrl+Down` show the others at once, without a new request. `Ctrl+]` switches between the command shown and your request; an Enter typed before the command is back on the line is ignored, with the bell, and so is `Ctrl+O` in emacs mode. Keys you have bound yourself to run the line are not recognized. When no command can be offered, the bell rings and a short status beneath the prompt says why, for example that the command was split over several lines; Ben never shows a command it rejected. `Ctrl+]` at a `>` continuation prompt does nothing |
 | AI integration | Implemented: Anthropic, used by Ben Setup and the AI shortcut |
 | Chat preview | Removed. See [The Chat preview (removed)](#the-chat-preview-removed) |
-| Troubleshooting with your session history, with Send, Review and Cancel | Planned |
+| The AI shelf: answers, commands and troubleshooting in rows below Bash, reached with a key | Planned (decided 2026-12-15) |
+| Troubleshooting with your session history, with Send, Review and Cancel, and follow-up questions | Planned, in the AI shelf |
 | Scripts | Deferred |
 | Windows and macOS support | Planned |
 
