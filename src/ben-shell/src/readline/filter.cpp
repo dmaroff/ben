@@ -120,6 +120,7 @@ void MessageFilter::complete(std::size_t terminator_length, FilterOutput& output
 {
     const std::size_t end = pending_.size() - terminator_length;
     output.payloads.push_back(pending_.substr(kMessagePrefix.size(), end - kMessagePrefix.size()));
+    output.payload_offsets.push_back(output.display.size());
     pending_.clear();
     state_ = State::Normal;
 }

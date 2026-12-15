@@ -6,6 +6,11 @@
 #include "prohibited_characters.hpp"
 #include "utf8.hpp"
 
+#include <pwd.h>
+#include <unistd.h>
+
+#include <array>
+#include <climits>
 #include <utility>
 #include <variant>
 
@@ -20,6 +25,45 @@ constexpr std::string_view kReplacement = "\xEF\xBF\xBD";
 data::Timestamp now()
 {
     return std::chrono::system_clock::now();
+}
+
+// This process's user name, or nothing. Execution History records it (HIST-2); it is never
+// sent anywhere (D-56, FP-1).
+std::string user_name()
+{
+    std::array<char, 4096> buffer{};
+    passwd entry{};
+    passwd* found = nullptr;
+    if (getpwuid_r(geteuid(), &entry, buffer.data(), buffer.size(), &found) != 0 || found == nullptr ||
+        found->pw_name == nullptr)
+    {
+        return {};
+    }
+    return found->pw_name;
+}
+
+std::string host_name()
+{
+    std::array<char, HOST_NAME_MAX + 1> buffer{};
+    if (gethostname(buffer.data(), buffer.size() - 1) != 0)
+    {
+        return {};
+    }
+    return buffer.data();
+}
+
+models::OutputAttribution to_model(Attribution attribution)
+{
+    switch (attribution)
+    {
+        case Attribution::Certain:
+            return models::OutputAttribution::Certain;
+        case Attribution::Uncertain:
+            return models::OutputAttribution::Uncertain;
+        case Attribution::Unattributable:
+            return models::OutputAttribution::Unattributable;
+    }
+    return models::OutputAttribution::Unattributable;
 }
 
 models::MessageStatus to_model(RequestEnd::Status status)
@@ -42,6 +86,12 @@ models::MessageStatus to_model(RequestEnd::Status status)
 
 std::string storable_text(std::string_view text)
 {
+    return storable_text(text, LineBreaks::Replaced);
+}
+
+std::string storable_text(std::string_view text, LineBreaks line_breaks)
+{
+    const bool keep_breaks = line_breaks == LineBreaks::Kept;
     std::string stored;
     stored.reserve(text.size());
     std::size_t offset = 0;
@@ -54,7 +104,8 @@ std::string storable_text(std::string_view text)
             ++offset;
             continue;
         }
-        if (is_prohibited(decoded->character))
+        const bool kept_break = keep_breaks && (decoded->character == '\n' || decoded->character == '\t');
+        if (is_prohibited(decoded->character) && !kept_break)
         {
             stored += kReplacement;
         }
@@ -81,7 +132,60 @@ std::expected<SessionHistory, std::string> SessionHistory::open()
     {
         return std::unexpected("the session history could not be opened: " + session.error().message);
     }
-    return SessionHistory(std::move(*database), *session);
+    return SessionHistory(std::move(*database), *session, storable_text(user_name()), storable_text(host_name()));
+}
+
+void SessionHistory::execution_finished(const FinishedExecution& execution)
+{
+    if (stopped_)
+    {
+        return;
+    }
+    // The command and directories are bash's, the output the command's: untrusted text, kept
+    // as valid UTF-8 that cannot move the cursor when shown. A command keeps its line breaks.
+    const std::string command = storable_text(execution.command, LineBreaks::Kept);
+    const std::string directory = storable_text(execution.working_directory);
+    const std::optional<std::string> final_directory =
+        execution.final_working_directory
+            ? std::optional<std::string>(storable_text(*execution.final_working_directory))
+            : std::nullopt;
+    std::string pipe_status;
+    for (const int status : execution.pipe_status)
+    {
+        pipe_status += (pipe_status.empty() ? "" : " ") + std::to_string(status);
+    }
+    std::optional<std::string> output_text;
+    std::optional<data::bash_execution_repository::Output> output;
+    if (execution.output)
+    {
+        output_text = storable_text(execution.output->text, LineBreaks::Kept);
+        output = data::bash_execution_repository::Output{
+            .text = *output_text,
+            .is_truncated = execution.output->truncated,
+            .original_size = static_cast<std::int64_t>(execution.output->original_size),
+            .attribution = to_model(execution.output->attribution),
+        };
+    }
+    const data::bash_execution_repository::NewExecution record{
+        .session_id = session_id_,
+        .command = command,
+        .working_directory = directory,
+        .final_working_directory = final_directory ? std::optional<std::string_view>(*final_directory) : std::nullopt,
+        .user_name = user_name_,
+        .host_name = host_name_,
+        .started_at = execution.started_at,
+        .completed_at = execution.completed_at,
+        .exit_code = execution.exit_code,
+        .pipe_status = execution.exit_code ? std::optional<std::string_view>(pipe_status) : std::nullopt,
+        .used_full_screen = execution.used_full_screen,
+        .output = output,
+    };
+    // Written once, when it ends (HIST-17), then the oldest beyond the limits are removed.
+    if (!data::bash_execution_repository::create(database_, record) ||
+        !data::bash_execution_repository::evict(database_, session_id_))
+    {
+        stopped_ = true;
+    }
 }
 
 std::optional<std::int64_t> SessionHistory::request_submitted(std::string_view request, const ai::ReplySource& source)

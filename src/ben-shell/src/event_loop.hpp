@@ -121,6 +121,7 @@
 #include "ben/shell/chat_settings.hpp"
 #include "ben/shell/run.hpp"
 #include "event_queue.hpp"
+#include "execution_capture.hpp"
 #include "io_error.hpp"
 #include "model_dialog.hpp"
 #include "pty_writer.hpp"
@@ -412,8 +413,8 @@ public:
     // first report from bash. Call before `run`.
     void set_machine_fingerprint(ai::MachineFingerprint fingerprint);
 
-    // Records the AI shortcut's requests in `history` (AIH-1). Without it, nothing is
-    // recorded. Call before `run`.
+    // Records the AI shortcut's requests (AIH-1) and the session's executions (HIST-1) in
+    // `history`. Without it, nothing is recorded. Call before `run`.
     void set_session_history(SessionHistory history);
 
     // The session's history, if it has one. The core is its only user: for tests, read it
@@ -614,6 +615,10 @@ private:
     // takes the Bash version from it, or offers it to the pending line request. A payload
     // without the token is discarded and changes nothing.
     [[nodiscard]] std::expected<void, IoError> handle_payload(const std::string& payload);
+    // Gives the execution capture bash's output between two messages.
+    void capture_output(std::string_view output);
+    // Records an execution the capture closed, if any.
+    void record_execution(const std::optional<FinishedExecution>& execution);
 
     PtyWriter pty_;
     int screen_;
@@ -637,6 +642,9 @@ private:
     // The session's AI History, and the pending request's id in it (AIH-1).
     std::optional<SessionHistory> history_;
     std::optional<std::int64_t> pending_message_;
+    // Follows bash's reports and output, and decides which executions Execution History
+    // records (D-48). Only with a history.
+    std::optional<ExecutionCapture> capture_;
     // The last classification received, for tests.
     std::optional<ai::RequestKind> classification_;
     // Records how the pending request ended, once.

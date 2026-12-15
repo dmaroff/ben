@@ -92,6 +92,8 @@ struct Collected
 {
     // Authenticated prompt messages, in order.
     std::vector<readline::ShellMessage> messages;
+    // The fields of authenticated line reports (`submitted`), in order.
+    std::vector<std::string> lines;
     // The fields of other authenticated payloads, in order.
     std::vector<std::string> other;
     // Payloads that failed authentication.

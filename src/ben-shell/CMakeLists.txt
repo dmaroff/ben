@@ -16,6 +16,8 @@ add_library(ben-shell STATIC
     src/run.cpp
     src/session_dir.cpp
     src/session_history.cpp
+    src/output_capture.cpp
+    src/execution_capture.cpp
     src/session_token.cpp
     src/shell_session.cpp
     src/signal_watcher.cpp
@@ -65,6 +67,8 @@ add_executable(ben-shell-tests
     tests/command_line_test.cpp
     tests/bash_version_test.cpp
     tests/filter_test.cpp
+    tests/output_capture_test.cpp
+    tests/execution_capture_test.cpp
     tests/file_descriptor_test.cpp
     tests/session_dir_test.cpp
     tests/session_token_test.cpp

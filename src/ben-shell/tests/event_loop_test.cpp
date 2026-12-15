@@ -450,6 +450,50 @@ std::vector<RecordedRequest> read_recorded(SessionHistory& history)
     return recorded;
 }
 
+// An execution as Execution History holds it.
+struct RecordedExecution
+{
+    std::string command;
+    std::string working_directory;
+    std::optional<std::string> final_working_directory;
+    // As text, as SQLite gives an integer column.
+    std::optional<std::string> exit_code;
+    std::optional<std::string> pipe_status;
+    // The output's text and attribution, when there is output.
+    std::optional<std::string> output;
+    std::optional<std::string> attribution;
+
+    bool operator==(const RecordedExecution&) const = default;
+};
+
+// Every execution the session's Execution History holds, oldest first.
+std::vector<RecordedExecution> read_executions(SessionHistory& history)
+{
+    ben::data::Statement rows =
+        history.database()
+            .connection()
+            .prepare(
+                "SELECT e.command, e.working_directory, e.final_working_directory, e.exit_code, e.pipe_status, "
+                "o.output, o.attribution FROM bash_execution e LEFT JOIN bash_output o ON o.execution_id = e.id "
+                "ORDER BY e.id")
+            .value();
+    std::vector<RecordedExecution> recorded;
+    while (rows.step().value())
+    {
+        recorded.push_back(
+            RecordedExecution{
+                .command = rows.column_text(0).value(),
+                .working_directory = rows.column_text(1).value(),
+                .final_working_directory = rows.column_text(2),
+                .exit_code = rows.column_text(3),
+                .pipe_status = rows.column_text(4),
+                .output = rows.column_text(5),
+                .attribution = rows.column_text(6),
+            });
+    }
+    return recorded;
+}
+
 // A core on its own thread over a live queue, with bash's input and the screen as pipes. The
 // test plays bash by queueing its output and messages. Its session history is read when it
 // finishes.
@@ -2949,6 +2993,7 @@ public:
                     ask_conflict_ = core.ask_conflict();
                     placement_outcome_ = core.placement_outcome();
                     recalled_after_ = core.session_history()->recall();
+                    executions_after_ = read_executions(*core.session_history());
                     events_.close();
                 }
                 finished_ = true;
@@ -3040,6 +3085,11 @@ public:
     {
         return recalled_after_;
     }
+    // What Execution History holds once the core has finished, oldest first.
+    [[nodiscard]] const std::vector<RecordedExecution>& executions_after() const
+    {
+        return executions_after_;
+    }
 
 private:
     SessionDir dir_;
@@ -3056,6 +3106,7 @@ private:
     bool ask_conflict_ = false;
     std::optional<PlacementOutcome> placement_outcome_;
     std::vector<std::string> recalled_after_;
+    std::vector<RecordedExecution> executions_after_;
     std::atomic<WindowSize> size_ = WindowSize{.rows = 24, .columns = 80};
     std::atomic<bool> finished_ = false;
     // Declared last, so both threads are joined before the members they use are destroyed.
@@ -3351,7 +3402,7 @@ TEST(AskWithBash, TheHandlerIsBoundInEveryKeymapAndTheSettingIsNotPassedOn)
 {
     for (const AiShortcut shortcut : kSampleShortcuts)
     {
-        const std::string key = std::format("\"{}\" \"__ben_ask\"", ai_shortcut_key(shortcut).readline);
+        const std::string key = std::format("\"{}\" \"__ben_ask \\\"$_\\\"\"", ai_shortcut_key(shortcut).readline);
         SCOPED_TRACE(key);
         const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
         AskSession session(provider, std::nullopt, shortcut);
@@ -3368,9 +3419,10 @@ TEST(AskWithBash, TheHandlerIsBoundInEveryKeymapAndTheSettingIsNotPassedOn)
             }
             return found;
         };
-        EXPECT_EQ(count("\"\\C-x\\C-f\" \"__ben_ask\""), 3U) << session.shown();
-        // The Down-arrow restore of earlier versions is gone, with its sequence.
-        EXPECT_EQ(count("\\C-x\\C-n"), 0U) << session.shown();
+        EXPECT_EQ(count("\"\\C-x\\C-f\" \"__ben_ask \\\"$_\\\"\""), 3U) << session.shown();
+        // The Down-arrow restore of earlier versions is gone. Its sequence now reports the line
+        // (HIST-15).
+        EXPECT_EQ(count("\\C-x\\C-n"), count("\"\\C-x\\C-n\" \"__ben_report_line \\\"$_\\\"\"")) << session.shown();
         EXPECT_EQ(count(key), 3U) << session.shown();
         session.finish();
     }
@@ -3503,6 +3555,9 @@ void ask_and_place_in(AskSession& session, const CommandProvider& provider, cons
 {
     session.type(kHistory);
     ASSERT_TRUE(session.wait_for("history-two\r\n")) << keymap.name;
+    // The prompt after it, shown only once Ben has its report. A shortcut typed earlier reaches
+    // bash while Ben takes the command to be running, and asks nothing.
+    ASSERT_TRUE(session.wait_for("$ ", session.shown().find("history-two\r\n"))) << keymap.name;
     const std::size_t before = session.shown().size();
     session.type(std::string(kAskedLine) + "\0"s);
     ASSERT_TRUE(provider.wait_for_requests(1)) << keymap.name;
@@ -4216,6 +4271,194 @@ TEST(RecallWithBash, AFailedHistoryIsUnavailableAndRequestsStillWork)
     session.finish();
     EXPECT_EQ(provider.requests().size(), 1U);
     EXPECT_TRUE(session.recalled_after().empty());
+}
+
+// Types `keys`, which run a line, and waits for `marker`, which running it shows, then for the
+// next prompt, so the execution has ended.
+void run_line(AskSession& session, std::string_view keys, std::string_view marker)
+{
+    const std::size_t before = session.shown().size();
+    session.type(keys);
+    ASSERT_TRUE(session.wait_for(marker, before)) << ::testing::PrintToString(session.shown().substr(before));
+    const std::size_t ran = session.shown().find(marker, before) + marker.size();
+    ASSERT_TRUE(session.wait_for("$ ", ran)) << ::testing::PrintToString(session.shown().substr(before));
+}
+
+// The commands Execution History holds, oldest first.
+std::vector<std::string> recorded_commands(const AskSession& session)
+{
+    std::vector<std::string> commands;
+    for (const RecordedExecution& execution : session.executions_after())
+    {
+        commands.push_back(execution.command);
+    }
+    return commands;
+}
+
+TEST(CaptureWithBash, EachExecutionIsRecordedWithItsStatusDirectoriesAndOutput)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, std::string("PS1='$ '\n"));
+    run_line(session, "echo fir\"\"st\r", "first\r\n");
+    run_line(session, "false | (exit 3)\r", "");
+    run_line(session, "cd / && echo mo\"\"ved\r", "moved\r\n");
+    session.finish();
+    const std::vector<RecordedExecution>& recorded = session.executions_after();
+    ASSERT_EQ(recorded.size(), 3U) << ::testing::PrintToString(recorded_commands(session));
+    const std::string home = recorded[0].working_directory;
+    EXPECT_TRUE(home.ends_with("/home")) << home;
+    EXPECT_EQ(
+        recorded[0], (RecordedExecution{
+                         .command = "echo fir\"\"st",
+                         .working_directory = home,
+                         .final_working_directory = home,
+                         .exit_code = "0",
+                         .pipe_status = "0",
+                         .output = "first\n",
+                         .attribution = "Certain",
+                     }));
+    EXPECT_EQ(
+        recorded[1], (RecordedExecution{
+                         .command = "false | (exit 3)",
+                         .working_directory = home,
+                         .final_working_directory = home,
+                         .exit_code = "3",
+                         .pipe_status = "1 3",
+                         .output = std::nullopt,
+                         .attribution = std::nullopt,
+                     }));
+    EXPECT_EQ(
+        recorded[2], (RecordedExecution{
+                         .command = "cd / && echo mo\"\"ved",
+                         .working_directory = home,
+                         .final_working_directory = "/",
+                         .exit_code = "0",
+                         .pipe_status = "0",
+                         .output = "moved\n",
+                         .attribution = "Certain",
+                     }));
+}
+
+TEST(CaptureWithBash, UserHooksSeeWhatTheySawAndTheStatusRecordedIsTheCommands)
+{
+    // The user's hook reports `$?`, then changes it; the prompt shows it too.
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, std::string("PS1='ps1=$? $ '\nPROMPT_COMMAND='echo hook=$?; (exit 7)'\n"));
+    run_line(session, "echo out; (exit 3)\r", "hook=3\r\n");
+    EXPECT_NE(session.shown().find("ps1=3 $ "), std::string::npos) << session.shown();
+    session.finish();
+    ASSERT_EQ(session.executions_after().size(), 1U);
+    const RecordedExecution& recorded = session.executions_after().front();
+    EXPECT_EQ(recorded.exit_code, "3");
+    EXPECT_EQ(recorded.pipe_status, "3");
+    // The hook's output reached the terminal before Ben's report, so the output may hold it.
+    EXPECT_EQ(recorded.attribution, "Uncertain");
+    EXPECT_TRUE(recorded.output.value_or("").starts_with("out\n")) << recorded.output.value_or("");
+}
+
+TEST(CaptureWithBash, CommandsBashLeavesOutOfItsHistoryLeaveNoTrace)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, std::string("PS1='$ '\nHISTCONTROL=ignoreboth\nHISTIGNORE='echo hid*'\n"));
+    // A repeat Bash folds is recorded: the line reported equals the entry.
+    run_line(session, "echo vis\"\"ible\r", "visible\r\n");
+    run_line(session, "echo vis\"\"ible\r", "visible\r\n");
+    // A private line equal to the last entry leaves the history as it was.
+    run_line(session, " echo vis\"\"ible\r", "visible\r\n");
+    run_line(session, " echo sec\"\"ret-one\r", "secret-one\r\n");
+    run_line(session, "echo hid\"\"den\r", "hidden\r\n");
+    run_line(session, "set +o history; echo history-off\r", "history-off\r\n");
+    run_line(session, "echo sec\"\"ret-two\r", "secret-two\r\n");
+    run_line(session, "set -o history; echo history-on\r", "history-on\r\n");
+    // A repeat after the history settings changed is omitted.
+    run_line(session, "HISTCONTROL=ignoredups; echo chan\"\"ged\r", "changed\r\n");
+    run_line(session, "HISTCONTROL=ignoredups; echo chan\"\"ged\r", "changed\r\n");
+    session.finish();
+    EXPECT_EQ(
+        recorded_commands(session), (std::vector<std::string>{
+                                        "echo vis\"\"ible", "echo vis\"\"ible", "set +o history; echo history-off",
+                                        "HISTCONTROL=ignoredups; echo chan\"\"ged"}));
+    for (const RecordedExecution& execution : session.executions_after())
+    {
+        for (const std::string_view hidden : {"secret", "hidden", "history-on"})
+        {
+            EXPECT_EQ(execution.output.value_or("").find(hidden), std::string::npos) << execution.command;
+        }
+    }
+}
+
+TEST(CaptureWithBash, EveryExecutionKeyReportsTheLineInEveryKeymap)
+{
+    // Under `ignoredups` a repeat is recorded only from the line its key reported.
+    for (const Keymap& keymap : kKeymaps)
+    {
+        const CommandProvider provider(suggested_reply());
+        AskSession session(provider, "PS1='$ '\nHISTCONTROL=ignoredups\n" + std::string(keymap.bashrc));
+        const std::string line = "echo rep\"\"eat" + std::string(keymap.after_placement);
+        std::vector<std::string_view> keys = {"\r", "\r", "\n"};
+        if (std::string_view(keymap.name) == "emacs")
+        {
+            keys.push_back("\x0f");
+        }
+        for (const std::string_view key : keys)
+        {
+            run_line(session, line + std::string(key), "repeat\r\n");
+        }
+        session.finish();
+        EXPECT_EQ(recorded_commands(session), std::vector<std::string>(keys.size(), "echo rep\"\"eat")) << keymap.name;
+    }
+}
+
+TEST(CaptureWithBash, AUsersOwnBindingOfAnExecutionKeyIsKeptAndCaptureFailsClosed)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, std::string("PS1='$ '\nHISTCONTROL=ignoredups\nbind '\"\\C-o\": accept-line'\n"));
+    run_line(session, "echo rep\"\"eat\x0f", "repeat\r\n");
+    run_line(session, "echo rep\"\"eat\x0f", "repeat\r\n");
+    run_line(session, "bind -p | grep -F '\"\\C-o\"'\r", "accept-line");
+    session.finish();
+    // The repeat Bash folded is omitted: no line was reported for it.
+    EXPECT_EQ(
+        recorded_commands(session), (std::vector<std::string>{"echo rep\"\"eat", "bind -p | grep -F '\"\\C-o\"'"}));
+}
+
+TEST(CaptureWithBash, HistoryExpansionAndMultilineCommandsAreRecordedAsBashKeptThem)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, std::string("PS1='$ '\nPS2='> '\n"));
+    run_line(session, "echo ban\"\"g\r", "bang\r\n");
+    run_line(session, "!!\r", "bang\r\n");
+    session.type("for x in a b; do\r");
+    ASSERT_TRUE(session.wait_for("> "));
+    run_line(session, "echo item-$x; done\r", "item-b\r\n");
+    session.finish();
+    EXPECT_EQ(
+        recorded_commands(session),
+        (std::vector<std::string>{"echo ban\"\"g", "echo ban\"\"g", "for x in a b; do echo item-$x; done"}));
+}
+
+TEST(CaptureWithBash, APasteOfSeveralLinesAndReverseSearchAreRecorded)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, std::string("PS1='$ '\n"));
+    run_line(session, "\x1b[200~echo pas\"\"ted-one\recho pas\"\"ted-two\x1b[201~\r", "pasted-two\r\n");
+    run_line(session, "echo sear\"\"ched\r", "searched\r\n");
+    run_line(session, "\x12sear\r", "searched\r\n");
+    session.finish();
+    const std::vector<RecordedExecution>& recorded = session.executions_after();
+    ASSERT_EQ(recorded.size(), 4U) << ::testing::PrintToString(recorded_commands(session));
+    // Bash runs each pasted line with no prompt between them: the first one's status is
+    // unknown, and where one's output ends is less certain.
+    EXPECT_EQ(recorded[0].command, "echo pas\"\"ted-one");
+    EXPECT_EQ(recorded[0].exit_code, std::nullopt);
+    EXPECT_EQ(recorded[0].attribution, "Uncertain");
+    EXPECT_EQ(recorded[1].command, "echo pas\"\"ted-two");
+    EXPECT_EQ(recorded[1].exit_code, "0");
+    EXPECT_EQ(recorded[1].attribution, "Uncertain");
+    // A line found by reverse search is a new history entry.
+    EXPECT_EQ(recorded[2].command, "echo sear\"\"ched");
+    EXPECT_EQ(recorded[3].command, "echo sear\"\"ched");
+    EXPECT_EQ(recorded[3].attribution, "Certain");
 }
 
 } // namespace

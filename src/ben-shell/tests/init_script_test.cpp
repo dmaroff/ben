@@ -151,7 +151,7 @@ TEST(InitScript, EverySupportedShortcutIsBoundInEveryKeymap)
         const auto bash = bash_with_shortcut(std::string(key.readline), std::nullopt, std::string(key.name));
         bash->type("bind -m emacs -X; bind -m vi-insert -X; bind -m vi-command -X; echo listed-$((40+2))\n");
         ASSERT_TRUE(bash->wait_for("listed-42")) << key.name;
-        const std::string binding = std::format("\"{}\" \"__ben_ask\"", key.readline);
+        const std::string binding = std::format("\"{}\" \"__ben_ask \\\"$_\\\"\"", key.readline);
         std::size_t count = 0;
         for (std::size_t at = bash->shown().find(binding); at != std::string::npos;
              at = bash->shown().find(binding, at + 1))

@@ -5,8 +5,10 @@
 #include <poll.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <format>
 #include <initializer_list>
 #include <system_error>
@@ -248,6 +250,23 @@ void Core::set_charset(Charset charset)
 void Core::set_session_history(SessionHistory history)
 {
     history_.emplace(std::move(history));
+    capture_.emplace(std::string(token_.as_hex()));
+}
+
+void Core::capture_output(std::string_view output)
+{
+    if (capture_ && !output.empty())
+    {
+        capture_->output(output);
+    }
+}
+
+void Core::record_execution(const std::optional<FinishedExecution>& execution)
+{
+    if (history_ && execution)
+    {
+        history_->execution_finished(*execution);
+    }
 }
 
 void Core::record_request_end(const RequestEnd& end)
@@ -323,14 +342,23 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 {
                     handled = display(output->output.display);
                 }
-                for (const std::string& payload : output->output.payloads)
+                // The capture sees the output and the messages in the order bash wrote them.
+                const std::string_view shown = output->output.display;
+                std::size_t from = 0;
+                for (std::size_t index = 0; index < output->output.payloads.size(); ++index)
                 {
                     if (!handled)
                     {
                         break;
                     }
-                    handled = handle_payload(payload);
+                    const std::size_t to = index < output->output.payload_offsets.size()
+                                               ? std::clamp(output->output.payload_offsets[index], from, shown.size())
+                                               : shown.size();
+                    capture_output(shown.substr(from, to - from));
+                    from = to;
+                    handled = handle_payload(output->output.payloads[index]);
                 }
+                capture_output(shown.substr(from));
             }
             else if (auto* classified = std::get_if<event::Classified>(&event))
             {
@@ -349,6 +377,10 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 if (line_access_.deadline())
                 {
                     outcome_ = line_outcome::ShellExited{};
+                }
+                if (capture_)
+                {
+                    record_execution(capture_->end());
                 }
                 break;
             }
@@ -1453,6 +1485,14 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
     if (const std::optional<readline::ShellMessage> message = readline::parse_shell_message(*authenticated))
     {
         prompt_state_ = readline::state_after(*message);
+        if (capture_)
+        {
+            const SystemTime now = std::chrono::system_clock::now();
+            record_execution(
+                *message == readline::ShellMessage::Prompt
+                    ? capture_->prompt(readline::parse_prompt_report(*authenticated), now)
+                    : capture_->start(readline::parse_start_report(*authenticated), now));
+        }
         // A new prompt or a command: the line asked about, or placed, is gone, and bash has
         // forgotten the question.
         ++shell_messages_;
@@ -1470,6 +1510,13 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
             {
                 return resolve(std::move(*resolution));
             }
+        }
+    }
+    else if (const std::optional<readline::SubmittedLine> line = readline::parse_submitted_line(*authenticated))
+    {
+        if (capture_)
+        {
+            capture_->submitted(*line);
         }
     }
     else if (

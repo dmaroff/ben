@@ -59,21 +59,6 @@ std::optional<std::string> decode_hex(std::string_view hex)
     return bytes;
 }
 
-// Takes the field `<key>=<value>` from the front of `rest`, with the `;` after it, and returns
-// its value. Nothing if `rest` does not start with that key.
-std::optional<std::string_view> take_field(std::string_view& rest, std::string_view key)
-{
-    if (!rest.starts_with(key) || rest.size() == key.size() || rest[key.size()] != '=')
-    {
-        return std::nullopt;
-    }
-    rest.remove_prefix(key.size() + 1);
-    const std::size_t end = rest.find(';');
-    const std::string_view value = rest.substr(0, end);
-    rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);
-    return value;
-}
-
 std::optional<PlacementResult> parse_placement_result(std::string_view text)
 {
     if (text == "placed")
@@ -104,6 +89,19 @@ std::optional<PlacementResult> parse_placement_result(std::string_view text)
 }
 
 } // namespace
+
+std::optional<std::string_view> take_field(std::string_view& rest, std::string_view key)
+{
+    if (!rest.starts_with(key) || rest.size() == key.size() || rest[key.size()] != '=')
+    {
+        return std::nullopt;
+    }
+    rest.remove_prefix(key.size() + 1);
+    const std::size_t end = rest.find(';');
+    const std::string_view value = rest.substr(0, end);
+    rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);
+    return value;
+}
 
 std::optional<PlacementMessage> parse_placement_message(const AuthenticatedPayload& payload)
 {

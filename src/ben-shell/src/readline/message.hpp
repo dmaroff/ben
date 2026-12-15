@@ -86,6 +86,10 @@ struct PlacementMessage
 // not an encoding.
 [[nodiscard]] std::optional<std::string> decode_hex_bytes(std::string_view hex);
 
+// Takes the field `<key>=<value>` from the front of `rest`, with the `;` after it, and returns
+// its value. Nothing if `rest` does not start with that key. Shared by the message parsers.
+[[nodiscard]] std::optional<std::string_view> take_field(std::string_view& rest, std::string_view key);
+
 // A decimal number with an optional leading `+`, such as `42` or `+42`, that fits in 64
 // bits. Returns nothing for anything else, including an empty string. Shared by the
 // message parsers.

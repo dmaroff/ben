@@ -700,10 +700,21 @@ constexpr std::string_view kKeptLine = "echo ke\"\"pt-line";
 constexpr std::chrono::milliseconds kConfirmationWait =
     std::chrono::duration_cast<std::chrono::milliseconds>(kConfirmationTimeout);
 
-// Asserts that bash's next message has the fields `expected`.
+// Asserts that bash's next message, after any line report, has the fields `expected`, or for
+// a prompt or start report, is of that kind. The reports themselves are checked in
+// prompt_test.cpp.
 void expect_message(IntegratedBash& bash, std::string_view expected)
 {
-    EXPECT_EQ(bash.next_fields(5s), std::optional<std::string>(expected));
+    std::optional<std::string> fields = bash.next_fields(5s);
+    while (fields && fields->starts_with("submitted;"))
+    {
+        fields = bash.next_fields(5s);
+    }
+    if (fields && (expected == "prompt" || expected == "start"))
+    {
+        fields = fields->substr(0, fields->find(';'));
+    }
+    EXPECT_EQ(fields, std::optional<std::string>(expected));
 }
 
 // Asserts that bash's next message is its version report, which comes first (FP-1). The
@@ -895,8 +906,8 @@ TEST(ActivationWithBash, AltMIsBoundInEveryKeymap)
         expect_message(bash, "prompt");
         const std::string shown = bash.shown();
         std::size_t count = 0;
-        for (std::size_t at = shown.find("\"\\em\" \"__ben_activate\""); at != std::string::npos;
-             at = shown.find("\"\\em\" \"__ben_activate\"", at + 1))
+        for (std::size_t at = shown.find("\"\\em\" \"__ben_activate \\\"$_\\\"\""); at != std::string::npos;
+             at = shown.find("\"\\em\" \"__ben_activate \\\"$_\\\"\"", at + 1))
         {
             ++count;
         }

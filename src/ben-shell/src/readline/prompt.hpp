@@ -16,9 +16,11 @@
 
 #include "session_token.hpp"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ben::shell::readline
 {
@@ -32,9 +34,84 @@ enum class ShellMessage
     Start,
 };
 
-// Parses the fields that follow the token. Anything else, such as a line reply, is not a
-// prompt message.
+// Parses the fields that follow the token: `prompt` or `start`, alone or followed by a
+// report's fields (below). Anything else, such as a line reply, is not a prompt message.
 [[nodiscard]] std::optional<ShellMessage> parse_shell_message(const AuthenticatedPayload& payload);
+
+// Execution capture's reports (D-48; ARCHITECTURE.md, "Capture design"). Every report carries
+// the number of the prompt it belongs to, counted by the integration script at every prompt,
+// including those whose report could not be sent, so Ben can tell when it missed one.
+
+// The last entry of Bash's history, as `history 1` shows it.
+struct HistoryEntry
+{
+    std::uint64_t number = 0;
+    // As Bash keeps it; a multiline command keeps its line breaks.
+    std::string text{};
+    bool operator==(const HistoryEntry&) const = default;
+};
+
+// What a report says about Bash's history.
+struct HistoryState
+{
+    // Whether history is on (`set -o history`).
+    bool on = false;
+    // `HISTCONTROL` and `HISTIGNORE`, or nothing when too long to report.
+    std::optional<std::string> control{};
+    std::optional<std::string> ignore{};
+    // False when the last entry was too long to report, so it cannot be compared.
+    bool last_known = false;
+    // The last entry, or nothing when the history is empty.
+    std::optional<HistoryEntry> last{};
+    bool operator==(const HistoryState&) const = default;
+};
+
+// Sent from `PROMPT_COMMAND` before each prompt:
+// `prompt;n=<n>;status=<n|->;pipe=<n,...|->;last=<0|1>;hooks=<0|1>;jobs=<n>;on=<0|1>;state=<s>`.
+// The state is four hex-encoded parts separated by commas, each `-` when too long to report:
+// the working directory, `HISTCONTROL`, `HISTIGNORE` and the output of `history 1`.
+struct PromptReport
+{
+    std::uint64_t prompt = 0;
+    // The last command's `$?` and `PIPESTATUS`, or nothing when they cannot be captured
+    // reliably: when Ben's hook does not run first in its own `PROMPT_COMMAND` element.
+    std::optional<int> status{};
+    std::vector<int> pipe_status{};
+    // Whether nothing in `PROMPT_COMMAND` runs after Ben's hook.
+    bool hook_last = false;
+    // Whether the user's own hooks run before Ben's.
+    bool hooks_before = false;
+    // The number of jobs in the shell's job table (`\j`).
+    std::uint64_t jobs = 0;
+    std::optional<std::string> working_directory{};
+    HistoryState history{};
+    bool operator==(const PromptReport&) const = default;
+};
+
+// Sent from `PS0` when a line is accepted, before its command runs:
+// `start;n=<n>;on=<0|1>;state=<s>`, with the state as in `PromptReport`.
+struct StartReport
+{
+    std::uint64_t prompt = 0;
+    std::optional<std::string> working_directory{};
+    HistoryState history{};
+    bool operator==(const StartReport&) const = default;
+};
+
+// Sent by the execution keys at Bash's own prompt, just before the line is accepted:
+// `submitted;n=<n>;line=<hex|->`. Once per prompt.
+struct SubmittedLine
+{
+    std::uint64_t prompt = 0;
+    // The line's bytes, or nothing when too long to report.
+    std::optional<std::string> line{};
+    bool operator==(const SubmittedLine&) const = default;
+};
+
+// Each returns nothing unless the fields are exactly that report, well formed.
+[[nodiscard]] std::optional<PromptReport> parse_prompt_report(const AuthenticatedPayload& payload);
+[[nodiscard]] std::optional<StartReport> parse_start_report(const AuthenticatedPayload& payload);
+[[nodiscard]] std::optional<SubmittedLine> parse_submitted_line(const AuthenticatedPayload& payload);
 
 // Where bash is, as far as its messages have told Ben.
 enum class PromptState

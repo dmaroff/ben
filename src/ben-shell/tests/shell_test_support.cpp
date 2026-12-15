@@ -378,6 +378,10 @@ Collected IntegratedBash::collect(std::chrono::milliseconds duration)
         {
             collected.messages.push_back(*message);
         }
+        else if (authenticated->fields().starts_with("submitted;"))
+        {
+            collected.lines.emplace_back(authenticated->fields());
+        }
         else
         {
             collected.other.emplace_back(authenticated->fields());
