@@ -1857,30 +1857,118 @@ TEST(ShelfInTmux, WithoutTheVariableNothingChanges)
     ASSERT_TRUE(ben.run_line("stty size", "20 70"));
 }
 
-// A blank line in the history, the empty rows below the last line in use aside, or "" for none;
-// and the numbers printed, in the order they appear.
-struct History
+// The rows, and the scrollback above them, that are not blank.
+std::vector<std::string> written(const std::vector<std::string>& rows)
 {
-    std::ptrdiff_t blank_lines = 0;
-    std::vector<int> numbers;
-};
+    std::vector<std::string> result;
+    std::ranges::copy_if(
+        rows, std::back_inserter(result),
+        [](const std::string& row)
+        {
+            return !row.empty();
+        });
+    return result;
+}
 
-History read_history(const TmuxBen& ben)
+TEST(ShelfInTmux, RepeatedCyclesPutThePromptBackAndAddNothingToTheScrollback)
 {
-    std::vector<std::string> rows = ben.history();
-    while (!rows.empty() && rows.back().empty())
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
     {
-        rows.pop_back();
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
-    History history{.blank_lines = std::ranges::count(rows, std::string()), .numbers = {}};
-    for (const std::string& row : rows)
+    TestDir dir("shelf-cycles");
+    TmuxBen ben(*tmux, dir, true);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(ben.run_line("seq 1 60; echo fil''led", "filled"));
+    ben.type("echo par");
+    ASSERT_TRUE(ben.wait_for("echo par"));
+    const std::vector<std::string> before = ben.rows();
+    const std::vector<std::string> history_before = written(ben.history());
+    const std::pair<int, int> cursor = ben.cursor();
+    ASSERT_EQ(cursor.first, 23) << "the prompt is on the last row";
+
+    // The rows above the six the shelf took stay blank; every other row is where it was.
+    std::vector<std::string> expected(6);
+    expected.insert(expected.end(), before.begin() + 6, before.end());
+    std::size_t history_rows = 0;
+    for (int cycle = 0; cycle < 5; ++cycle)
+    {
+        ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
+        ben.press("F7");
+        EXPECT_TRUE(ben.wait_until(
+            [&expected](const std::vector<std::string>& rows)
+            {
+                return rows == expected;
+            }))
+            << cycle << ::testing::PrintToString(ben.rows());
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        EXPECT_EQ(ben.cursor(), cursor) << cycle;
+        EXPECT_EQ(written(ben.history()), history_before) << cycle;
+        if (cycle == 0)
+        {
+            history_rows = ben.history().size();
+        }
+        EXPECT_EQ(ben.history().size(), history_rows) << "blank rows must not pile up, cycle " << cycle;
+    }
+    ben.type("tial");
+    ben.press("Enter");
+    EXPECT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return std::ranges::count(rows, std::string("partial")) == 1 && rows.back().ends_with(" $");
+        }))
+        << ::testing::PrintToString(ben.rows());
+}
+
+TEST(ShelfInTmux, ClosingAfterCommandsRanWithTheShelfOpenPutsThePromptAtTheBottom)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-after");
+    TmuxBen ben(*tmux, dir, true);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    // A screen that is not yet full: the commands fill it while the shelf is open.
+    ASSERT_TRUE(open_shelf(ben));
+    ASSERT_TRUE(ben.run_line("seq 1 40; echo fil''led", "filled"));
+    ben.press("F7");
+    EXPECT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return no_shelf(rows) && rows.size() == 24 && rows.back().ends_with(" $") && rows[22] == "filled";
+        }))
+        << ::testing::PrintToString(ben.rows());
+
+    // On a cleared screen nothing was pushed up, so nothing moves.
+    ben.type("clear");
+    ben.press("Enter");
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return !rows.empty() && rows.front().ends_with(" $");
+        }));
+    ASSERT_TRUE(open_shelf(ben));
+    ben.press("F7");
+    ASSERT_TRUE(ben.wait_until(no_shelf));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_EQ(ben.cursor().first, 0) << ::testing::PrintToString(ben.rows());
+}
+
+// The numbers printed, in the order they appear in the scrollback and on the screen.
+std::vector<int> printed_numbers(const TmuxBen& ben)
+{
+    std::vector<int> numbers;
+    for (const std::string& row : ben.history())
     {
         if (!row.empty() && std::ranges::all_of(row, ::isdigit))
         {
-            history.numbers.push_back(std::stoi(row));
+            numbers.push_back(std::stoi(row));
         }
     }
-    return history;
+    return numbers;
 }
 
 std::vector<int> numbers_up_to(int last)
@@ -1890,7 +1978,28 @@ std::vector<int> numbers_up_to(int last)
     return numbers;
 }
 
-TEST(ShelfInTmux, OpenAndCloseCyclesPutNoBlankLineInTheScrollback)
+// Prints the next twenty numbers and waits for the prompt. The marker is quoted, so only the
+// output shows it.
+bool print_more(const TmuxBen& ben, int& last)
+{
+    const std::string command = std::format("seq {} {}; echo ma''rk{}", last + 1, last + 20, last);
+    const std::string marker = std::format("mark{}", last);
+    last += 20;
+    return ben.run_line(command, marker);
+}
+
+// Closes the shelf and waits until the prompt is back on the last row.
+bool close_to_the_bottom(const TmuxBen& ben)
+{
+    ben.press("F7");
+    return ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return no_shelf(rows) && rows.size() == 24 && rows.back().ends_with(" $");
+        });
+}
+
+TEST(ShelfInTmux, CyclesWithCommandsBetweenThemLoseRepeatAndReorderNothing)
 {
     const std::optional<fs::path> tmux = find_tmux();
     if (!tmux)
@@ -1901,44 +2010,47 @@ TEST(ShelfInTmux, OpenAndCloseCyclesPutNoBlankLineInTheScrollback)
     TmuxBen ben(*tmux, dir, true);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     int last = 0;
-    int runs = 0;
-    // Prints the next twenty numbers; the marker is quoted, so only the output shows it.
-    const auto print_more = [&]
-    {
-        ++runs;
-        const std::string command = std::format("seq {} {}; echo ma''rk{}", last + 1, last + 20, runs);
-        last += 20;
-        return ben.run_line(command, std::format("mark{}", runs));
-    };
-    const auto expect_continuous = [&](std::string_view when)
-    {
-        const History history = read_history(ben);
-        EXPECT_EQ(history.blank_lines, 0) << when << ::testing::PrintToString(ben.history());
-        EXPECT_EQ(history.numbers, numbers_up_to(last)) << when;
-    };
-    // A full screen, the prompt on its last row.
-    ASSERT_TRUE(print_more());
-    ASSERT_TRUE(print_more());
+    ASSERT_TRUE(print_more(ben, last));
+    ASSERT_TRUE(print_more(ben, last));
     for (int cycle = 0; cycle < 4; ++cycle)
     {
-        // Opened and closed with nothing run.
         ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
-        ben.press("F7");
-        ASSERT_TRUE(ben.wait_until(no_shelf)) << cycle << ::testing::PrintToString(ben.rows());
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        expect_continuous("opened and closed");
-        // A command while open, then one after closing.
+        ASSERT_TRUE(close_to_the_bottom(ben)) << cycle << ::testing::PrintToString(ben.rows());
+        EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << cycle;
         ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
-        ASSERT_TRUE(print_more()) << cycle;
-        ben.press("F7");
-        ASSERT_TRUE(ben.wait_until(no_shelf)) << cycle << ::testing::PrintToString(ben.rows());
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        expect_continuous("closed after a command");
-        ASSERT_TRUE(print_more()) << cycle;
-        expect_continuous("after a command with the shelf closed");
+        ASSERT_TRUE(print_more(ben, last)) << cycle;
+        ASSERT_TRUE(close_to_the_bottom(ben)) << cycle << ::testing::PrintToString(ben.rows());
+        EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << cycle;
+        ASSERT_TRUE(print_more(ben, last)) << cycle;
+        EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << cycle << ::testing::PrintToString(ben.history());
     }
-    // Output has brought the prompt back to the last row.
-    EXPECT_TRUE(ben.rows().back().ends_with(" $")) << ::testing::PrintToString(ben.rows());
+}
+
+// Ben's own thinking line, toast and indicator scroll the screen when the prompt is on its
+// last row. The blank rows left by closing have then moved, and must not be counted on.
+TEST(ShelfInTmux, BensOwnLinesBelowThePromptNeverCostALineOfOutput)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-overlay");
+    TmuxBen ben(*tmux, dir, true);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    int last = 0;
+    ASSERT_TRUE(print_more(ben, last));
+    ASSERT_TRUE(print_more(ben, last));
+    ASSERT_TRUE(open_shelf(ben));
+    ASSERT_TRUE(close_to_the_bottom(ben)) << ::testing::PrintToString(ben.rows());
+    // The AI shortcut on an empty line, with nothing to recall: a message below the last row,
+    // which scrolls the screen one row, and nothing from bash that would show it.
+    ben.press("C-]");
+    ASSERT_TRUE(ben.wait_for("No requests to recall")) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(open_shelf(ben)) << ::testing::PrintToString(ben.rows());
+    ben.press("F7");
+    ASSERT_TRUE(ben.wait_until(no_shelf));
+    EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << ::testing::PrintToString(ben.history());
 }
 
 } // namespace
