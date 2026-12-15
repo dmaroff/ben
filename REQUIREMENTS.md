@@ -8,9 +8,9 @@ This document holds Ben's functional and security requirements. Each requirement
 
 ## Design principle (D-32)
 
-**Ben is an intelligent Bash shell, not a conversational AI application wrapped around Bash.** Bash remains the primary interface at all times during normal shell operation. The user types a Bash command and presses Enter to run it, or types a plain-language request and presses Ctrl+Space, the AI shortcut, to get a recommended Bash command, then reviews or edits it, optionally cycles through the alternatives, and presses Enter to run it. The user never switches modes or opens a separate interface to get a command. Dialogs and alternate-screen views are used only for configuration, such as model selection, the API key and settings. Every requirement is read in this light.
+**Ben is an intelligent Bash shell, not a conversational AI application wrapped around Bash.** Bash remains the primary interface at all times during normal shell operation. The user types a Bash command and presses Enter to run it, or types a plain-language request and presses the AI shortcut, Ctrl+] by default, to get a recommended Bash command, then reviews or edits it, optionally cycles through the alternatives, and presses Enter to run it. The user never switches modes or opens a separate interface to get a command. Dialogs and alternate-screen views are used only for configuration, such as model selection, the API key and settings. Every requirement is read in this light.
 
-**Current scope.** ASK, FP, AIR, SUG and CMD (command generation on the Bash line), with SEC, SH, CFG, SET, UI and PLAT as they apply. **Deferred** (kept, not current behaviour, revisited under D-29 and D-30): CHAT and CONV (conversations and the Chat Component), CTX, RED and AUTH (contextual troubleshooting), SCR and TMP (scripts), and HIST, which has no consumer yet.
+**Current scope.** ASK, FP, AIR, SUG and CMD (command generation on the Bash line), with SEC, SH, CFG, SET, UI and PLAT as they apply. **Session History milestone (decided 2026-12-14, D-44 to D-52; planned):** HIST (Execution History), AIH (AI History and recall), CLS (request classification) and TRB (troubleshooting with history the user sends), each built in the phase ROADMAP.md names. **Withdrawn 2026-12-14:** CHAT and CONV, with the separate Chat Component and conversations (D-44), and CTX and AUTH, whose Context Editor and two-step authorization are replaced by TRB's Send, Review and Cancel (D-51). RED stays as guidance for Review (TRB-6). **Deferred:** SCR and TMP (scripts, D-30).
 
 Wording: **must** is mandatory. **Should** is expected unless a documented reason says otherwise. **May** is optional.
 
@@ -24,14 +24,20 @@ Wording: **must** is mandatory. **Should** is expected unless a documented reaso
 | Request | The plain-language text the user submits with the AI shortcut. |
 | Machine fingerprint | The fixed, documented set of platform facts sent with each request: operating system, distribution and version, kernel version, CPU architecture and Bash version (FP, D-33). |
 | Suggestion | One command from an AI reply that can be placed on the command line, one of up to three (AIR-1). |
-| Chat Component | Ben's separate, full-screen conversational interface. Deferred since D-23 and D-32: the legacy Chat preview's code is kept, with no key to open it since D-42, until D-29 decides what to retain. |
-| Conversation | A sequence of user messages and AI responses. Deferred (D-32): requests are not part of one. |
+| Chat Component | **Withdrawn 2026-12-14 (D-44).** Ben's former separate, full-screen conversational interface. It is removed from the product, and the legacy Chat preview's code with it (Session History P2). |
+| Conversation | **Withdrawn 2026-12-14 (D-44).** A sequence of user messages and AI responses. Every AI request stands alone. |
+| AI request | A request submitted with the AI shortcut. It is classified first (CLS), then answered as command assistance or as troubleshooting. |
+| Classification | The kind of an AI request, decided from the request alone: `command_assistance`, `session_troubleshooting` or `session_troubleshooting_with_history` (CLS, D-50). |
+| AI History | The session's record of AI requests, with their status, responses and suggestions (AIH, D-46). Recall reads it. |
+| Recall | Browsing earlier AI requests on the Bash line with the AI shortcut and Ctrl+Up and Ctrl+Down (AIH, D-47). |
+| Execution History | The session's record of executed commands and their output (HIST, D-45). It is independent of AI History. |
 | Execution | One command line that the user submitted to the shell, together with its captured metadata and output. |
 | Captured shell context | Anything Ben captured from the Shell Component: command text, the current unexecuted command line, working directories, timestamps, exit codes, output and environment. |
-| Original context | The captured shell context selected for one AI request, before review. |
-| Editable context | A working copy of the original context, inside the Context Editor. |
-| Approved context | An immutable snapshot of the editable context, created by the Approve action. |
-| Authorization | The explicit Send to AI action that allows one approved context to be sent in one AI request. |
+| Prepared context | The bounded text Ben prepares from Execution History for one troubleshooting request, and shows before anything is sent (TRB, D-51). |
+| Original context | The prepared context, before review. |
+| Editable context | A working copy of the prepared context, changed only in Review (TRB-6). |
+| Approved context | **Withdrawn 2026-12-14 (D-51).** An immutable snapshot of the editable context, created by the Approve action. |
+| Authorization | The explicit Send action that allows one prepared context, as shown, to be sent in one AI request (TRB-5). Revised 2026-12-14 (D-51); it was the Send to AI action after Approve. |
 | Recommendation | A command or script that the AI proposes in a structured form. |
 
 ## SEC — Non-negotiable rules
@@ -45,13 +51,15 @@ These rules are enforced below the user interface. No setting, configuration fil
 | SEC-3 | Ben must never simulate pressing Enter, or send any other input that submits the shell's command line, as part of placing a recommendation. |
 | SEC-4 | The AI must not be given tools that can modify the user's filesystem or operating system, or that can make network requests on Ben's behalf. |
 | SEC-5 | Ben may manage its own infrastructure: configuration, session storage, IPC mechanisms and private temporary directories. |
-| SEC-6 | Captured shell context must never be sent to an AI provider without explicit user approval and authorization for that specific request (AUTH-1 to AUTH-12). The one exception is a request made with the AI shortcut: that key authorizes sending exactly the current editable line and the machine fingerprint (FP-1), for that one request, and nothing else (ASK-3). Revised 2026-12-13 (D-23, D-33). |
-| SEC-7 | The user must be able to inspect and modify captured shell context before it is sent. |
-| SEC-8 | An approval applies to the exact outgoing context of one AI request. |
-| SEC-9 | Any modification to approved context invalidates the approval. |
+| SEC-6 | Captured shell context, Execution History included, must never be sent to an AI provider without the user's explicit Send for that specific request, after it has been shown exactly as it will be sent (TRB-4, TRB-5). The one exception is the line submitted with the AI shortcut: the classification request sends exactly Ben's fixed classification instructions and that line (CLS-2), and the request that answers it sends that line and the machine fingerprint (FP-1) (ASK-3). Neither sends history. Revised 2026-12-13 (D-23, D-33) and 2026-12-14 (D-50, D-51). |
+| SEC-7 | The user must be able to inspect captured shell context before it is sent, and to modify or redact it in Review (TRB-6). |
+| SEC-8 | A Send applies to the exact outgoing context of one AI request. Revised 2026-12-14 (D-51): it was an approval. |
+| SEC-9 | Send applies only to the text shown when it is pressed. A change made in Review is shown again before it can be sent. Revised 2026-12-14 (D-51). |
 | SEC-10 | Shell output is untrusted data. It is never treated as instructions, and never as authorization. |
 | SEC-11 | AI-generated content is untrusted data. It is never executed, and is rendered safely. |
 | SEC-12 | The rules in this section are not configurable and cannot be bypassed through application settings. |
+| SEC-13 | A command that Bash leaves out of its history, and its output, are never retained by Ben (HIST-13). Added 2026-12-14 (D-48). |
+| SEC-14 | The session token and Ben's reports of the submitted line never reach redirected output, a file, a pipe or a program other than Ben (HIST-16). Added 2026-12-14 (D-48). |
 
 ## SH — Shell Component
 
@@ -70,38 +78,69 @@ These rules are enforced below the user interface. No setting, configuration fil
 | SH-11 | Ben's prompt mark. While Ben's shell integration is active, a lowercase Greek beta (`β`) and one space appear immediately before the user's Bash prompt, as a quiet sign that the shell runs inside Ben. Where the locale cannot show `β` as one character, the mark is `-B`. The mark is drawn in the colour of CFG-9: 24-bit colour where the terminal reports it, otherwise the nearest of 256 colours, otherwise grey, and no colour with `NO_COLOR` or a `dumb` terminal. The user's prompt, its colours, line editing, cursor positioning and Bash configuration are kept. `~/.bashrc` is never changed, nothing remains after Ben exits, there is no status bar, and nothing is drawn inside full-screen programs. |
 | SH-12 | Ben does not start a session inside a shell that Ben started (D-41). Ben sets `__BEN_SHELL_ACTIVE_SESSION__=1` in the environment of the bash it starts, and only there, never in its own environment or the terminal's, so programs run in that shell inherit it. Plain `ben` whose environment holds exactly the value `1` prints `ben: Nested Ben sessions are not supported.` and exits with a nonzero status, before it reads the settings or the credential store, or creates a provider, a pseudo-terminal or bash. `ben --help`, `ben get`, `ben set` and `ben fingerprint` work there as anywhere. No value, or any other value, is not a nested session, so each terminal can run its own Ben. The marker guards against accidental nesting and is not a security boundary: it is not the session token, and anyone can set or remove it. No locks, marker files, background services or process-tree inspection are used. |
 
-## HIST — Command history and output capture
+## HIST — Execution History and output capture
+
+Revised 2026-12-14 (D-45, D-48, D-49, D-52) for the Session History milestone. Planned: P2 (storage), P3 (the database in the session) and P5 (capture). HIST-1 to HIST-11 keep their identifiers; HIST-12 to HIST-20 are new.
 
 | ID | Requirement |
 |---|---|
-| HIST-1 | Ben keeps a local history of executions for the current session. |
-| HIST-2 | Each execution records: the command text, an execution identifier, the working directory, the start time, the completion time, the exit code, the captured output, and whether the output was truncated. |
+| HIST-1 | Ben keeps a local, in-memory Execution History of the current session. |
+| HIST-2 | Each execution records: the command text as Bash added it to its history, an identifier and its place in the session timeline, the working directory before and after, the user and host names, the start and completion times, the exit code and `PIPESTATUS`, the captured output with its truncation and eviction state, and whether a full-screen program was used. A repeated command is a new record. Revised 2026-12-14 (D-45). |
 | HIST-3 | Session storage uses the in-memory SQLite database, unless a technical limitation is identified and documented. |
-| HIST-4 | History is bounded. Limits cover the number of retained executions, the output retained per execution, and the total retained output. |
+| HIST-4 | History is bounded: at most 100 executions, 1 MiB of output per execution and 16 MiB of output in all (D-49). The oldest executions are evicted first. If the total is still too large, the oldest outputs are evicted and their executions kept, marked as evicted. Revised 2026-12-14. |
 | HIST-5 | The limits in HIST-4 have built-in defaults, and become configurable later (CFG-3). |
 | HIST-6 | Output is bounded while it is being captured, not only after the command ends. A command that prints without limit must not make Ben's memory grow without limit. |
-| HIST-7 | Execution boundaries are identified by signals from the shell, not by recognizing prompt text. |
+| HIST-7 | Execution boundaries are identified by authenticated signals from the shell, not by recognizing prompt text: the report of the submitted line, `start` and `prompt` (D-48). |
 | HIST-8 | Capture accounts for full-screen programs, asynchronous output such as background jobs, terminal control sequences, and the limits of capturing through a PTY. Each limitation that remains is documented. |
 | HIST-9 | Stored output contains no terminal control sequences or session token. Token redaction covers tokens split across PTY reads (TEST-16). |
-| HIST-10 | Captured history stays on the local machine unless sent under SEC-6. |
-| HIST-11 | Editing or redacting context in the Context Editor never changes the stored history. |
+| HIST-10 | Execution History stays on the local machine unless the user sends part of it under SEC-6 (TRB-5). |
+| HIST-11 | Reviewing or redacting prepared context never changes the stored history (TRB-6). Revised 2026-12-14 (D-51): it named the Context Editor. |
+| HIST-12 | Execution History and AI History are independent. No execution refers to an AI request or response, and no AI request refers to an execution. A command placed from a suggestion and then run is recorded like any other (D-45). |
+| HIST-13 | When Bash does not add a command to its history (for example a leading space under `HISTCONTROL=ignorespace` or `ignoreboth`, a match in `HISTIGNORE`, or history turned off), Ben retains nothing of that execution: no command, output, exit code, time or placeholder (SEC-13, D-48). |
+| HIST-14 | Ben records an execution only when it can determine reliably that Bash added it to its history, and otherwise omits it: capture fails closed. A repeat that Bash folds under `ignoredups` or `erasedups` is recorded only when the submitted line equals the last history entry, history is on, and `HISTCONTROL` and `HISTIGNORE` are unchanged since the last recorded execution. The rare eligible executions that may be omitted are documented (ARCHITECTURE.md, Execution Capture). |
+| HIST-15 | The submitted line is reported through the keys that run the line: Enter and Ctrl+J in every keymap, and Ctrl+O in emacs mode, each only where it has readline's default binding. A key the user has bound is left alone, and executions run with it are recorded from Bash's history alone, where that is reliable. The execution-key safeguards of D-28 are unchanged. |
+| HIST-16 | The line report is sent only while Bash reads a command line at its own prompt, never from a program that uses readline (such as `read -e`), and only through Ben's authenticated channel, so the session token and the line never reach redirected output, a file or another program (SEC-14). This includes the first prompt of a session. |
+| HIST-17 | Output is retained as text: standard output and standard error merged, sanitized (HIST-9), and without alternate-screen content. An execution's output over its limit keeps about its first quarter and its last three quarters, cut at a UTF-8 character boundary, and at a line boundary when one lies within 1 KiB of the cut (D-49). Output is held in bounded buffers while captured and written once, when the execution ends, never per chunk. |
+| HIST-18 | Each execution's output is one of: none produced, retained whole, truncated, evicted, or not attributable. Output that may come from a background job is marked as uncertain, never presented as the command's own. |
+| HIST-19 | When several lines are pasted and run together, Bash reports one prompt for them: each execution but the last is recorded with its exit status unknown. |
+| HIST-20 | The database is never written to a file, and SQLite's `secure_delete` is on, so evicted and deleted rows are overwritten in memory. Ben captures no environment variables (D-52). |
+
+## AIH — AI History and recall
+
+Decided 2026-12-14 (D-46, D-47). Planned: P2 (storage), P3 (recording) and P4 (recall).
+
+| ID | Requirement |
+|---|---|
+| AIH-1 | Ben records every AI request in AI History: the exact request text, its identifiers and place in the session timeline, the time it was submitted and completed, the provider and model, its classification once known (CLS), its status (`Pending`, `Succeeded`, `Unable`, `Failed` or `Cancelled`), Ben's own error message on failure, and its response. |
+| AIH-2 | A response records the reply's text (an `unable` reason, a troubleshooting explanation, or nothing) and its suggestions in order, at most three, each with its command, its description and whether it could be placed. |
+| AIH-3 | Every submission is stored, even when it equals an earlier one. Failed and cancelled requests are kept, so they can be recalled. |
+| AIH-4 | AI History keeps at most 1,000 requests. The oldest are evicted first, with their responses and suggestions. |
+| AIH-5 | The AI shortcut on an exactly empty line at the prompt starts recall, with the most recent request on the line. It sends nothing to the AI. |
+| AIH-6 | During recall, Ctrl+Up shows the next older request and Ctrl+Down the next newer. Ctrl+Down on the newest returns to the empty line and ends recall. |
+| AIH-7 | Recall shows each distinct request once, at its most recent occurrence, newest first. Two requests are the same only when they are exactly equal: case, punctuation and whitespace all count. |
+| AIH-8 | The AI shortcut on a recalled request submits it as a new request, classified first (CLS-1). |
+| AIH-9 | Any edit of a recalled request ends recall and keeps the text on the line. Nothing is submitted automatically. |
+| AIH-10 | Enter during recall does nothing: the line is neither run nor submitted. Ben may show a reminder that the AI shortcut submits it. |
+| AIH-11 | Recall keeps Bash's Up and Down history, suggestion cycling and placement unchanged, and works in emacs and vi keymaps, under `tmux` and across resizes. Input is never discarded silently. Terminals that take Ctrl+Up and Ctrl+Down, such as the VS Code integrated terminal, cannot browse; this is documented. |
+| AIH-12 | A recalled request reaches the line through the same validated, acknowledged placement as a suggestion (SH-7, SUG-9). It is never added to Bash's history. |
 
 ## ASK — Requesting a command from the command line
 
-Decided 2026-12-13 (D-23), refined the same day: the AI shortcut is for command generation only, and each request stands alone. The shortcut is Ctrl+] by default (D-42, replacing D-37's Ctrl+Space) and configurable from a fixed list (CFG-10, D-38, D-42). Not implemented. The keys were verified on 2026-12-13 (ASK-10, D-24).
+Decided 2026-12-13 (D-23), refined the same day: the AI shortcut is for command generation only, and each request stands alone. The shortcut is Ctrl+] by default (D-42, replacing D-37's Ctrl+Space) and configurable from a fixed list (CFG-10, D-38, D-42). Implemented (checklist rows 28 to 38); the keys were verified on 2026-12-13 (ASK-10, D-24). With the Session History milestone, every request is classified first (ASK-11, CLS).
 
 | ID | Requirement |
 |---|---|
 | ASK-1 | The user requests a command by typing a plain-language request at the Bash prompt and pressing the AI shortcut, Ctrl+] by default (CFG-10). The shortcut submits the current line to Ben's AI provider, not to Bash, and asks for up to three recommended Bash commands. Enter submits the line to Bash as always. The shortcut does not start a conversation. |
-| ASK-2 | The AI shortcut, once Ben recognizes it, never reaches Bash, so a request can never run as a command, in any keymap. Ben acts on it only under SH-4, and only once Bash confirms that it is at its prompt with no input queued. With the default Ctrl+Space, no form of the key can submit the line, even when Ben does not recognize it. A binding of the user's own for the key is kept, requesting is then unavailable, and Ben says so (CFG-10). Alt+Enter's known limits, under which its bytes can reach Bash as Escape and Enter, are documented with the setting (CFG-10). |
-| ASK-3 | A request sends exactly three things: Ben's fixed command-generation instructions, the machine fingerprint (FP-1), and the submitted line as typed. Pressing the AI shortcut is the explicit authorization to send that line and the fingerprint, for that one request. Nothing else is sent: no earlier requests or replies, history, output, working directory, environment or other line (SEC-6). Both the line and the fingerprint go to the configured AI provider, and the user is told so (FP-5). |
-| ASK-4 | An empty line, or one Ben cannot send exactly (not valid UTF-8, too long, or holding control characters, escape sequences or bidirectional formatting), sends nothing. The line is kept, and Ben says why. |
+| ASK-2 | The AI shortcut, once Ben recognizes it, never reaches Bash, so a request can never run as a command, in any keymap. Ben acts on it only under SH-4, and only once Bash confirms that it is at its prompt with no input queued. No supported shortcut contains Enter or a line feed in any form, so none can submit the line even when Ben does not recognize it (D-42). A binding of the user's own for the key is kept, requesting is then unavailable, and Ben says so (CFG-10). Revised 2026-12-14: it named Ctrl+Space and Alt+Enter. |
+| ASK-3 | A request sends exactly three things: Ben's fixed command-generation instructions, the machine fingerprint (FP-1), and the submitted line as typed. Pressing the AI shortcut is the explicit authorization to send that line and the fingerprint, for that one request. Nothing else is sent: no earlier requests or replies, history, output, working directory, environment or other line (SEC-6). Both the line and the fingerprint go to the configured AI provider, and the user is told so (FP-5). The classification request that comes first sends less: the line and its own instructions only (CLS-2). Revised 2026-12-14 (D-50). |
+| ASK-4 | An exactly empty line starts recall instead (AIH-5). A line of only whitespace, or one Ben cannot send exactly (not valid UTF-8, too long, or holding control characters, escape sequences or bidirectional formatting), sends nothing. The line is kept, and Ben says why. |
 | ASK-5 | While the AI request is processing, the request stays visible on the Bash command line, and `Thinking, please wait...` is shown immediately beneath the prompt, steady, without animation (UI-5). It is removed when the request ends or is cancelled, and drawn again below the line after Bash's output or a resize, without changing the line, the prompt or the cursor. |
 | ASK-6 | While the request is processing, Ben intercepts keyboard input, so no keystroke reaches Bash. Keys typed then, Enter included, are discarded, never buffered and never replayed later. |
 | ASK-7 | While the request is processing, Bash stays alive with its shell state intact, its output and its jobs' output are still displayed, and the terminal, the mouse and the operating system are never frozen. |
 | ASK-8 | Esc or the AI shortcut cancels a request while it is processing, in every editing mode (UI-11, D-26; the shortcut since D-43); a second shortcut never starts another request. The request stays on the line, unchanged and not run; keys reach Bash again at once; another request can start at once. The request is cancelled logically at once even when its network transfer cannot be stopped at once: whatever arrives for it later is ignored. |
 | ASK-9 | **Withdrawn 2026-12-13 (D-23 refined, D-32).** Requests made with the AI shortcut belonged to the session's conversation. Each request is now stateless. |
 | ASK-10 | Before Ben relies on a key for the AI shortcut, or on Ctrl+Up and Ctrl+Down (D-40), the key is verified to be reliably distinguished in several terminal environments, with no particular terminal preferred, and in bash's emacs, vi-insert and vi-command keymaps. The verification shows above all whether the shortcut can submit the request to Bash as a command, whole or split. Normal behaviour is kept for running programs, bracketed paste and the user's own key bindings. Results are documented per terminal (D-24). Verified 2026-12-13, test-only, with the results in ARCHITECTURE.md: Ctrl+Space never executed the line; Alt+Enter can execute it in vi modes when its bytes arrive apart or unrecognized. Ctrl+Space was therefore the default (D-37). Ctrl+Up and Ctrl+Down measured 2026-12-13 (D-40). Extended 2026-12-14 (D-42): Ctrl+], Ctrl+^ and F1 to F12 measured; Ctrl+], Ctrl+^ and F2 to F9 each arrive whole in one read and contain no Enter; Alt+Enter is no longer supported. |
+| ASK-11 | Every request is classified before it is answered (CLS-1). A `command_assistance` request is answered as ASK-3 and SUG describe; troubleshooting requests are answered under CLS-6 and TRB. Added 2026-12-14 (D-50). |
 
 ## FP — Machine fingerprint
 
@@ -135,56 +174,89 @@ Decided 2026-12-13 (D-23); keys and the return to the question revised the same 
 | SUG-12 | A newly generated command appears on the line as if typed, over about half a second (D-43). The whole reply is validated, and Bash holds the whole command, placed in one step and acknowledged (SUG-9), before any of it is shown: only readline's redraw of the line is slowed down, so no key is sent, Bash never holds part of the command, and readline's state, the cursor and the line are exactly as without the effect, in emacs and vi modes. A key typed meanwhile shows the rest at once and then acts as usual, except that Enter is discarded, so a command never runs before it is fully shown. A command of more than 160 characters, or one that readline does not draw in one piece, appears at once, and so do the toggle's question and command (SUG-10). |
 | SUG-9 | Bash performs and acknowledges every replacement. It replaces the line only while at its own prompt, only if the line still equals the text Ben expects to replace, and only once for each request, before the request expires. Ben treats a suggestion as placed only on that acknowledgement. An unacknowledged placement is reported and never retried. Ben never injects a command into a running program and never overwrites an unrelated command line (SH-8). |
 
+## CLS — Request classification
+
+Decided 2026-12-14 (D-50). Planned: P6.
+
+| ID | Requirement |
+|---|---|
+| CLS-1 | Every request submitted with the AI shortcut is classified before it is answered, as exactly one of `command_assistance`, `session_troubleshooting` or `session_troubleshooting_with_history`. |
+| CLS-2 | The classification request sends only Ben's fixed classification instructions and the request as typed: no machine fingerprint, history, output, working directory, environment or earlier request. |
+| CLS-3 | Classification uses the configured provider, model and API key. There is no second provider, model or key. |
+| CLS-4 | The reply is structured: one field, `classification`, holding one of the three values. Ben validates it strictly and maps it to a typed enumeration; anything else is a classification failure. The request has a small reply-token limit. |
+| CLS-5 | On a classification failure (an error, a refusal, a cut-off or invalid reply) the request stays on the line, unchanged, and Ben shows a short classification error beneath the prompt. No history is attached or sent. The AI shortcut asks again; nothing is retried automatically. |
+| CLS-6 | A `command_assistance` request is answered exactly as before (ASK-3, AIR-1, SUG). A `session_troubleshooting` request is answered from the request and the fingerprint, without history, with an explanation (TRB-9). A `session_troubleshooting_with_history` request starts Send, Review and Cancel (TRB-4). |
+| CLS-7 | The classifier is part of `ben-ai`, with no access to the database or either history. |
+| CLS-8 | Classification and the answer that follows are one pending request for the user: the thinking line and the key rules of ASK-5 to ASK-8 apply to both, and Esc or the AI shortcut cancels either. The classification is recorded with the request (AIH-1). |
+
+## TRB — Troubleshooting with session history
+
+Decided 2026-12-14 (D-51). Planned: P7. **The interaction design (the keys, the preview of what will be sent, Review's editor and the display of an explanation) needs its own approval before P7 is implemented.**
+
+| ID | Requirement |
+|---|---|
+| TRB-1 | For a `session_troubleshooting_with_history` request, Ben selects relevant recent executions from Execution History deterministically, with no AI involved, and prepares a context of at most 64 KiB. |
+| TRB-2 | The selection follows documented rules and depends only on the history and the request. It marks truncated, evicted, not attributable and full-screen output as such (HIST-18). |
+| TRB-3 | When the history holds too little to help, Ben says so and sends no history. |
+| TRB-4 | Before anything is sent, Ben shows exactly the text that would be sent with the request, and offers three actions: Send, Review and Cancel. |
+| TRB-5 | Send sends the shown context with the request and the machine fingerprint, for that one request. Without Send, no Execution History leaves Ben: nothing is sent by default, after a timeout, or by any other key. |
+| TRB-6 | Review lets the user inspect, edit and redact the prepared context (RED as guidance), on a copy, then shows the result for Send or Cancel. Only the text shown can be sent. The stored history is never changed (HIST-11). |
+| TRB-7 | Cancel sends nothing, leaves the request on the line, and records the request as `Cancelled`. |
+| TRB-8 | One Send covers one request. A later request, even the same text again, prepares, shows and asks again. Context sent earlier is never attached again. |
+| TRB-9 | A troubleshooting reply holds a plain-language explanation, always, and zero to three commands, each a diagnostic or corrective command with a description (AIR-8). Commands are validated and offered on the line as suggestions (SUG); none is executed. |
+| TRB-10 | Troubleshooting is iterative: the user runs a suggested command, Ben records it like any other execution, and asking again prepares a new context and asks for Send again. |
+| TRB-11 | Cancelling after Send ends the request in Ben at once. The provider may already have received the context; Ben does not claim otherwise. |
+
 ## CHAT — Questions and the Chat Component
 
-**Deferred 2026-12-13 (D-32).** General-purpose questions, conversations and the Chat Component are outside the current scope. These requirements are kept for a possible later conversational feature and describe the legacy Chat preview; they do not apply to the AI shortcut, which generates commands only (ASK). CHAT-1 is withdrawn.
+**Withdrawn 2026-12-14 (D-44).** The separate Chat Component, conversations and general-purpose questions are removed from the product; their code goes in Session History P2. Troubleshooting returns on the Bash line (CLS, TRB). The identifiers are kept and never reused.
 
 | ID | Requirement |
 |---|---|
 | CHAT-1 | **Withdrawn 2026-12-13 (superseded by ASK-1, D-23).** The user opened the Chat Component with a key at the shell prompt under SH-4, by default `Ctrl+Space`. The legacy Chat preview opens with `Ctrl+]` when turned on. |
-| CHAT-2 | **General questions.** The user can ask general questions with no shell history, and hold an ongoing conversation. |
-| CHAT-3 | General questions never automatically include shell history, environment variables, working directories or command output. The current command line is sent only when the user submits it as the request with the AI shortcut (ASK-3). Revised 2026-12-13 (D-23). |
-| CHAT-4 | The AI may answer with conversational text only, without a recommendation. |
-| CHAT-5 | **Command generation.** The user can describe a task and ask for a command, including after a long conversation. The conversation keeps enough context for this. |
-| CHAT-6 | **Contextual troubleshooting.** The user can ask the AI about earlier commands and their output, for example "why did my last command fail?" or "review my last three commands". |
-| CHAT-7 | When a request needs captured shell context, Ben starts the Context Editor and authorization workflow (CTX, AUTH). |
-| CHAT-8 | The three scenarios happen within one conversation, without the user switching modes explicitly. |
-| CHAT-9 | The user chooses which executions are included in a troubleshooting request. Ben may propose a selection, such as the last execution, but the Context Editor shows exactly what will be sent. |
-| CHAT-10 | The current, unexecuted command line is captured shell context. It is sent only through the Context Editor and authorization workflow, except as the request itself when the user submits it with the AI shortcut (ASK-3). Revised 2026-12-13 (D-23). |
+| CHAT-2 | **Withdrawn 2026-12-14 (D-44).** **General questions.** The user can ask general questions with no shell history, and hold an ongoing conversation. |
+| CHAT-3 | **Withdrawn 2026-12-14 (D-44).** General questions never automatically include shell history, environment variables, working directories or command output. The current command line is sent only when the user submits it as the request with the AI shortcut (ASK-3). Revised 2026-12-13 (D-23). |
+| CHAT-4 | **Withdrawn 2026-12-14 (D-44).** The AI may answer with conversational text only, without a recommendation. |
+| CHAT-5 | **Withdrawn 2026-12-14 (D-44).** **Command generation.** The user can describe a task and ask for a command, including after a long conversation. The conversation keeps enough context for this. |
+| CHAT-6 | **Withdrawn 2026-12-14 (D-44).** **Contextual troubleshooting.** The user can ask the AI about earlier commands and their output, for example "why did my last command fail?" or "review my last three commands". |
+| CHAT-7 | **Withdrawn 2026-12-14 (D-44).** When a request needs captured shell context, Ben starts the Context Editor and authorization workflow (CTX, AUTH). |
+| CHAT-8 | **Withdrawn 2026-12-14 (D-44).** The three scenarios happen within one conversation, without the user switching modes explicitly. |
+| CHAT-9 | **Withdrawn 2026-12-14 (D-44).** The user chooses which executions are included in a troubleshooting request. Ben may propose a selection, such as the last execution, but the Context Editor shows exactly what will be sent. |
+| CHAT-10 | **Withdrawn 2026-12-14 (D-44).** The current, unexecuted command line is captured shell context. It is sent only through the Context Editor and authorization workflow, except as the request itself when the user submits it with the AI shortcut (ASK-3). Revised 2026-12-13 (D-23). |
 
 ## CONV — Conversation lifecycle
 
-**Deferred 2026-12-13 (D-32).** Requests made with the AI shortcut are stateless (ASK-3). Conversation memory is implemented for the legacy Chat preview only, and kept without being extended.
+**Withdrawn 2026-12-14 (D-44).** Every AI request stands alone (ASK-3). Conversation memory is removed with the Chat preview (P2).
 
 | ID | Requirement |
 |---|---|
-| CONV-1 | Asking a question, showing or hiding any of Ben's views, and changing the model do not create or end a conversation. |
-| CONV-2 | The user can start a conversation, run commands, ask again and continue the same conversation, whether they ask with the AI shortcut or in the legacy Chat preview. |
-| CONV-3 | The user can explicitly start a new conversation. The key under inline assistance is open (D-31). |
-| CONV-4 | The user can clear the conversation history. Clearing removes the conversation's messages, responses, associated `ContextSubmission` records and their conversation timeline entries from Ben's storage (D-14). Original shell execution history remains subject to HIST retention. Cleared material is excluded from future requests. |
-| CONV-5 | A conversation can contain questions, explanations, command recommendations, script recommendations and authorized shell context. |
-| CONV-6 | Shell context sent in an earlier request is not sent again in a later request unless it is approved and authorized again for that request. |
-| CONV-7 | Authorization covers all captured shell context in an outgoing request, including context retained from earlier messages. Original captured context is never silently reattached to a later request. |
-| CONV-8 | Earlier AI responses are sent again as ordinary conversation history, even when they quote or describe context authorized earlier. This behaviour is documented for the user. Starting a new conversation or clearing it removes those responses from later requests. |
+| CONV-1 | **Withdrawn 2026-12-14 (D-44).** Asking a question, showing or hiding any of Ben's views, and changing the model do not create or end a conversation. |
+| CONV-2 | **Withdrawn 2026-12-14 (D-44).** The user can start a conversation, run commands, ask again and continue the same conversation, whether they ask with the AI shortcut or in the legacy Chat preview. |
+| CONV-3 | **Withdrawn 2026-12-14 (D-44).** The user can explicitly start a new conversation. The key under inline assistance is open (D-31). |
+| CONV-4 | **Withdrawn 2026-12-14 (D-44).** The user can clear the conversation history. Clearing removes the conversation's messages, responses, associated `ContextSubmission` records and their conversation timeline entries from Ben's storage (D-14). Original shell execution history remains subject to HIST retention. Cleared material is excluded from future requests. |
+| CONV-5 | **Withdrawn 2026-12-14 (D-44).** A conversation can contain questions, explanations, command recommendations, script recommendations and authorized shell context. |
+| CONV-6 | **Withdrawn 2026-12-14 (D-44).** Shell context sent in an earlier request is not sent again in a later request unless it is approved and authorized again for that request. |
+| CONV-7 | **Withdrawn 2026-12-14 (D-44).** Authorization covers all captured shell context in an outgoing request, including context retained from earlier messages. Original captured context is never silently reattached to a later request. |
+| CONV-8 | **Withdrawn 2026-12-14 (D-44).** Earlier AI responses are sent again as ordinary conversation history, even when they quote or describe context authorized earlier. This behaviour is documented for the user. Starting a new conversation or clearing it removes those responses from later requests. |
 
 ## CTX — Context Editor
 
-**Deferred 2026-12-13 (D-32).** Contextual troubleshooting is outside the current scope, and its full-screen editor must be reconciled with D-32 before it returns (D-30). The rules stand for that time.
+**Withdrawn 2026-12-14 (D-51).** Replaced by TRB's preview of what will be sent and its Review (TRB-4, TRB-6).
 
 | ID | Requirement |
 |---|---|
-| CTX-1 | Ben provides a keyboard-driven, in-terminal Context Editor for reviewing captured shell context before it is sent. |
-| CTX-2 | The editor shows the complete outgoing context, including command text and metadata, in a scrollable view. What the user sees is exactly what will be sent. |
-| CTX-3 | The editor supports cursor movement, text selection, text editing, search, undo, redo, cancel, approve, and send. |
-| CTX-4 | The editor supports redaction of a word or token, a line, a selection, and a selection that spans several lines (RED). |
-| CTX-5 | The editor clearly marks truncated output. |
-| CTX-6 | The editor works on a separate working copy. The original history is not changed (HIST-11). |
-| CTX-7 | The editor renders untrusted text safely. Captured escape sequences cannot change the editor, the clipboard or the surrounding terminal. Control characters and invisible formatting characters, such as bidirectional overrides, are shown visibly. |
-| CTX-8 | Cancelling in the editor before transmission closes it and sends nothing (AUTH-10). |
+| CTX-1 | **Withdrawn 2026-12-14 (D-51).** Ben provides a keyboard-driven, in-terminal Context Editor for reviewing captured shell context before it is sent. |
+| CTX-2 | **Withdrawn 2026-12-14 (D-51).** The editor shows the complete outgoing context, including command text and metadata, in a scrollable view. What the user sees is exactly what will be sent. |
+| CTX-3 | **Withdrawn 2026-12-14 (D-51).** The editor supports cursor movement, text selection, text editing, search, undo, redo, cancel, approve, and send. |
+| CTX-4 | **Withdrawn 2026-12-14 (D-51).** The editor supports redaction of a word or token, a line, a selection, and a selection that spans several lines (RED). |
+| CTX-5 | **Withdrawn 2026-12-14 (D-51).** The editor clearly marks truncated output. |
+| CTX-6 | **Withdrawn 2026-12-14 (D-51).** The editor works on a separate working copy. The original history is not changed (HIST-11). |
+| CTX-7 | **Withdrawn 2026-12-14 (D-51).** The editor renders untrusted text safely. Captured escape sequences cannot change the editor, the clipboard or the surrounding terminal. Control characters and invisible formatting characters, such as bidirectional overrides, are shown visibly. |
+| CTX-8 | **Withdrawn 2026-12-14 (D-51).** Cancelling in the editor before transmission closes it and sends nothing (AUTH-10). |
 
 ## RED — Redaction
 
-**Deferred 2026-12-13 (D-32).** Contextual troubleshooting is outside the current scope, and its full-screen editor must be reconciled with D-32 before it returns (D-30). The rules stand for that time.
+**Guidance for Review (D-51).** These rules guide redaction in Review (TRB-6), as the P7 interaction design adopts them.
 
 | ID | Requirement |
 |---|---|
@@ -199,28 +271,28 @@ Decided 2026-12-13 (D-23); keys and the return to the question revised the same 
 
 ## AUTH — Two-step context authorization
 
-**Deferred 2026-12-13 (D-32).** Contextual troubleshooting is outside the current scope, and its full-screen editor must be reconciled with D-32 before it returns (D-30). The rules stand for that time.
+**Withdrawn 2026-12-14 (D-51).** The two steps, Approve and then Send to AI, are replaced by Send, Review and Cancel (TRB-4 to TRB-8).
 
 | ID | Requirement |
 |---|---|
-| AUTH-1 | Sending captured shell context requires two separate user actions: Approve, then Send to AI. |
-| AUTH-2 | Approve creates an immutable snapshot of the reviewed context. The approved context is read-only. |
-| AUTH-3 | To change approved context, the user returns it to editing, which invalidates the approval. |
-| AUTH-4 | Approval alone never starts an AI request. |
-| AUTH-5 | If the approved context is identical to the original context, Ben shows a warning before sending, and the user must confirm or cancel. Suggested text: "You have not modified or redacted the original command context. By continuing, you confirm that you have reviewed the information and that it contains nothing you wish to keep private from the configured AI provider." |
-| AUTH-6 | The check in AUTH-5 compares the actual outgoing text with the original text. Editing and then undoing every change still counts as unmodified. |
-| AUTH-7 | The design keeps four states distinct: original context, editable context, approved context, and authorization to send. |
-| AUTH-8 | The AI provider integration cannot read shell history directly, and cannot bypass this workflow. |
-| AUTH-9 | An authorization applies to one outgoing request only, and is used up by it. |
-| AUTH-10 | Cancelling before transmission prevents any captured context from being sent. Once transmission begins, cancellation takes effect immediately in Ben and stops further attempts cooperatively (UI-11). The provider may already have received some or all of the context. Keep the possible disclosure visible in the submission record (AUTH-12). |
-| AUTH-11 | The warning in AUTH-5 is always shown. It cannot be turned off (SEC-12). |
-| AUTH-12 | Ben keeps a local record of exactly what context was sent, or may have been sent, in each request, so the user can review it later in the conversation. |
-| AUTH-13 | Automatic retries of a failed request resend exactly the same authorized text, within the same send operation. Sending again after the operation has ended requires the Send to AI action again. |
-| AUTH-14 | Authorization objects cannot be created outside the authorization workflow, and cannot be copied. |
+| AUTH-1 | **Withdrawn 2026-12-14 (D-51).** Sending captured shell context requires two separate user actions: Approve, then Send to AI. |
+| AUTH-2 | **Withdrawn 2026-12-14 (D-51).** Approve creates an immutable snapshot of the reviewed context. The approved context is read-only. |
+| AUTH-3 | **Withdrawn 2026-12-14 (D-51).** To change approved context, the user returns it to editing, which invalidates the approval. |
+| AUTH-4 | **Withdrawn 2026-12-14 (D-51).** Approval alone never starts an AI request. |
+| AUTH-5 | **Withdrawn 2026-12-14 (D-51).** If the approved context is identical to the original context, Ben shows a warning before sending, and the user must confirm or cancel. Suggested text: "You have not modified or redacted the original command context. By continuing, you confirm that you have reviewed the information and that it contains nothing you wish to keep private from the configured AI provider." |
+| AUTH-6 | **Withdrawn 2026-12-14 (D-51).** The check in AUTH-5 compares the actual outgoing text with the original text. Editing and then undoing every change still counts as unmodified. |
+| AUTH-7 | **Withdrawn 2026-12-14 (D-51).** The design keeps four states distinct: original context, editable context, approved context, and authorization to send. |
+| AUTH-8 | **Withdrawn 2026-12-14 (D-51).** The AI provider integration cannot read shell history directly, and cannot bypass this workflow. |
+| AUTH-9 | **Withdrawn 2026-12-14 (D-51).** An authorization applies to one outgoing request only, and is used up by it. |
+| AUTH-10 | **Withdrawn 2026-12-14 (D-51).** Cancelling before transmission prevents any captured context from being sent. Once transmission begins, cancellation takes effect immediately in Ben and stops further attempts cooperatively (UI-11). The provider may already have received some or all of the context. Keep the possible disclosure visible in the submission record (AUTH-12). |
+| AUTH-11 | **Withdrawn 2026-12-14 (D-51).** The warning in AUTH-5 is always shown. It cannot be turned off (SEC-12). |
+| AUTH-12 | **Withdrawn 2026-12-14 (D-51).** Ben keeps a local record of exactly what context was sent, or may have been sent, in each request, so the user can review it later in the conversation. |
+| AUTH-13 | **Withdrawn 2026-12-14 (D-51).** Automatic retries of a failed request resend exactly the same authorized text, within the same send operation. Sending again after the operation has ended requires the Send to AI action again. |
+| AUTH-14 | **Withdrawn 2026-12-14 (D-51).** Authorization objects cannot be created outside the authorization workflow, and cannot be copied. |
 
 ## AIR — AI responses
 
-Revised 2026-12-13 for command generation (D-34). The legacy Chat preview keeps its own reply format.
+Revised 2026-12-13 for command generation (D-34), and 2026-12-14 for troubleshooting (AIR-8, D-51). The legacy Chat preview's reply format is removed with it (D-44).
 
 | ID | Requirement |
 |---|---|
@@ -231,6 +303,7 @@ Revised 2026-12-13 for command generation (D-34). The legacy Chat preview keeps 
 | AIR-5 | Ben validates every reply against the expected schema itself: the status, the number of commands, a non-empty command and a non-empty description of at most 256 characters for each, and a reason exactly when the status is unable. A reply that breaks the schema, or stopped early or was refused, is rejected whole and offers nothing. The error names the rule the reply broke, in Ben's own fixed words, and never quotes the reply. |
 | AIR-6 | Each command is validated as a `CommandLine` (SH-7) before it may be placed on the Bash command line. A command that fails is not offered. Neither the schema nor this validation is taken to mean a command is correct or safe to run: that judgement is the user's. |
 | AIR-7 | A suggested command is never executed automatically (SEC-1). |
+| AIR-8 | A reply to a troubleshooting request is structured: a non-empty plain-language explanation and zero to three commands, best first, each with a description, validated as AIR-5 and AIR-6 describe. Replies to `command_assistance` requests are unchanged (AIR-1). Added 2026-12-14 (D-51). |
 
 ## CMD — Command recommendations
 
@@ -286,7 +359,7 @@ Revised 2026-12-13 for command generation (D-34). The legacy Chat preview keeps 
 | CFG-4 | The configuration file is parsed as data. It is never executed. |
 | CFG-5 | API credentials are never stored as plain text in the configuration file. |
 | CFG-6 | The AI shortcut is configurable (CFG-10). Other keys, including the keys that cycle suggestions, are fixed for now. |
-| CFG-7 | Mandatory approval, explicit authorization, the unmodified-context warning, and the ban on automatic execution are not configurable (SEC-12). Settings that would weaken them do not exist. |
+| CFG-7 | The Send step before any history is sent (TRB-5), the privacy exclusion (HIST-13) and the ban on automatic execution are not configurable (SEC-12). Settings that would weaken them do not exist. Revised 2026-12-14 (D-51): it named approval and the unmodified-context warning. |
 | CFG-8 | An invalid configuration file (not valid TOML, or holding an unknown setting or an invalid value) is reported clearly, naming the file. A normal launch then stops with a nonzero status, and `ben set` leaves the file unchanged. Ben never starts with weaker security. One exception lets a setting be repaired without editing the file (D-43): `ben set <property>`, with or without a value, replaces an invalid value of that property, such as a shortcut no longer in the list, and `ben set ai-shortcut` on a terminal names the unsupported value and offers the default first. Any other problem, including an invalid value of another setting, is still reported and saves nothing. The launch's error for an invalid value names the `ben set` command that replaces it. |
 | CFG-9 | The optional `[appearance]` table holds `hint_color`, the colour of Ben's prompt mark (SH-11), as `#` and six hexadecimal digits. The default is `#788A9B`. Another key in the table, or another value, makes the file invalid (CFG-8). `ben set` writes top-level settings only, and never inside a table. |
 | CFG-10 | The top-level setting `ai-shortcut` names the AI shortcut, the key that sends the Bash line for command generation. It is required (CFG-1, D-39). A new settings file is written with `ai-shortcut = "Ctrl+]"` (D-42). An existing file without the setting is a configuration error that names the setting and the fix, `ben set ai-shortcut Ctrl+]`; Ben does not use a key the file does not name, and does not change the file. The accepted values are Ben's list of supported shortcuts: `Ctrl+]`, `Ctrl+Space`, `Ctrl+^` and `F2` to `F9` (D-42). One table in the code holds the list, and validation, the menu, Bash's binding and Ben's recognition all use it. Values are compared without regard to case and with optional spaces around `+`, and normalized to those spellings. Any other value, `Alt+Enter` included, is invalid (CFG-8): Ben names the supported values and never substitutes another key. `ben set ai-shortcut VALUE` checks the value against the list. `ben set ai-shortcut` without a value, on a terminal, shows a menu titled with the current shortcut, offering `Use default (Ctrl+])` and `Choose another shortcut...`; the second lists only the supported shortcuts, the current one highlighted and marked. Up and Down move, Enter chooses and saves, Esc in the list goes back to the first menu, and Esc or Ctrl+C there saves nothing. Without a terminal, the value is read from standard input and checked the same way. No supported shortcut contains Enter or a line feed, or is one of Ben's other keys (Alt+M, the arrows, Ctrl+Up and Ctrl+Down, Esc). If the user's Bash configuration already binds the configured key, Ben installs nothing for it, keeps the user's binding, and reports the conflict clearly once; readline's defaults for the key (`set-mark`, `character-search`, `self-insert`) are not the user's. Once recognized, the shortcut is never forwarded to Bash. The setting applies from the next launch. There is no general key-binding configuration (D-38). |
@@ -312,20 +385,20 @@ Ben Setup is the interactive first run. It is drawn on the terminal, below the c
 
 Ben actions are keyboard-only (D-18). The status line shows available keys. Confirmations are in-terminal prompts answered with the keyboard.
 
-UI-2, UI-3, UI-6, UI-7, UI-9 and UI-10 describe the Chat Component. Since D-23 and D-32 they are deferred, and apply to the legacy Chat preview only, until D-29 decides what to retain. Alternate-screen views are only for configuration (D-32).
+UI-2, UI-3, UI-6, UI-7, UI-9 and UI-10 described the Chat Component and are withdrawn with it (D-44). Alternate-screen views are only for configuration (D-32).
 
 | ID | Requirement |
 |---|---|
 | UI-1 | Ben's assistance is part of the terminal experience, not a separate application. Under inline assistance it lives on the Bash command line and the row beneath the prompt. |
-| UI-2 | It has a compact default presentation and an expanded presentation for long conversations. |
-| UI-3 | Responses scroll. |
+| UI-2 | **Withdrawn 2026-12-14 (D-44).** It has a compact default presentation and an expanded presentation for long conversations. |
+| UI-3 | **Withdrawn 2026-12-14 (D-44).** Responses scroll. |
 | UI-4 | Command recommendations are shown on the Bash command line itself (SUG). Scripts are shown in the Script Editor (SCR-2). Revised 2026-12-13 (D-23). |
 | UI-5 | An activity indicator is shown while Ben waits for the AI: under inline assistance, the thinking line (ASK-5). Waiting never freezes Bash, its output or the terminal (ASK-7). |
-| UI-6 | The keyboard moves focus between the Shell Component, the Chat Component, and the preview or editors. |
-| UI-7 | Returning focus to the shell keeps the conversation. |
+| UI-6 | **Withdrawn 2026-12-14 (D-44).** The keyboard moves focus between the Shell Component, the Chat Component, and the preview or editors. |
+| UI-7 | **Withdrawn 2026-12-14 (D-44).** Returning focus to the shell keeps the conversation. |
 | UI-8 | After a full-screen program exits, Ben restores the presentation that was active before it started. |
-| UI-9 | The components are always called the Shell Component and the Chat Component. |
-| UI-10 | Ben is not required to show the Chat Component together with a full-screen program. While one is active, it may use the whole terminal, and the Chat Component key is passed on to it. |
+| UI-9 | **Withdrawn 2026-12-14 (D-44).** The components are always called the Shell Component and the Chat Component. |
+| UI-10 | **Withdrawn 2026-12-14 (D-44).** Ben is not required to show the Chat Component together with a full-screen program. While one is active, it may use the whole terminal, and the Chat Component key is passed on to it. |
 | UI-11 | The user can cancel a running AI request. Cancelling takes effect for the user immediately. |
 | UI-12 | When Ben exits, it ends AI requests, restores the terminal and removes its private directory without waiting indefinitely. |
 
@@ -339,26 +412,26 @@ UI-2, UI-3, UI-6, UI-7, UI-9 and UI-10 describe the Chat Component. Since D-23 a
 
 ## TEST — Testing
 
-Security-sensitive behaviour is tested below the user interface wherever practical. Each item lists the requirements it covers. Tests of deferred groups (TEST-1 to TEST-15, TEST-18 to TEST-20, TEST-24 to TEST-27) apply when those groups return.
+Security-sensitive behaviour is tested below the user interface wherever practical. Each item lists the requirements it covers. TEST-1 to TEST-3, TEST-10 to TEST-15 and TEST-24 to TEST-27 are withdrawn with CHAT, CONV, CTX and AUTH; TEST-50 to TEST-58 cover the Session History milestone. TEST-6 to TEST-8 apply if Review adopts RED (TRB-6). Tests of deferred groups (TEST-18 to TEST-20) apply when those groups return.
 
 | ID | Behaviour under test | Covers |
 |---|---|---|
-| TEST-1 | General questions are sent with no shell context. | CHAT-2, CHAT-3 |
-| TEST-2 | A conversation continues across questions, with commands run between them, and after the legacy Chat Component is hidden and reopened. Clearing deletes its messages, responses, message timeline entries and any context submissions, preserves shell history and excludes cleared material from later requests. | CONV-1, CONV-2, CONV-4 |
-| TEST-3 | A command is generated after a long conversation, with the earlier turns included. | CHAT-5 |
+| TEST-1 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** General questions are sent with no shell context. | CHAT-2, CHAT-3 |
+| TEST-2 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** A conversation continues across questions, with commands run between them, and after the legacy Chat Component is hidden and reopened. Clearing deletes its messages, responses, message timeline entries and any context submissions, preserves shell history and excludes cleared material from later requests. | CONV-1, CONV-2, CONV-4 |
+| TEST-3 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** A command is generated after a long conversation, with the earlier turns included. | CHAT-5 |
 | TEST-4 | Captured output is linked to the right execution. | HIST-2, HIST-7 |
 | TEST-5 | History limits and output truncation are applied, including during capture. | HIST-4, HIST-6 |
 | TEST-6 | The redaction pattern is repeated and cut off correctly. | RED-3, RED-4 |
 | TEST-7 | Editing is Unicode-safe, by grapheme cluster. | RED-6 |
 | TEST-8 | Multiline redaction keeps line breaks. | RED-5 |
-| TEST-9 | The original history is unchanged after editing. | HIST-11, CTX-6 |
-| TEST-10 | Modifying context invalidates its approval. | AUTH-3, SEC-9 |
-| TEST-11 | Unmodified context requires the extra confirmation. | AUTH-5 |
-| TEST-12 | Editing and then undoing every change still requires the confirmation. | AUTH-6 |
-| TEST-13 | With the recording provider and controlled transport, cancellation before transmission sends no context, including at the pre-send warning. Once transmission starts, cancellation returns the UI to idle, ignores late results, prevents subsequent retry attempts and preserves a record of possible disclosure. | AUTH-10, AUTH-12, CTX-8, UI-11 |
-| TEST-14 | Context cannot be sent without authorization. | SEC-6, AUTH-8 |
-| TEST-15 | Context from an earlier request is not sent again. | CONV-6, CONV-7, AUTH-9 |
-| TEST-16 | Terminal control sequences are handled safely in storage, the editors and the chat. Capture redacts the session token before retaining or storing output. Test each split within a token across consecutive PTY chunks, including one-byte chunks, and confirm that stored output and the context derived from it contain no token. | HIST-9, CTX-7, AIR-4 |
+| TEST-9 | The stored history is unchanged after Review edits or redacts the prepared context. | HIST-11, TRB-6 |
+| TEST-10 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** Modifying context invalidates its approval. | AUTH-3, SEC-9 |
+| TEST-11 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** Unmodified context requires the extra confirmation. | AUTH-5 |
+| TEST-12 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** Editing and then undoing every change still requires the confirmation. | AUTH-6 |
+| TEST-13 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** With the recording provider and controlled transport, cancellation before transmission sends no context, including at the pre-send warning. Once transmission starts, cancellation returns the UI to idle, ignores late results, prevents subsequent retry attempts and preserves a record of possible disclosure. | AUTH-10, AUTH-12, CTX-8, UI-11 |
+| TEST-14 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** Context cannot be sent without authorization. | SEC-6, AUTH-8 |
+| TEST-15 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** Context from an earlier request is not sent again. | CONV-6, CONV-7, AUTH-9 |
+| TEST-16 | Terminal control sequences are handled safely in storage, the preview and Review. Capture redacts the session token before retaining or storing output. Test each split within a token across consecutive PTY chunks, including one-byte chunks, and confirm that stored output and the context derived from it contain no token. | HIST-9, CTX-7, AIR-4 |
 | TEST-17 | Placing a command never executes it, and invalid command text is rejected. | SH-5, SH-7, SEC-3 |
 | TEST-18 | A script file is created only after approval. | SCR-5, TMP-3 |
 | TEST-19 | Placing a script invocation never executes it. | SCR-6, SCR-7 |
@@ -366,10 +439,10 @@ Security-sensitive behaviour is tested below the user interface wherever practic
 | TEST-21 | Unsupported platforms and shells behave as documented. | PLAT-2 |
 | TEST-22 | Line-editing keys are never sent while a program is running. With shell focus, Ben's keys act only at the prompt outside bracketed paste, and pass through unchanged while executing, in the unknown state or within a paste. | SH-4, SH-8 |
 | TEST-23 | Forged Ben messages in command output are rejected. The session token is absent from the environment and arguments of bash and external programs it launches, including under `set -a`. Bash subshells may retain the unexported variable. Its one-time file is deleted before `~/.bashrc` runs. A missing or invalid token file disables the integration. | SEC-10, SH-10 |
-| TEST-24 | A retried request sends a byte-identical body. Sending after a failure needs a new Send to AI action. | AUTH-13 |
-| TEST-25 | Authorization objects cannot be copied or built outside the workflow (compile-time checks: `static_assert` on type traits, and build tests that must fail to compile). | AUTH-14 |
-| TEST-26 | The context in the request body equals the approved text, byte for byte. | CTX-2, SEC-8 |
-| TEST-27 | Later requests do not contain context authorized for earlier requests. Earlier AI responses do appear. | CONV-7, CONV-8 |
+| TEST-24 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** A retried request sends a byte-identical body. Sending after a failure needs a new Send to AI action. | AUTH-13 |
+| TEST-25 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** Authorization objects cannot be copied or built outside the workflow (compile-time checks: `static_assert` on type traits, and build tests that must fail to compile). | AUTH-14 |
+| TEST-26 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** The context in the request body equals the approved text, byte for byte. | CTX-2, SEC-8 |
+| TEST-27 | **Withdrawn 2026-12-14 (D-44, D-51); see TEST-50 to TEST-58.** Later requests do not contain context authorized for earlier requests. Earlier AI responses do appear. | CONV-7, CONV-8 |
 | TEST-28 | AI requests do not block input or display, can be cancelled, and do not delay exit. | UI-5, UI-11, UI-12 |
 | TEST-29 | First-run detection: setup runs only with a terminal and a missing setting, including an unset provider; complete settings and a saved `local` provider start without setup or any request; without a terminal, missing settings are listed with their commands, an unset provider among them, never taken as Anthropic; an existing file without `ai-shortcut` reported before setup asks anything; a file created by setup holding `ai-shortcut = "Ctrl+Space"`. | SET-1, SET-2, CFG-1 |
 | TEST-30 | Nothing is saved before verification. Only changed settings and a newly typed key are saved, settings first. A failed save, a cancelled setup or a signal never starts the shell. | SET-7, SET-8, SET-9 |
@@ -392,3 +465,12 @@ Security-sensitive behaviour is tested below the user interface wherever practic
 | TEST-47 | The typing effect: readline's redraw written at once up to the command, the command a little at a time over about half a second, then the rest, exactly readline's bytes in order; a short command at the pace of a character; characters never split; output meanwhile following the command; a key showing the rest at once and acting on the whole command, Enter discarded with the bell; no effect for a toggle, a command of more than 160 characters or one not drawn in one piece; with real bash in every keymap, part of the command shown before the rest and nothing run. | SUG-12 |
 | TEST-49 | Rejected recommendations and the continuation prompt: each kind of `CommandLine` error given its short reason, never quoting the command; the first rejection kept; with a recording provider, no placeable command leaving the line untouched with the bell and the reason, `it` for one command and `the first` for several, the generic status for a reply with no commands, and never the command or its description on the screen. With real bash: a reply of rejected commands saying why, the question kept and Enter running only it; in emacs and vi, the AI shortcut at a continuation prompt sending no request and changing nothing, the loop then running as typed, and the shortcut asking again at the next prompt. Enter held behind the AI shortcut (D-28): with a recording provider, CR and LF dropped with the bell when bash toggles to the command, other held keys and a paste's line break kept, an Enter typed afterwards forwarded, and held keys over the question unchanged; with real bash in emacs, vi-insert and vi-command, the shortcut and Enter in one read over the question restoring the command without running it, and a later Enter running it. Execution keys (D-28): Enter and Ctrl+J in every mode, Ctrl+O in emacs only, removed outside a paste and kept inside one; with a recording provider, Ctrl+O discarded while a command is typed in emacs and forwarded in vi, Ctrl+O held behind a toggle to the command dropped, keys after Esc in emacs discarded until bash says `toggled` or `declined` or the timeout passes, then the shortcut and Enter working again; with real bash in emacs, Esc then the shortcut and Enter never running the command, and Ctrl+O never running a restored or typed command, a later Enter running it. | CMD-6, CMD-7, SUG-7, D-27, D-28 |
 | TEST-48 | Repairing a setting: `ben set` with a value, or reading one, replaces an obsolete `ai-shortcut` such as `Alt+Enter`, and an invalid `provider` or `default-model`, or a value of the wrong type, keeping the rest of the file; `ben set ai-shortcut` on a terminal naming the unsupported value safely and offering the default first; a launch and `ben get` still refusing the file, naming the `ben set` command; another setting's invalid value, an unknown key, a table or array, broken TOML or an API key still reported, with nothing saved. | CFG-8, CFG-10 |
+| TEST-50 | AI History: every submission stored with its status, provider, model, classification, Ben's error message, response and suggestions in order; failed and cancelled requests kept; the 1,000-request limit evicting the oldest with their responses and suggestions; no column linking a request to an execution or the reverse. | AIH-1 to AIH-4, HIST-12 |
+| TEST-51 | Recall, against real bash in a PTY: the AI shortcut on an empty line shows the newest request with no provider call (recording provider); Ctrl+Up and Ctrl+Down in order with exact duplicates shown once, at the most recent; Ctrl+Down past the newest returning to the empty line; the shortcut submitting through classification; an edit ending recall with the text kept; Enter doing nothing; Bash's Up and Down, cycling and placement unchanged in emacs, vi-insert and vi-command, under `tmux` and after a resize. | AIH-5 to AIH-12 |
+| TEST-52 | Execution capture, against real bash in a PTY: Enter, Ctrl+J and Ctrl+O; emacs, vi-insert and vi-command; multiline commands, pastes and typeahead; reverse search; `!!`; builtins that change directory; the exit code and `PIPESTATUS` with user hooks that change `$?`; repeats under `ignoredups` and `erasedups`. | HIST-2, HIST-7, HIST-14, HIST-15, HIST-19 |
+| TEST-53 | The privacy exclusion: a leading space under `ignorespace`, `HISTIGNORE`, history turned off, a private line equal to the last entry, and a repeat after history settings changed each leave no trace: no command, output, exit code or placeholder. A user's own binding of an execution key is kept, and capture then fails closed. | HIST-13 to HIST-15, SEC-13 |
+| TEST-54 | The line report's safeguards: `read -e` and other readline programs, with output redirected to a file or a pipe, never receive the token or a report, including at a session's first prompt. | HIST-16, SEC-14 |
+| TEST-55 | Output: the per-execution and total limits, the quarter and three-quarter split, cuts at UTF-8 and line boundaries, eviction order, each of the five output states, alternate-screen output not stored, one write per execution, and `secure_delete` on. | HIST-4, HIST-6, HIST-17, HIST-18, HIST-20 |
+| TEST-56 | Classification, with a recording provider: the request holds exactly the instructions and the line; each value mapped to its kind; every invalid reply, error, refusal and cut-off reply a failure that leaves the line unchanged and attaches no history; the AI shortcut asking again; no automatic retry. | CLS-1 to CLS-8, SEC-6 |
+| TEST-57 | The Send step, with a recording provider: nothing from the history sent before Send; Cancel sending nothing; the request body holding exactly the shown text, or the reviewed text; one Send for one request; a later request asking again; the selection deterministic and within 64 KiB; too little history reported. | TRB-1 to TRB-8, TRB-11, SEC-6 to SEC-9 |
+| TEST-58 | The troubleshooting reply: an explanation required; zero to three commands validated as `CommandLine`s and none executed; `command_assistance` replies unchanged. | TRB-9, AIR-8 |

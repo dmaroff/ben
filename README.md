@@ -27,7 +27,7 @@ The AI helps you build commands. It is an advisor, not an operator. Ben's own sc
 - **Commands that fit your system.** Ben tells the AI a few facts about your machine, such as your Linux distribution and Bash version, so it suggests commands that work there. See [Your Data Stays Yours](#your-data-stays-yours).
 - **One request at a time.** Each request stands on its own: Ben does not hold a conversation.
 
-Ben may later help with troubleshooting from your command history and with scripts for bigger jobs. Those ideas are deferred, and will have to fit the same principle: Bash comes first.
+Planned next, in the Session History milestone: press `Ctrl+]` on an empty line to bring back your earlier requests, and ask why a command failed, with Ben offering your recent commands and their output only once you have seen exactly what would be sent and chosen to send it. Scripts for bigger jobs are deferred. Each has to fit the same principle: Bash comes first.
 
 ## Your Data Stays Yours
 
@@ -48,18 +48,18 @@ Pressing the AI shortcut is your permission to send those two things, for that o
 
 Run `ben fingerprint` to see the description exactly as it would be sent. It reads no settings and sends nothing. Outside a Ben session no Bash is running in it, so it shows `Bash: unknown`.
 
-The rest of this section describes planned, deferred features.
+The rest of this section describes the planned Session History milestone; how it looks and which keys it uses are still being designed.
+
+Ben will first ask the AI what kind of request you made, sending only the line you typed: a request for a command, or a question about something that went wrong. Ben will keep your requests, and the commands you run with their output, in memory for the session only, never in a file. A command that Bash leaves out of its own history, for example one typed with a leading space under `HISTCONTROL=ignorespace`, is not kept at all, nor is its output.
 
 Ben never sends your command history or output to an AI provider unless you say so, for each request:
 
-1. Ben shows exactly what would be sent in the Context Editor.
-2. You can edit it, and redact passwords, tokens, host names or anything else.
-3. You **Approve** the final text.
-4. You choose **Send to AI**. If you changed nothing, Ben asks you to confirm that the text contains nothing private.
+1. Ben shows exactly what would be sent.
+2. You choose **Send**, **Review** to read it and edit or redact anything first, or **Cancel**.
 
-Approval covers that one request only. Context you shared earlier is not sent again without your approval. These protections cannot be turned off in settings.
+Sending covers that one request only. Nothing you shared earlier is sent again without your choosing Send again. These protections cannot be turned off in settings.
 
-Cancelling before transmission prevents Ben from sending the context. If transmission has started, the provider may already have received it. Clearing a conversation removes its messages, responses and context submission records from Ben’s local storage. Your local shell execution history has its own retention rules. Information you send is handled under the configured AI provider’s data policies.
+Cancelling before sending sends nothing. If sending has started, the provider may already have received it. Information you send is handled under the configured AI provider’s data policies.
 
 ## Status
 
@@ -73,11 +73,12 @@ Cancelling before transmission prevents Ben from sending the context. If transmi
 | Reading and replacing the shell's command line | Implemented inside the shell session (authenticated with a per-session token); not used yet, because placing a command is off |
 | Local session database | Implemented, not yet connected |
 | Local text embeddings | Implemented, not yet connected |
-| Command history and output capture | Planned |
+| Session history: your earlier requests recalled with `Ctrl+]` on an empty line, and the commands you run with their output, kept in memory | Planned |
 | Commands from plain words with `Ctrl+]`, placed on the command line, `Ctrl+Up` and `Ctrl+Down` to cycle | In progress: `Ctrl+]`, or the key you chose, sends the line and the fingerprint, and Ben checks the reply. `Thinking, please wait...` shows beneath the prompt meanwhile, and `Esc` or `Ctrl+]` cancels. The best command replaces your request on the line, typed out in about half a second, never run; `Suggestion 1 of 3 · Ctrl+↑/↓ to cycle` beneath it, and `Ctrl+Up` and `Ctrl+Down` show the others at once, without a new request. `Ctrl+]` switches between the command shown and your request; an Enter typed before the command is back on the line is ignored, with the bell, and so is `Ctrl+O` in emacs mode. Keys you have bound yourself to run the line are not recognized. When no command can be offered, the bell rings and a short status beneath the prompt says why, for example that the command was split over several lines; Ben never shows a command it rejected. `Ctrl+]` at a `>` continuation prompt does nothing |
-| AI integration | Implemented: Anthropic, used by Ben Setup and the Chat preview |
-| Chat preview (deferred) | Ben's earlier, separate chat screen. Kept in the code, but no longer the direction, and no key opens it. See [The Chat preview (deferred)](#the-chat-preview-deferred) |
-| Command history, troubleshooting with it, scripts | Deferred |
+| AI integration | Implemented: Anthropic, used by Ben Setup and the AI shortcut |
+| Chat preview | Ben's earlier, separate chat screen. No key opens it, and it is to be removed. See [The Chat preview (removed)](#the-chat-preview-removed) |
+| Troubleshooting with your session history, with Send, Review and Cancel | Planned |
+| Scripts | Deferred |
 | Windows and macOS support | Planned |
 
 See [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md) for product milestones and [ROADMAP.md](ROADMAP.md) for engineering tasks and open decisions.
@@ -158,9 +159,9 @@ The box is drawn on a screen of its own, so your shell's screen is hidden while 
 
 While a program is running, every one of these keys goes to the program. If you have bound the AI shortcut or `Alt+M` yourself in bash, your binding is kept, and Ben tells you that its feature is unavailable. Readline's own defaults for these keys, such as `character-search` on `Ctrl+]`, do not count as yours; outside Ben, and while a program such as `telnet` runs, the keys work as before. `Ctrl+Up` and `Ctrl+Down` are Ben's only while a suggestion is shown; your own bindings of them work at all other times. If the AI shortcut does nothing, your terminal, desktop or `tmux` may be taking it first (input methods and macOS often use `Ctrl+Space`, for example); run `ben set ai-shortcut` to choose another key. On macOS, `Alt+M` will need "Use Option as Meta", and Mission Control takes `Ctrl+Up` and `Ctrl+Down` unless you turn its shortcuts off. In the Visual Studio Code integrated terminal, `Ctrl+Up` and `Ctrl+Down` do not cycle suggestions; use another terminal to cycle, or the AI shortcut to switch between the question and the command shown. `Ctrl+Left` and `Ctrl+Right` always keep moving by word in Bash.
 
-## The Chat preview (deferred)
+## The Chat preview (removed)
 
-The Chat preview was Ben's first way of asking questions, on a separate screen. Ben has since chosen a different direction, commands on the Bash line, and conversations are outside its current scope. Its code stays for now, unchanged, and may be removed, but no key opens it any more: `Ctrl+]` is now the AI shortcut, and `BEN_CHAT_PREVIEW` no longer does anything.
+The Chat preview was Ben's first way of asking questions, on a separate screen. Ben has chosen a different direction, commands on the Bash line, and has no conversations. No key opens the preview any more: `Ctrl+]` is the AI shortcut, and `BEN_CHAT_PREVIEW` does nothing. Its code is to be removed in the Session History milestone.
 
 ## Documentation
 

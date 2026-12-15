@@ -20,13 +20,11 @@ Requirement identifiers, such as `SEC-3`, refer to [REQUIREMENTS.md](REQUIREMENT
 
 The AI helps build commands. It never operates the shell. There are no modes to switch and no chat panel to open. Dialogs and alternate-screen views are used only for configuration: Ben Setup, the model dialog, keys and settings.
 
-**Scope (D-32).** Current work is inline command generation, the machine fingerprint, and the configuration Ben already has. Several parts of this document are kept but deferred, and are not current product behaviour:
-- conversation history and general-purpose AI discussion: the Chat Component, the opt-in Chat preview and D-7;
-- a key that opens Chat: neither `Ctrl+Space` (D-23) nor, since D-42, `Ctrl+]` opens one;
-- contextual troubleshooting with the Context Editor and authorization;
-- script recommendations with the Script Editor.
+**Scope (D-32, D-44).** Current work is inline command generation, the machine fingerprint, and the configuration Ben already has. The Session History milestone (D-44 to D-52), decided 2026-12-14 and planned, adds AI History and recall, Execution History, request classification and troubleshooting with history the user sends (see [Session History](#session-history)). Withdrawn on 2026-12-14 and kept below only as history:
+- the Chat Component, the opt-in Chat preview, conversation history and general-purpose AI discussion (D-44); their code is removed in Session History P2;
+- the Context Editor and the two-step Approve and Send to AI authorization, replaced by Send, Review and Cancel (D-51).
 
-D-29 and D-30 decide what comes back, and in what form under D-32.
+Script recommendations with the Script Editor stay deferred (D-30).
 
 ## Security Model
 
@@ -38,7 +36,8 @@ This section explains how the SEC requirements are enforced by structure, not on
 |---|---|---|
 | User keystrokes | Trusted | Relayed to the shell, or handled by Ben's own components. |
 | Shell output (PTY) | Untrusted (SEC-10) | Displayed through the terminal as before. Stored only after sanitizing (HIST-9). Ben messages inside it are accepted only with the session token. |
-| Captured history | Sensitive | Stays local (HIST-10). Leaves Ben only as an `AuthorizedContext`. |
+| Captured history | Sensitive | Stays local, in memory (HIST-10, HIST-20). Leaves Ben only after the user's Send for one troubleshooting request (TRB-5, D-51). Commands Bash leaves out of its history are never captured (HIST-13). |
+| AI History | Sensitive | Stays local, in memory. Never sent: every request stands alone (ASK-3, CLS-2). |
 | AI responses | Untrusted (SEC-11) | Rendered after sanitizing. Recommendations are validated before use and never executed. |
 | Configuration file | Trusted data | Parsed as TOML, never executed (CFG-4). Security rules are not represented in it (CFG-7). |
 | Machine facts (`uname`, `os-release`) | Local, not secret, but untrusted as text | Only the five fingerprint fields are read, cut and checked, and sent only with a request made with the AI shortcut (FP, D-33). |
@@ -47,14 +46,16 @@ This section explains how the SEC requirements are enforced by structure, not on
 
 1. **No execution path (Decided).** The only route from AI output to the shell is `CommandLine`, a validated type that rejects unsafe text instead of changing it (SH-7). Ben places a `CommandLine` through readline's line buffer (`READLINE_LINE`), never by typing it as keystrokes. Readline's line buffer cannot run anything until the user presses Enter (SEC-1, SEC-3).
 2. **Single PTY writer (Decided).** One owner, on the core thread, writes to the shell's input. It forwards user keys, and sends only fixed keys of its own: the line-access trigger keys, and the private sequence that stands for the AI shortcut (D-23, D-37, planned). It sends those only while the shell is at its prompt (SH-8), and holds or discards user keys until the operation completes. It has no function that writes arbitrary bytes on Ben's behalf.
-3. **Dependency boundary (Decided).** `ben-ai` does not depend on `ben-shell` or `ben-data`. Its CMake target does not link them and its headers do not include theirs, so it cannot read history or the shell, and cannot bypass authorization (AUTH-8). C++ does not stop a source file from including another library's header, so a build check fails if `ben-ai` includes a `ben-shell` or `ben-data` header or links either target.
-4. **Type-level authorization (Decided).** An outgoing request can contain shell context only as an `AuthorizedContext`. That type cannot be built outside `ben-ai`'s authorization module, cannot be copied, and is moved into exactly one send operation (AUTH-9, CONV-6). See [Context Authorization](#context-authorization).
+3. **Dependency boundary (Decided).** `ben-ai` does not depend on `ben-shell` or `ben-data`. Its CMake target does not link them and its headers do not include theirs, so it cannot read either history or the shell, and cannot bypass the Send step (TRB-5). The RequestClassifier lives there too (D-50). C++ does not stop a source file from including another library's header, so a build check fails if `ben-ai` includes a `ben-shell` or `ben-data` header or links either target.
+4. **History only after Send (Decided, D-51; design in P7).** An outgoing request can contain Execution History only as a prepared context the user sent with an explicit Send, for that one request. The type that carries it, and how its construction and single use are enforced, is part of the P7 interaction design checkpoint; the earlier typestate design ([Context authorization](#context-authorization)) is the starting point. Classification and command-assistance requests have no field that can hold history (CLS-2, ASK-3).
 5. **No AI tools (Decided).** Requests declare no tools of any kind, including provider-side tools such as web search, web fetch and code execution. Instructions planted in shell output could otherwise use them to send data out (SEC-4).
 6. **Authenticated control channel (Decided).** Messages from bash to Ben carry a per-session token. See [Session token](#session-token).
 7. **Not configurable (Decided).** The configuration types have no fields for the SEC rules (SEC-12, CFG-7).
-8. **A fixed request shape for command generation (Decided, D-23; not implemented).** A request made with the AI shortcut is built only from Ben's fixed instructions, an `ai::MachineFingerprint` with exactly its five fields, and the submitted line. The type has no field for history, earlier turns or context, so nothing else can be attached by mistake (ASK-3, FP-2).
+8. **A fixed request shape for command generation (Decided, D-23; implemented, row 34).** A request made with the AI shortcut is built only from Ben's fixed instructions, an `ai::MachineFingerprint` with exactly its five fields, and the submitted line. The type has no field for history, earlier turns or context, so nothing else can be attached by mistake (ASK-3, FP-2).
+9. **A fixed request shape for classification (Decided, D-50; P6).** The classification request type holds the submitted line and nothing else: no fingerprint, no history (CLS-2).
+10. **One owner of the session database (Decided, D-44; P3).** Only the core thread opens, reads and writes it. Workers report through events (see [Session History](#session-history)).
 
-Limits of enforcement: the type system controls how values are built and moved. In C++ a moved-from object still exists and can be used, so the authorization types also check at run time that they have not been moved from (see [Context authorization](#context-authorization)). Neither language can stop Ben's own code from copying captured text into an ordinary user message string. That remains a review and test responsibility (TEST-14, TEST-15). The dependency boundary in point 3 keeps the code where that mistake is possible small: only the binary sees both the history and the AI client.
+Limits of enforcement: the type system controls how values are built and moved. In C++ a moved-from object still exists and can be used, so the authorization types also check at run time that they have not been moved from (see [Context authorization](#context-authorization)). Neither language can stop Ben's own code from copying captured text into an ordinary user message string. That remains a review and test responsibility (TEST-57). The dependency boundary in point 3 keeps the code where that mistake is possible small: only the binary sees both the history and the AI client.
 
 ## Process Model
 
@@ -72,7 +73,7 @@ Limits of enforcement: the type system controls how values are built and moved. 
 ## Sessions
 
 - **Decided:** One Ben process owns one session, and the session's database lives only as long as that process. Sessions in separate terminals are independent and share nothing; a session inside a Ben session is refused (D-41, SH-12).
-- **Proposed:** One session has at most one active conversation at a time. Starting a new conversation ends the current one (CONV-3).
+- **Withdrawn 2026-12-14 (D-44):** conversations. Every AI request stands alone.
 - **Open:** Whether Ben will later manage several sessions at once, such as tabs or split shells. The design should not block it, but no registry is built yet.
 
 ## Runtime and Concurrency
@@ -713,11 +714,85 @@ Its Readline primitives are kept: the line reported with the handshake, and the 
 - **Conditional submit**, in emacs, vi-insert and vi-command, with a harmless marker command: refused for a different line, another token, an expired request, a cancelled request, a replayed request number and no request, each leaving the line and cursor as typed and running nothing; the trigger with two Enters in the same write refused as queued, with nothing run; success running the marker exactly once; the internal submit key alone afterwards doing nothing; a replay of the served request refused; ten fresh requests giving ten runs. The submit probe passed 20 consecutive runs, and the asking probe 13.
 - **Found:** unbinding the internal submit key does not make it inert in vi-insert, where Readline then inserts the prefix's `Ctrl+X` into the line, so disarmed means bound to a no-op. Mutation checks: removing the queued-input, replay, expiry or line check, the disarm at the prompt, or the no-op binding each fails the probe; removing the disarm at the start of each check does not, because the prompt hook already covers it (see the open point above).
 
+## Session History
+
+**Decided 2026-12-14 (D-44 to D-52); planned, not implemented.** Requirements HIST, AIH, CLS and TRB; phases P2 to P8 in [ROADMAP.md](ROADMAP.md#session-history--ai-question-recall-and-shell-execution-tracking-decided-2026-12-14). Two independent histories live in the session's in-memory database: AI History, the requests made with the AI shortcut, and Execution History, the commands the user ran. Neither refers to the other (D-45).
+
+### Components and ownership
+
+- **The core thread (`ben-shell`)** opens the in-memory database at startup (P3) and is its only runtime user, so the database needs no locking and no shared connection. Worker threads (the AI request, the classifier) never touch it: they report results as events, and the core records them. The core writes a request when it is submitted and its outcome when it ends; an execution and its output when the execution ends, in one transaction. `ben-shell` links `ben-data` for this (P3).
+- **`ben-data`** holds the schema, the connection and the repositories (free functions taking `Database&`), including eviction and the recall query. It has no threads.
+- **`ben-ai`** holds the providers, command generation, the RequestClassifier and the troubleshooting request. It has no SQLite and links neither `ben-shell` nor `ben-data` (enforcement point 3). It sees history only as a prepared context the user sent (TRB-5).
+- **The integration script** reports the submitted line, the start of an execution and its end, each with the session token (see [Execution Capture](#execution-capture)).
+
+### A request made with the AI shortcut
+
+1. On an exactly empty line the shortcut starts recall, and nothing is sent (AIH-5).
+2. Otherwise the line is checked as today (ASK-4). The core records the request as `Pending` with the provider and model, and starts the classification worker.
+3. The classifier sends its instructions and the line (CLS-2) and returns the classification, or a failure, as an event. On a failure the request is recorded as `Failed` with Ben's message, the line stays, and the status shows the error (CLS-5).
+4. The core records the classification and starts the answer:
+   - `command_assistance`: `generate_commands`, unchanged (ASK-3); its outcome and suggestions are recorded.
+   - `session_troubleshooting`: a troubleshooting request with the line and the fingerprint, and no history.
+   - `session_troubleshooting_with_history`: the core prepares the context from Execution History and shows it with Send, Review and Cancel (TRB-4). Only Send starts the request.
+5. The thinking line, the discarded keys and cancellation span every step (CLS-8). Cancelling records `Cancelled`.
+
+The worker does one step at a time and the core decides the next one, because only the core may read the history (enforcement point 10).
+
+### AI History (D-46)
+
+- **Status.** `Pending`, then exactly one of `Succeeded` (a placeable suggestion, or a troubleshooting explanation), `Unable`, `Failed` or `Cancelled`. `error_message` holds Ben's own words for a failure, as shown in the status, never the reply's text or the key.
+- **Response.** `ai_response.text` is the `unable` reason, the troubleshooting explanation, or empty. `ai_suggestion` holds the commands in the reply's order (`position` 1 to 3), with their descriptions and whether each could be placed as a `CommandLine`.
+- **Limits.** At most 1,000 requests. After each new request the oldest beyond the limit are deleted, with their timeline entries; responses and suggestions follow by cascade.
+- **Recall query.** Exact duplicates are removed in SQL, keeping each text's most recent occurrence. SQLite compares `TEXT` with the `BINARY` collation by default, so case, punctuation and whitespace all count (AIH-7):
+
+  ```sql
+  SELECT request FROM (
+      SELECT m.request, si.sequence_number,
+             ROW_NUMBER() OVER (PARTITION BY m.request ORDER BY si.sequence_number DESC) AS rn
+      FROM message m JOIN shell_interaction si ON si.id = m.interaction_id
+      WHERE si.session_id = ?1)
+  WHERE rn = 1
+  ORDER BY sequence_number DESC;
+  ```
+
+  Window functions need SQLite 3.25; the build's SQLite is 3.46. The core reads the list once when recall starts (at most 1,000 requests of at most 2,000 characters) and keeps it until recall ends; no request can be made meanwhile.
+
+### Recall (D-47)
+
+- **Start.** The AI shortcut, recognized whole at the prompt outside a paste, reaches bash's ask handler as today. With `READLINE_LINE` exactly empty, the handler answers that the line is empty instead of sending a request, and the core starts recall by placing the newest request through the acknowledged `place`, conditional on the line still being empty (SUG-9).
+- **Browsing.** Ctrl+Up and Ctrl+Down place the next older or newer request, each conditional on the line still being exactly the one shown, as cycling is (D-40). Ctrl+Down on the newest places the empty line and ends recall.
+- **Leaving.** Cursor movement keeps recall; any other forwarded key ends it, keeping the text, as an edit ends suggestion mode (SUG-5). The AI shortcut submits the line as a new request.
+- **Enter.** Discarded during recall, with a reminder beneath the prompt (D-54). **Proposed (D-54):** the other execution keys of D-28 (Ctrl+J, and Ctrl+O in emacs) are treated as Enter, so no key runs a recalled request.
+- **Proposed (D-54):** Esc in emacs mode ends recall and restores the empty line; in vi modes it keeps its meaning.
+- Recalled text is placed as a `CommandLine`, so a stored request that is not one (it was refused at submission) is skipped. Nothing is added to Bash's history.
+
+### RequestClassifier (D-50)
+
+- A class in `ben-ai` that holds a reference to the session's `Provider` and asks it for a classification through a new `Provider` method beside `generate_commands`, so `AnthropicProvider`'s transport, key, model, streaming and stop are reused, and a recording fake can stand in for tests.
+- The request type holds only the line. The structured-outputs schema is an object with one required property, `classification`, an enum of the three names, and no other properties. Ben's own parser accepts exactly that, and maps the name to `enum class RequestKind { CommandAssistance, SessionTroubleshooting, SessionTroubleshootingWithHistory }`. Anything else is a failure naming the rule it broke, never quoting the reply (as AIR-5).
+- **Proposed (D-55):** a fixed instruction text with one example per class; at most 64 reply tokens; the local stand-in answers `command_assistance`.
+
+### Troubleshooting (D-51)
+
+**The interaction design (the keys for Send, Review and Cancel, the preview of what will be sent, Review's editor and its integration, and how an explanation is shown) is presented for approval before P7 is implemented.** What is decided:
+
+- Selection is deterministic and bounded: no agent, at most 64 KiB, documented rules (D-56). With too little history, Ben says so and sends none.
+- What is shown is exactly what is sent. Review works on a copy; the stored history never changes.
+- The reply is `{ explanation, commands: [{ command, description }] }` with zero to three commands (AIR-8). Commands go through `CommandLine` and are offered as suggestions; none is executed.
+- No automatic retries; one Send, one request.
+
+### Security (D-52)
+
+- `PRAGMA secure_delete = ON` when the database opens, so SQLite overwrites deleted content. The database stays in memory and is never written to a file.
+- Ben is not made non-dumpable: it keeps the process defaults, as bash does.
+- No environment variables are captured, so there is no allowlist.
+- Neither classification nor command assistance carries history.
+
 ## Execution Capture
 
 ### Boundaries (HIST-7)
 
-- **Proposed:** Bash emits three token-carrying OSC 7777 messages, similar in spirit to the semantic prompt sequences used by other terminals (OSC 133):
+- **Decided (D-48; P5), revised from the first proposal below:** see [Capture design (D-48)](#capture-design-d-48). The first proposal: Bash emits three token-carrying OSC 7777 messages, similar in spirit to the semantic prompt sequences used by other terminals (OSC 133):
 
   | Message | Emitted by | Carries | Meaning |
   |---|---|---|---|
@@ -725,7 +800,7 @@ Its Readline primitives are kept: the line reported with the handshake, and the 
   | `command` | The Enter key, rebound through a readline macro that first emits `READLINE_LINE` and then runs `accept-line` | Command text | The text the user submitted. |
   | `start` | End of `PS0` (Phase 1) | Start marker | Execution begins. Output from here belongs to the execution. |
 
-- **Open (D-4):** Where the command text comes from. The Enter rebinding records exactly what was typed. It misses history expansion such as `!!`, and has to accumulate continuation lines. The alternative, `history 1` in `PS0`, records the expanded text but gives the wrong command when `HISTCONTROL=ignorespace` drops a command from history. A prototype should decide.
+- **Settled (D-4, by D-48):** Where the command text comes from. The Enter rebinding records exactly what was typed. It misses history expansion such as `!!`, and has to accumulate continuation lines. The alternative, `history 1` in `PS0`, records the expanded text but gives the wrong command when `HISTCONTROL=ignorespace` drops a command from history. The prototypes combined them.
 - **Decided: prompt state.** The core thread tracks `AtPrompt`, `Executing(id)` and `Unknown` (before the first prompt, or after an unexpected sequence). Prompt-only Chat activation, command placement and capture depend on it. Phase 1 must leave the prompt state when Bash accepts a command, without waiting for Phase 5 execution capture. Only token-authenticated messages change it.
 - **Decided (Phase 1, task 6, step 1):** a `readline` prompt module holds `PromptState` (`Unknown`, `AtPrompt`, `Executing`; the execution id arrives with Phase 5) and `ShellMessage` (`prompt`, `start`). The core owns the session token, authenticates each payload once, and gives prompt messages to the prompt state and everything else to `LineAccess`. `LineAccess` borrows the token for each request (a `const SessionToken&` that does not outlive the call). Each message sets the state outright, so a missed message is corrected by the next one.
   - The script appends Ben's hook to `PROMPT_COMMAND`: to the array with bash 5.1 and later when the user's is an array, otherwise to the string after a newline, because a `;` join breaks a value that already ends in `;`. The user's hooks run first, in order, and bash restores `$?` afterwards, so `PS1` still sees the last command's status. `PS0` keeps the user's text and adds the `start` hook after it. The tests must check both forms, the ordering and the status.
@@ -740,7 +815,7 @@ Its Readline primitives are kept: the line reported with the handshake, and the 
   - **A second `Ctrl+Space` prototype (2026-12-12, test-only, bash 5.3.9)** found the exact pattern: readline loses the first NUL typed straight after text on each new command line (5 of 5 fresh sessions), and later ones on the same line arrive. Ben recognizing NUL itself and forwarding a private sequence (`\C-x\C-f`) bound to the handler made it reliable in every keymap, with a running program, a paste and the user's own bindings all handled. The work stopped there when D-23 replaced `Ctrl+Space` with inline assistance. The translation technique was reused, and Ctrl+Space became the AI shortcut (D-37; see [Inline assistance](#inline-assistance-d-23)).
   - **Then with `Ctrl+]` (byte `0x1d`),** as an experiment; it is the preview's key. A non-zero byte survives the batching. It replaces only default bindings: `character-search` in emacs and `self-insert` in vi-insert (vi-command leaves it unbound). A binding of the user's own is kept. Tested on bash 5.2.21: the key at the prompt gives exactly one `activate`, `cat -v` receives it as `^]`, it gives no `activate` inside a bracketed paste, a user's macro still runs, and text followed by the key in the same write activates.
 - **Prototype finding: focus handoff after `activate`.** Bash keeps reading input as soon as the handler returns, so an `activate` message alone cannot show that bash is still at its prompt when Chat takes focus: probed by hand, `␀echo hi⏎` in one write ran the command right after the activation. A handshake solves this; the design below adopts it.
-- **Decided (Phase 1, task 6, preview steps 1 and 2): the activation key, its handoff and a local Chat preview, opt-in.** **Legacy and experimental since 2026-12-13 (D-23):** the full-screen Chat preview is kept, unchanged and behind `BEN_CHAT_PREVIEW=1`, until D-29 decides what to retain or remove. **Unhooked 2026-12-14 (D-42):** `BEN_CHAT_PREVIEW` and `BEN_ACTIVATION` are removed and no key opens the preview; `Ctrl+]` is the default AI shortcut. The class and its tests are kept. The rest of this entry is its history. Its handoff and handshake are reused by inline assistance. D-20 is unchanged, apart from the preview deviations recorded with it. Only `BEN_CHAT_PREVIEW=1` turns it on: `run` then passes `BEN_ACTIVATION=1` to bash. Otherwise `run` removes any inherited `BEN_ACTIVATION`, so an ordinary launch does not bind the key. Neither variable reaches bash's programs.
+- **Decided (Phase 1, task 6, preview steps 1 and 2): the activation key, its handoff and a local Chat preview, opt-in.** **Removed in Session History P2 (D-44):** the Chat preview and its conversation memory; the handoff stays, used by inline assistance. **Legacy and experimental since 2026-12-13 (D-23):** the full-screen Chat preview is kept, unchanged and behind `BEN_CHAT_PREVIEW=1`, until D-29 decides what to retain or remove. **Unhooked 2026-12-14 (D-42):** `BEN_CHAT_PREVIEW` and `BEN_ACTIVATION` are removed and no key opens the preview; `Ctrl+]` is the default AI shortcut. The class and its tests are kept. The rest of this entry is its history. Its handoff and handshake are reused by inline assistance. D-20 is unchanged, apart from the preview deviations recorded with it. Only `BEN_CHAT_PREVIEW=1` turns it on: `run` then passes `BEN_ACTIVATION=1` to bash. Otherwise `run` removes any inherited `BEN_ACTIVATION`, so an ordinary launch does not bind the key. Neither variable reaches bash's programs.
   - **Binding.** When Ben passes `BEN_ACTIVATION=1`, the integration script binds `Ctrl+]` with `bind -x` in all three keymaps. It does so only if every keymap has the default binding (`character-search` in emacs, `self-insert` in vi-insert) or none. A binding of the user's own in any keymap keeps the key unbound everywhere. Once bound, the script sends one authenticated `activation-available` message; Ben holds input after the key only once it has received it. `BEN_ACTIVATION` is removed before `~/.bashrc` runs, like Ben's other variables.
   - **Handshake, for activation `n`:**
     1. Ben forwards input up to and including the key and holds everything after it.
@@ -788,12 +863,31 @@ Its Readline primitives are kept: the line reported with the handshake, and the 
   - **Restoring the terminal.** If the core ends while the preview is shown (bash exits, `SIGTERM`, `SIGHUP`, an error, or an exception that unwinds), the core's destructor leaves the alternate screen; `run` then restores the terminal's mode.
   - **Known limits of the preview.** It had to be turned on with `BEN_CHAT_PREVIEW=1`, and its key was `Ctrl+]`; since D-42 nothing opens it. Placing a command in Bash is off. Earlier questions and replies are sent with each question (Checkpoint 1, below), kept in memory only: nothing is stored, and there is no key yet for a new conversation or to clear it. There is no key to cancel a request; leaving Chat does not cancel it. The waiting line does not animate. The screen is redrawn only on input or a reply, so a resize shows on the next key. Wide characters, such as CJK and emoji, are counted as one column, so lines holding them can be drawn too long and the input's cursor can drift. A failed connection names its cause in libcurl's words (`host not found`).
   - **Tests:** with the core and bash in a PTY, a key, text and Enter in one read become a Chat message, a message typed in Chat stays there, `Ctrl+]` returns to the same line and cursor, nothing typed for Chat runs in bash, and ending while Chat is shown restores the screen. With bash stopped, the hold times out, the bell rings, held input never reaches bash, and Chat never opens. With the real executable in a PTY: the screen and terminal mode restored on `SIGTERM`, and the key unbound without `BEN_CHAT_PREVIEW=1`.
-- **Open:** Phase 5's `prompt` message carries the exit code, but the appended hook runs after the user's hooks have changed `$?`. The status has to be captured before them, for example by a small hook placed first, and that placement must keep the compatibility verified in task 6.
+- **Settled (D-48):** Phase 5's `prompt` message carries the exit code, but the appended hook runs after the user's hooks have changed `$?`. A small status hook placed first in `PROMPT_COMMAND` saves `$?` and `PIPESTATUS` (P1: correct with string and array forms and with user hooks that change `$?`).
 - **Known limits (HIST-8), documented and accepted:**
   - Nested shells, `ssh` and `sudo -s` do not run Ben's integration. Everything inside them is one long execution of the outer command.
-  - Output from background jobs that arrives while the shell is at its prompt belongs to no execution. It is displayed and not stored.
+  - Output from background jobs that arrives while the shell is at its prompt belongs to no execution. It is displayed and not stored. Output while a command runs and a background job exists may be mixed in: the output is marked uncertain (HIST-18).
   - Commands run with `source` or from a script are part of the execution that ran them.
   - Standard output and standard error arrive merged through the PTY.
+
+### Capture design (D-48)
+
+**Decided 2026-12-14 after the P1 and P1b prototypes (test-only, bash 5.2 and 5.3); built in P5 under the mandatory safeguards below.**
+
+- **The command text is Bash's own history entry.** `PS0` runs `history 1` and sends the entry number and text with `start`. Ben compares them with the last entry it knows, taken as a baseline at the first prompt, because the first `history 1` may return the last line of `HISTFILE`. Measured to work: ordinary commands, `!!` (expanded), multiline commands (joined by `;` under `cmdhist`, with newlines under `lithist`), builtins such as `cd` (working directory before and after), the exit status and `PIPESTATUS` with the status hook first, user hooks in string and array form that change `$?`, empty lines and Ctrl+C (no `start`), and a full `HISTSIZE` (numbers keep increasing). `history 1` alone fails under `ignoredups` and `ignoreboth`, where a repeat cannot be told from an `ignorespace` exclusion, and under `erasedups`, where the number can go back. No other source of the line exists: `BASH_COMMAND` in `PS0` is the hook itself, and `\!` and `\#` give numbers only.
+- **The execution keys report the submitted line (R3).** Enter and Ctrl+J in every keymap, and Ctrl+O in emacs, are bound to a macro, `"\C-x\C-a<tag>\C-x\C-b<tag>"`: a `bind -x` handler that reports `READLINE_LINE` with the session token, then the key's own command (`accept-line` or `operate-and-get-next`). Each is installed only where `bind -m <map> -p` shows readline's default binding; a key the user has bound is left alone, and executions run with it are decided from history alone. Each Enter redraws the line once, identically.
+- **Decision rule.** Bash's history advanced (the entry number or text differs from the last known): record the entry. Otherwise, if the reported line equals the last entry, history is on (`[[ -o history ]]`), `HISTCONTROL` holds `ignoredups`, `ignoreboth` or `erasedups`, and `HISTCONTROL` and `HISTIGNORE` are unchanged since the last recorded execution: record a repeat. Otherwise: omit the execution entirely (HIST-13, HIST-14). The last two conditions close a hole the first prototype had: a private `set +o history` or a `HISTIGNORE` change followed by a repeat.
+- **Measured with R3:** Enter, Ctrl+J and Ctrl+O; emacs, vi-insert and vi-command; repeats under `ignoreboth` recorded; private commands omitted, including a private line equal to the last entry; `HISTIGNORE`; history off; `erasedups`; multiline commands; pastes; typeahead; reverse search; a custom binding skipped. Ctrl+C with a line in the same read is discarded by bash itself, as without Ben.
+- **Rejected:** the DEBUG trap: it sees each simple command, not the line; it loses the leading space that `ignorespace` depends on; and it conflicts with users' own traps.
+- **Mandatory safeguards (D-48), resolved in P5 before anything else:**
+  - The report must never fire in a program that uses readline (`read -e`), where redirected output could carry the token into a file. The prototype's guard compares the command number (`\#`, expanded with `${n@P}`) with the value saved at the prompt; it is off by one at a session's first prompt, which must be fixed (HIST-16).
+  - User bindings of the execution keys are kept; D-28's handling of execution keys is unchanged.
+  - Capture fails closed whenever eligibility cannot be determined.
+  - Tests cover Enter, Ctrl+J, Ctrl+O, emacs and vi, multiline commands, pastes, exclusions and readline programs (TEST-52 to TEST-54).
+  - A security or behaviour regression found in production that the prototypes did not show stops the work and is reported; these requirements are never weakened to proceed.
+- **Rare omissions, accepted (fail closed):** `!!` repeating the previous command under `ignoredups`; a duplicate multiline command that bash drops; a duplicate inside a paste; executions run with a key the user bound.
+- **Several lines pasted together** give one `start` per line but one `prompt`, so every execution but the last has an unknown exit status (HIST-19).
+- **A framework that rebuilds `PROMPT_COMMAND`** stops the `prompt` messages; executions are then not completed, and gates fail closed.
 
 ### Output (HIST-6, HIST-9)
 
@@ -806,15 +900,17 @@ Its Readline primitives are kept: the line reported with the handshake, and the 
 
   It extends the state-machine style of the existing message filter. Whether to use an existing VT parser library instead is decided in Phase 5.
 - **Proposed:** Bounded during capture: the first part of the output is kept up to its limit, then a fixed-size ring buffer keeps the tail. The total original byte count is still counted. When the command ends, Ben stores head and tail with an omission marker. The end of the output usually holds the error, which matters most for troubleshooting.
-- **Open (D-5):** The head and tail split, and whether truncation happens at line boundaries. Truncation always happens at character boundaries.
-- **Proposed: full-screen programs.** Output written to the alternate screen is not stored. The execution is marked as having used a full-screen program, and the Context Editor says so. A screen redrawn by `vim` is not meaningful as text.
+- **Decided (D-49):** an execution keeps at most 1 MiB, about a quarter from the head and three quarters from the tail, cut at a UTF-8 character boundary, and at a line boundary when one lies within 1 KiB of the cut. Output is written once, when the execution ends, never per chunk.
+- **Proposed: full-screen programs.** Output written to the alternate screen is not stored. The execution is marked as having used a full-screen program, and the prepared context says so. A screen redrawn by `vim` is not meaningful as text.
 
 ### Retention (HIST-4)
 
-- **Proposed:** A `HistoryLimits` value (maximum executions, maximum output per execution, maximum total output) with built-in defaults. After each execution, the oldest executions beyond the limits are deleted. If total output is still too large, the oldest outputs are deleted while the execution records are kept. `bash_output` was already separated from `bash_execution` so that output can be removed without losing the execution record.
-- **Proposed:** Add `ON DELETE CASCADE` to the foreign keys that point at executions. Embeddings have no foreign key (`entity_id` is polymorphic), so the eviction code must delete them explicitly.
+- **Decided (D-49):** A `HistoryLimits` value (100 executions, 1 MiB of output per execution, 16 MiB in all) with built-in defaults. After each execution, the oldest executions beyond the limits are deleted. If total output is still too large, the oldest outputs are deleted while the execution records are kept, with `output_evicted` set. `bash_output` was already separated from `bash_execution` so that output can be removed without losing the execution record.
+- **Decided (D-46):** `ON DELETE CASCADE` on the foreign keys that point at executions, requests and responses. Embeddings have no foreign key (`entity_id` is polymorphic), so the eviction code must delete them explicitly.
 
 ## Conversations and AI Integration
+
+**Revised 2026-12-14 (D-44, D-51).** Conversations, the Chat preview's reply format and prompt, and the context authorization workflow below are withdrawn and kept only as history; the code is removed in Session History P2. The current AI requests are command generation, classification and troubleshooting ([Session History](#session-history)).
 
 ### AI Integration
 
@@ -834,7 +930,7 @@ Its Readline primitives are kept: the line reported with the handshake, and the 
 
 ### Conversation history and retransmission (D-7, deferred)
 
-**Deferred 2026-12-13 (D-32).** Requests made with the AI shortcut are stateless: no earlier request or reply is sent. The conversation memory below is implemented and kept, unchanged and not extended, for the legacy Chat preview only. A separate conversational feature, perhaps a dedicated Ben command, may be considered later; it is not designed now.
+**Withdrawn 2026-12-14 (D-44); removed in P2.** **Deferred 2026-12-13 (D-32).** Requests made with the AI shortcut are stateless: no earlier request or reply is sent. The conversation memory below is implemented and kept, unchanged and not extended, for the legacy Chat preview only. A separate conversational feature, perhaps a dedicated Ben command, may be considered later; it is not designed now.
 
 **Implemented (Chat Component Checkpoint 1, 2026-12-12), for questions without context:**
 - `ai::Turn` (`ben-ai`) is one earlier exchange: the question as submitted, and the reply's explanation and command choices, kept apart as the reply had them. It has no field for anything else; a `static_assert` on its size stops the build if a field is added, so that change gets a review (CONV-6, CONV-7).
@@ -860,6 +956,8 @@ Rules:
 - To remove earlier replies from future requests, the user starts a new conversation (CONV-3) or clears it (CONV-4). Clearing also deletes the conversation’s messages, responses and associated `ContextSubmission` records from local storage (D-14).
 
 ### Context authorization
+
+**Withdrawn 2026-12-14 (D-51):** replaced by Send, Review and Cancel. The typestate design is the starting point for the P7 interaction design (enforcement point 4).
 
 - **Decided:** The context workflow lives in `ben-ai`, in an `authorization` module. It uses move semantics as a *typestate*: each state is a separate type, and changing state consumes the old value, so an invalid sequence does not compile. A moved-from object still exists in C++, so the design adds two safeguards. State-changing functions are rvalue-qualified (`&&`), so they can only be called on `std::move(x)` or a temporary; and every operation checks that the value has not been moved from, and refuses (fails closed) if it has.
 
@@ -907,12 +1005,16 @@ Rules:
 
 ### Retries (Decided)
 
+**Withdrawn 2026-12-14 with AUTH (D-51).** Ben does not retry AI requests automatically; any retry policy is discussed before it is added.
+
 - **Automatic retries** happen inside one send operation, for transient failures only: connection failures, HTTP 429, 500, 502, 503, 504 and 529. There are at most three attempts. The wait between attempts respects `retry-after`, and checks the cancellation flag. Every attempt sends the identical serialized body, which is built once from the `AuthorizedContext` and owned by the send operation. No other code can build a request from it.
 - **The send operation ends** on success, on an error that is not retried, when the attempts are used up, or on cancellation. The body is then dropped.
 - **After a failure or a cancellation,** `ben-ai` gives back an `ApprovedContext`, not an `AuthorizedContext`. Sending again needs the explicit Send to AI action again, including the unmodified-context warning if it applies. The text need not be approved again, because it has not changed. This is the only place an `ApprovedContext` is rebuilt, and it is internal to `ben-ai`.
 - **A failure does not prove that nothing was sent.** Once transmission begins, the provider may receive some or all of the body, even if Ben then sees an error or the user cancels. The `ContextSubmission` record is created before the first attempt, with status `Attempted`. It is updated to `Sent` when a response arrives, or `Failed` otherwise. `Attempted` and `Failed` are compatible with possible delivery and remain visible after in-flight cancellation. The user's record of what may have left the machine is therefore always complete (AUTH-12).
 
 ## Text Editing
+
+**Revised 2026-12-14 (D-51).** The Context Editor is withdrawn. Whether Review (TRB-6) needs this buffer is decided by the P7 interaction design.
 
 - **Proposed:** One text buffer, shared by the Context Editor and the Script Editor (SCR-8), with no rendering code. It provides:
   - grapheme-cluster cursor movement and selection (RED-6);
@@ -937,7 +1039,7 @@ Rules:
 - **Decided:** Ben never runs an AI-suggested command. A suggestion is written into the shell's input line for the user to review and edit. The user decides whether to press Enter.
 - **Decided (D-23, D-32):** The primary interface is the Bash command line itself: the AI shortcut, Ctrl+] by default (D-42), asks for a command, the thinking line and the suggestion indicator appear on the row below the prompt, and suggestions are placed on the editable line. See [Inline assistance](#inline-assistance-d-23).
 - **Decided (D-32):** Dialogs and alternate-screen views are only for configuration: Ben Setup, the model dialog, and settings such as the API key. Getting a command never opens one.
-- **Deferred (was Proposed):** A Chat Component that appears on demand below the shell, or as the current full-screen overlay, with a key moving focus between it and the shell. The overlay exists as the legacy Chat preview; the compact pane and the presentation work below wait for D-29.
+- **Withdrawn 2026-12-14 (D-44):** A Chat Component that appears on demand below the shell, or as the current full-screen overlay, with a key moving focus between it and the shell. The overlay exists as the legacy Chat preview; the compact pane and the presentation work below wait for D-29.
 - **Open (unchanged, deferred):** Inline suggestions while typing, without pressing the AI shortcut.
 
 ### Terminal presentation
@@ -1164,9 +1266,10 @@ The `ben-data` library owns persistence.
 - **Decided:** One-to-zero-or-one relationships are enforced with `UNIQUE` on the foreign key. Sequence numbers are unique within their parent.
 - **Decided:** Command output is stored as text, and its byte counts as 64-bit integers. Terminal rendering is separate from the stored output. The stored text is sanitized (see [Output](#output-hist-6-hist-9)).
 - **Decided (implemented):** Repositories are free functions that take `Database&`, because `Database` owns the UUID generator. A multi-step write runs inside a transaction on the same connection, so the same functions work in either case. The caller decides when to commit.
-- **Decided (D-6):** A `shell_interaction` is a timeline entry for either a bash execution or a chat message, never both. This replaces "either a bash execution or a chat". See below.
+- **Decided (D-6, revised by D-45):** A `shell_interaction` is a timeline entry for either a bash execution or an AI request (`message`), never both. It orders the session; it links nothing.
 - **Open:** How embedding vectors are stored (BLOB byte encoding).
-- **Open:** Read operations. They are added when a feature needs them. History retention and context selection are the first.
+- **Decided (D-46, D-49):** Read operations are added as features need them: recall (P4), retention (P2, P5) and troubleshooting selection (P7).
+- **Decided (D-52):** `PRAGMA secure_delete = ON` for each connection.
 
 ### Session timeline (`ShellInteraction`)
 
@@ -1179,7 +1282,7 @@ The core thread assigns sequence numbers on one thread, so the order is exactly 
 
 **Why it looked redundant.** In the original model, the timeline held executions and chats. Once a conversation belongs to the session (CONV-1), a whole conversation is no longer one point in time, so the `Chat` variant no longer fits.
 
-**Decided (D-6): keep it, and point it at messages.** A timeline entry is either a `BashExecution` or a `Message`. A message is one turn: the user's request, its optional context submission, and the AI's response, which holds any recommendation. The session's history then reads, for example:
+**Decided (D-6): keep it, and point it at messages.** **Revised 2026-12-14 (D-45):** the timeline orders entries only; nothing links an execution to a request, and the example's `originating message` and the linking below are withdrawn. A timeline entry is either a `BashExecution` or a `Message`. A message is one turn: the user's request, its optional context submission, and the AI's response, which holds any recommendation. The session's history then reads, for example:
 
 ```
 #1  execution  make build                exit 2
@@ -1197,9 +1300,24 @@ Context submissions and placements do not need their own timeline entries. A sub
 
 **Deletion.** Clearing a conversation (CONV-4, D-14) deletes its messages, responses, associated `ContextSubmission` records and message timeline entries. Shell executions and their output remain under normal history retention (HIST-4). Evicting history deletes its execution timeline entries with their items. Sequence numbers then have gaps. Order is still correct, which is the only promise.
 
+### Session History schema (D-45, D-46, D-49; P2)
+
+**Decided 2026-12-14.** It replaces the data model changes below, which are kept as history. `session` and `embedding` are unchanged; `chat` is removed. Every foreign key below is `ON DELETE CASCADE`. Enumerations are stored by name, with `CHECK` constraints from their `kAll...` lists.
+
+| Table | Columns |
+|---|---|
+| `shell_interaction` | Unchanged; `interaction_type` is `BashExecution` or `Message` (`InteractionType::Chat` becomes `Message`). |
+| `message` | `id`, `uid`, `interaction_id` (unique), `request`, `classification` (`CommandAssistance`, `SessionTroubleshooting`, `SessionTroubleshootingWithHistory`; null until known), `status` (`Pending`, `Succeeded`, `Unable`, `Failed`, `Cancelled`), `provider`, `model`, `created_at`, `completed_at`, `error_message`. No `chat_id` or sequence number of its own. |
+| `ai_response` | `id`, `uid`, `message_id` (unique), `text`, `created_at`. No `response_type` or `recommended_command`. |
+| `ai_suggestion` | `id`, `response_id`, `position` (1 to 3, unique per response), `command`, `description`, `placeable`. |
+| `bash_execution` | `id`, `uid`, `interaction_id` (unique), `command`, `working_directory`, `final_working_directory`, `user_name`, `host_name`, `started_at`, `completed_at`, `exit_code`, `pipe_status`, `used_full_screen`, `output_evicted`. No `originating_message_id`, and its index is dropped. |
+| `bash_output` | As today (`output`, `is_truncated`, `original_size`, `retained_size`), plus **Proposed** `attribution` (`Certain`, `Uncertain`, `Unattributable`) for HIST-18. |
+
+`ChatStatus` and `ResponseType` are removed. Eviction deletes the timeline entry, so the cascades remove the rest; embeddings are deleted explicitly. User and host names are stored for the user's own view; whether a prepared context includes them is D-56.
+
 ### Data model changes
 
-The `Chat`, `AiResponse` and `ShellSuggestion` changes are **Decided**. The others are **Proposed**. Each change is made in the phase that needs it ([ROADMAP.md](ROADMAP.md)).
+**Superseded 2026-12-14 by the Session History schema above.** The `Chat`, `AiResponse` and `ShellSuggestion` changes were **Decided**, the others **Proposed**.
 
 | Model | Today | Change | Reason |
 |---|---|---|---|
@@ -1213,7 +1331,7 @@ The `Chat`, `AiResponse` and `ShellSuggestion` changes are **Decided**. The othe
 | `ContextSubmission` (new) | — | **Proposed:** `message_id` (unique), the exact text, `was_modified`, `status` (`Attempted`, `Sent`, `Failed`), `approved_at`, `sent_at`. | AUTH-12, and honest records under retries. |
 | `Embedding` | Polymorphic link to an execution or message. | No change. Eviction deletes embeddings explicitly. | HIST-4. |
 
-Types that are never stored (`CommandLine`, `SessionToken`, `CapturedContext`, `ApprovedContext`, `AuthorizedContext`, `ApprovedScript`, `HistoryLimits`) live in the library that enforces their rules, not in `ben-models`. `ben-models` stays data only.
+Types that are never stored (`CommandLine`, `SessionToken`, the prepared context's types, `ApprovedScript`, `HistoryLimits`) live in the library that enforces their rules, not in `ben-models`. `ben-models` stays data only.
 
 ## Embeddings
 
@@ -1246,10 +1364,10 @@ ben (executable)    connects the commands to the terminal, settings file and cre
     │                 `model_choice`); private to the program
     └── ben-shell, ben-ai, toml++ (header-only), libsecret-1
 ben-shell           CommandLine, bash version check, readline message filter, ChatSettings,
-│                     the shell session and core, the Chat preview
+│                     the shell session and core, the Chat preview (removed in P2, D-44)
 └── ben-ai
-ben-ai              ChatRequest, Reply, the Provider interface, LocalStandIn, AnthropicProvider, ApiKey,
-│                     the Anthropic model list
+ben-ai              ChatRequest and Reply (removed in P2), CommandRequest, the Provider interface, LocalStandIn,
+│                     AnthropicProvider, ApiKey, the Anthropic model list
 └── libcurl, nlohmann/json
                       Must NOT depend on ben-shell or ben-data.
 ben-models          enumerations, no persistence logic               (not yet used by the program)
@@ -1266,18 +1384,18 @@ Target, with each library or module added only in the phase that needs it:
 ben (binary)        core thread, application state and focus, configuration types, wiring
 ├── ben-shell       + session token, single PTY writer, prompt state, CommandLine,
 │                     execution capture and sanitizer, sequence watcher, script storage
-├── ben-ai          Provider interface, Anthropic client (libcurl, nlohmann/json, streaming), request assembly,
-│                     response validation, retries, authorization module
-│                     (CapturedContext → ApprovedContext → AuthorizedContext)
+├── ben-shell links ben-data (P3): the core thread owns the session database (D-44)
+├── ben-ai          Provider interface, Anthropic client (libcurl, nlohmann/json, streaming), command generation,
+│                     the RequestClassifier (D-50), troubleshooting requests, response validation
 │                     Must NOT depend on ben-shell or ben-data.
-├── ben-ui (new)    Context Editor, Script Editor rendering (and the Chat Component, if D-29 keeps it); `editor` module
+├── ben-ui (new)    Script Editor rendering, and Review's editor if the P7 design needs one; `editor` module
 │                     with the rendering-free text buffer
 ├── ben-data, ben-models, ben-embeddings
 ```
 
 - **Decided:** `ben-models` never depends on `ben-data`.
 - **Decided:** Models contain data only. Constructors and business logic are added when a feature needs them.
-- **Decided:** `ben-ai` is a separate library target, not a folder inside another one, because the target boundary enforces AUTH-8 (see [Enforcement points](#enforcement-points)). The boundary is kept by the target's links, include paths and a build check, and by review.
+- **Decided:** `ben-ai` is a separate library target, not a folder inside another one, because the target boundary keeps history out of requests without Send (TRB-5; see [Enforcement points](#enforcement-points)). The boundary is kept by the target's links, include paths and a build check, and by review.
 - **Proposed:** `ben-ui` keeps terminal UI dependencies out of the core libraries. The text buffer starts as a module inside it, and becomes its own library only if something outside the UI needs it. Whether `ben-ui` uses a terminal UI library (such as FTXUI or ncurses) is discussed in Phase 2.
 
 ### C++ libraries
