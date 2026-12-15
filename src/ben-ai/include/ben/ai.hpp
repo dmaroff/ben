@@ -1,14 +1,14 @@
-// Ben's side of the AI conversation (ARCHITECTURE.md, "AI Integration").
+// Ben's side of its AI requests (ARCHITECTURE.md, "AI Integration").
 //
 // This holds the `Provider` interface and `LocalStandIn`, a provider that answers locally,
 // with the types of its two kinds of request: command generation from the Bash line
-// (`CommandRequest`, D-35), and the deferred Chat preview's questions (`ChatRequest`).
+// (`CommandRequest`, D-35), and Ben Setup's model test (`ChatRequest`, until P6, D-53).
 // `AnthropicProvider`, which sends the question to Anthropic's Messages API, is in
 // anthropic.hpp.
 //
 // This library must not depend on `ben-shell` or `ben-data`, so it cannot reach captured
 // shell context except through what its callers pass in. The build enforces this: the
-// `ben-ai` target links neither (AUTH-8).
+// `ben-ai` target links neither (TRB-5).
 
 #pragma once
 
@@ -116,48 +116,14 @@ struct CommandChoice
     bool operator==(const CommandChoice&) const = default;
 };
 
-// One earlier exchange of the conversation: the question the user submitted in Chat and the
-// reply it got, its explanation and its commands kept apart, as the reply had them (D-7).
-// There is no field for shell history, output, the working directory, the command line or
-// the environment, so an earlier turn cannot carry captured context into a later request
-// (CONV-6, CONV-7).
-struct Turn
-{
-    std::string question;
-    std::string explanation;
-    std::vector<CommandChoice> choices;
-
-    bool operator==(const Turn&) const = default;
-};
-
-// How much of the conversation a request may carry, in characters of the earlier questions
-// and of the replies as `reply_text` gives them. The current question is not counted.
-inline constexpr std::size_t kMaxHistoryChars = 50'000;
-
-// The reply of `turn` as the provider is reminded of it: the explanation, then each command
-// numbered from 1, as Chat lists them, with its label and, on the next line, the command.
-[[nodiscard]] std::string reply_text(const Turn& turn);
-
-// The characters `turn` takes when it is sent: its question and its `reply_text`. A
-// character is a code point; bytes that are not UTF-8 count one each.
-[[nodiscard]] std::size_t turn_chars(const Turn& turn);
-
-// The most recent of `turns`, oldest first, that fit within `budget` characters together.
-// Whole turns are dropped, the oldest first; a turn is never cut. If the newest alone does
-// not fit, none is kept.
-[[nodiscard]] std::vector<Turn> recent_turns(std::vector<Turn> turns, std::size_t budget = kMaxHistoryChars);
-
-// A question for the provider: exactly the text the user submitted in Chat, and the
-// conversation's earlier turns, and nothing else (CHAT-2, CHAT-3, CHAT-5). There is no field
-// for shell history, the working directory, the command line or the environment, so a
-// request cannot carry any of them.
+// A question for the provider: exactly the text submitted, and nothing else. There is no
+// field for shell history, the working directory, the command line, the environment or
+// earlier questions, so a request cannot carry any of them. Kept only for Ben Setup's model
+// test until the RequestClassifier replaces it (D-53).
 class ChatRequest
 {
 public:
-    // The question `message`, after the most recent of `history` that fit within
-    // `kMaxHistoryChars` (`recent_turns`).
-    explicit ChatRequest(std::string message, std::vector<Turn> history = {})
-        : message_(std::move(message)), history_(recent_turns(std::move(history)))
+    explicit ChatRequest(std::string message) : message_(std::move(message))
     {
     }
 
@@ -166,17 +132,10 @@ public:
         return message_;
     }
 
-    // The earlier turns, oldest first.
-    [[nodiscard]] const std::vector<Turn>& history() const noexcept
-    {
-        return history_;
-    }
-
     bool operator==(const ChatRequest&) const = default;
 
 private:
     std::string message_;
-    std::vector<Turn> history_;
 };
 
 // The provider's answer: an explanation, and the commands it offers, kept apart (AIR-1,
@@ -307,7 +266,7 @@ public:
     // Who answers this provider's requests, and so where a question goes.
     [[nodiscard]] virtual ReplySource source() const = 0;
 
-    // Answers a Chat question (the deferred Chat preview).
+    // Answers a question: Ben Setup's model test, until the RequestClassifier replaces it (D-53).
     [[nodiscard]] virtual ReplyResult reply(ChatRequest request) const = 0;
 
     // Recommends commands for the request on the Bash line (D-35). Stateless: the request is

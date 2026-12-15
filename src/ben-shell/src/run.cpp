@@ -221,6 +221,12 @@ std::expected<bool, std::string> relay(
     // The platform facts, read once for the session (FP-4). Set before the core runs, so
     // Bash's version report, which reaches the core through the event queue, completes it.
     core.set_machine_fingerprint(ai::MachineFingerprint(collect_platform_facts()));
+    // The session's in-memory history (D-44). Without it the shell works as before: nothing is
+    // recorded (SH-9).
+    if (std::expected<SessionHistory, std::string> history = SessionHistory::open(); history)
+    {
+        core.set_session_history(std::move(*history));
+    }
     const ProviderShutdown provider_shutdown(provider);
 
     std::jthread keyboard;

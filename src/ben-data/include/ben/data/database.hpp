@@ -19,7 +19,8 @@ class Database
 {
 public:
     // Opens a new empty database with the schema created. Foreign key enforcement is
-    // enabled because SQLite leaves it off by default.
+    // enabled because SQLite leaves it off by default, and `secure_delete` is on, so deleted
+    // rows are overwritten (HIST-20, D-52).
     [[nodiscard]] static std::expected<Database, DataError> open_in_memory();
 
     // Defined in database.cpp, where `UidGenerator` is a complete type.

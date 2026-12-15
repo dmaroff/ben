@@ -64,7 +64,7 @@ struct ModelEditing
 // path.
 //
 // `settings` are checked before bash starts (CFG-1). They decide what bash inherits, who
-// answers the Chat preview, and what the model dialog shows; `editing` lets the dialog
+// answers the AI shortcut, and what the model dialog shows; `editing` lets the dialog
 // change the model.
 [[nodiscard]] std::expected<void, std::string> run(const ChatSettings& settings, const ModelEditing& editing = {});
 

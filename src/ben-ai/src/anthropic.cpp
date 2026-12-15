@@ -692,18 +692,10 @@ std::expected<CommandOutcome, std::string> parse_command_reply(std::string_view 
     return success;
 }
 
-// The conversation of `question`: each earlier turn as the user's question and the reply,
-// oldest first, then the question itself.
+// The question as the conversation's only message.
 json messages(const ChatRequest& question)
 {
-    json messages = json::array();
-    for (const Turn& turn : question.history())
-    {
-        messages.push_back(json::object({{"role", "user"}, {"content", turn.question}}));
-        messages.push_back(json::object({{"role", "assistant"}, {"content", reply_text(turn)}}));
-    }
-    messages.push_back(json::object({{"role", "user"}, {"content", question.message()}}));
-    return messages;
+    return json::array({json::object({{"role", "user"}, {"content", question.message()}})});
 }
 
 // A streaming Messages request body: the model, the limit, the fixed `system` text, the
@@ -727,8 +719,7 @@ std::string messages_body(
     return body.dump(-1, ' ', false, json::error_handler_t::replace);
 }
 
-// The body for `question`: Ben's fixed system prompt, the earlier turns and the question, and
-// nothing else of the user's.
+// The body for `question`: Ben's fixed system prompt and the question, and nothing else.
 std::string chat_body(std::string_view model, std::uint32_t max_tokens, const ChatRequest& question)
 {
     return messages_body(model, max_tokens, kSystemPrompt, reply_schema(), messages(question));

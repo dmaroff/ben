@@ -12,7 +12,7 @@
 //
 // One question is one streaming request. Its body holds the model, the reply limit, Ben's
 // fixed system prompt, the reply's JSON schema and the question, exactly as submitted: no
-// conversation history, no shell context and no tools (CHAT-2, CHAT-3, SEC-4). The schema
+// conversation history, no shell context and no tools (SEC-4). The schema
 // (structured outputs, `output_config.format`) makes the reply an `explanation` and a
 // separate, possibly empty, list of `choices`, each a `label` and a `command` (AIR-1,
 // AIR-3). The streamed events are read as they arrive. The answer's text is collected,

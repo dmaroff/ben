@@ -36,7 +36,6 @@ using ben::ai::Reply;
 using ben::ai::ReplyResult;
 using ben::ai::Transport;
 using ben::ai::TransportError;
-using ben::ai::Turn;
 using nlohmann::json;
 using namespace std::chrono_literals;
 using namespace ben::ai::testing;
@@ -123,7 +122,7 @@ TEST(AnthropicProvider, TheRequestHoldsTheQuestionExactlyAndNothingElse)
     EXPECT_EQ(request.headers[2], (std::pair<std::string, std::string>("content-type", "application/json")));
     EXPECT_EQ(request.body.find(kKey), std::string::npos) << "the key is only in its header";
 
-    // Only these fields: with no earlier turns, no history; no shell context, no tools. Keys in byte order, no
+    // Only these fields: no history, no shell context, no tools. Keys in byte order, no
     // spaces: the exact bytes sent.
     const json expected = {
         {"model", "claude-haiku-5-5"},
@@ -134,55 +133,6 @@ TEST(AnthropicProvider, TheRequestHoldsTheQuestionExactlyAndNothingElse)
         {"messages", json::array({{{"role", "user"}, {"content", question}}})},
     };
     EXPECT_EQ(request.body, expected.dump());
-}
-
-TEST(AnthropicProvider, EarlierTurnsComeBeforeTheQuestionAsTheConversation)
-{
-    Sent sent;
-    const AnthropicProvider provider = provider_with(sent, ok(reply_stream(R"({"explanation": "hi", "choices": []})")));
-    const std::vector<Turn> history = {
-        Turn{.question = "what is my shell?", .explanation = "Probably Bash.", .choices = {}},
-        Turn{
-            .question = "list files",
-            .explanation = "Use ls.",
-            .choices = {{.label = "List", .command = "ls"}, {.label = "All", .command = "ls -a"}},
-        },
-    };
-    ASSERT_TRUE(provider.reply(ChatRequest("use the second one", history)).has_value());
-    ASSERT_EQ(sent.requests.size(), 1U);
-
-    // Only these fields, and only the turns' questions and replies in the messages.
-    const json expected = {
-        {"model", "claude-haiku-5-5"},
-        {"max_tokens", 2048},
-        {"stream", true},
-        {"system", kExpectedPrompt},
-        {"output_config", {{"format", {{"type", "json_schema"}, {"schema", expected_schema()}}}}},
-        {"messages",
-         json::array({
-             {{"role", "user"}, {"content", "what is my shell?"}},
-             {{"role", "assistant"}, {"content", "Probably Bash."}},
-             {{"role", "user"}, {"content", "list files"}},
-             {{"role", "assistant"}, {"content", "Use ls.\n\nCommands offered:\n1. List\n   ls\n2. All\n   ls -a"}},
-             {{"role", "user"}, {"content", "use the second one"}},
-         })},
-    };
-    EXPECT_EQ(sent.requests[0].body, expected.dump());
-}
-
-TEST(AnthropicProvider, AConversationBeyondTheBudgetLosesItsOldestTurnsWhole)
-{
-    Sent sent;
-    const AnthropicProvider provider = provider_with(sent, ok(reply_stream(R"({"explanation": "hi", "choices": []})")));
-    const Turn oldest{.question = "oldest", .explanation = std::string(30'000, 'a'), .choices = {}};
-    const Turn newest{.question = "newest", .explanation = std::string(30'000, 'b'), .choices = {}};
-    ASSERT_TRUE(provider.reply(ChatRequest("now", {oldest, newest})).has_value());
-    ASSERT_EQ(sent.requests.size(), 1U);
-    const json body = json::parse(sent.requests[0].body);
-    ASSERT_EQ(body["messages"].size(), 3U);
-    EXPECT_EQ(body["messages"][0]["content"], "newest");
-    EXPECT_EQ(body["messages"][1]["content"], newest.explanation) << "never cut";
-    EXPECT_EQ(body["messages"][2]["content"], "now");
 }
 
 TEST(AnthropicProvider, TheQuestionIsEscapedOnlyWhereJsonRequires)

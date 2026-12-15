@@ -18,9 +18,11 @@
 #include <sstream>
 #include <stop_token>
 #include <thread>
+#include <tuple>
 
 #include "bash_startup.hpp"
 #include "ben/ai.hpp"
+#include "ben/data/sqlite.hpp"
 #include "child_command.hpp"
 #include "file_descriptor.hpp"
 #include "integration_script.hpp"
@@ -387,8 +389,66 @@ void enlarge(const Pipe& pipe)
     ::fcntl(pipe.write_end.get(), F_SETPIPE_SZ, 1024 * 1024);
 }
 
+// One request as AI History recorded it.
+struct RecordedRequest
+{
+    std::string request;
+    std::string status;
+    std::string provider;
+    std::string model;
+    std::optional<std::string> error_message;
+    // The response's text, when there is a response.
+    std::optional<std::string> text;
+    // Each suggestion: its command, its description and whether it was placeable.
+    std::vector<std::tuple<std::string, std::string, bool>> suggestions;
+
+    bool operator==(const RecordedRequest&) const = default;
+};
+
+// Every request the session's AI History holds, oldest first.
+std::vector<RecordedRequest> read_recorded(SessionHistory& history)
+{
+    ben::data::Connection& connection = history.database().connection();
+    ben::data::Statement messages =
+        connection
+            .prepare(
+                "SELECT m.id, m.request, m.status, m.provider, m.model, m.error_message, "
+                "r.id, r.text FROM message m LEFT JOIN ai_response r ON r.message_id = m.id "
+                "ORDER BY m.id")
+            .value();
+    std::vector<RecordedRequest> recorded;
+    while (messages.step().value())
+    {
+        RecordedRequest request{
+            .request = messages.column_text(1).value(),
+            .status = messages.column_text(2).value(),
+            .provider = messages.column_text(3).value(),
+            .model = messages.column_text(4).value(),
+            .error_message = messages.column_text(5),
+            .text = messages.column_text(7),
+            .suggestions = {},
+        };
+        ben::data::Statement suggestions =
+            connection
+                .prepare(
+                    "SELECT command, description, placeable FROM ai_suggestion WHERE response_id = ?1 "
+                    "ORDER BY position")
+                .value();
+        suggestions.bind(1, messages.column_int64(6)).value();
+        while (suggestions.step().value())
+        {
+            request.suggestions.emplace_back(
+                suggestions.column_text(0).value(), suggestions.column_text(1).value(),
+                suggestions.column_int64(2) == 1);
+        }
+        recorded.push_back(std::move(request));
+    }
+    return recorded;
+}
+
 // A core on its own thread over a live queue, with bash's input and the screen as pipes. The
-// test plays bash by queueing its output and messages.
+// test plays bash by queueing its output and messages. Its session history is read when it
+// finishes.
 class LiveCore
 {
 public:
@@ -422,10 +482,12 @@ public:
                         {
                             return size_.load();
                         });
+                    core.set_session_history(SessionHistory::open().value());
                     result_ = core.run(events_);
                     ask_outcome_ = core.ask_outcome();
                     ask_conflict_ = core.ask_conflict();
                     placement_outcome_ = core.placement_outcome();
+                    recorded_ = read_recorded(*core.session_history());
                     // As `run` does before the core is destroyed, so a worker cannot wait on a
                     // full queue.
                     events_.close();
@@ -440,6 +502,12 @@ public:
     ~LiveCore()
     {
         events_.close();
+    }
+
+    // What AI History recorded, once the core has finished.
+    [[nodiscard]] const std::vector<RecordedRequest>& recorded() const
+    {
+        return recorded_;
     }
 
     void push(Event event)
@@ -602,6 +670,7 @@ private:
     std::optional<AskOutcome> ask_outcome_;
     bool ask_conflict_ = false;
     std::optional<PlacementOutcome> placement_outcome_;
+    std::vector<RecordedRequest> recorded_;
     std::atomic<WindowSize> size_ = WindowSize{.rows = 24, .columns = 80};
     std::atomic<bool> finished_ = false;
     // Declared last, so it is joined before the members it uses are destroyed.
@@ -1318,6 +1387,102 @@ void ask_and_wait(LiveCore& core, const CommandProvider& provider, int id, std::
     ask(core, id, std::string(line) + "\0"s, line);
     ASSERT_TRUE(provider.wait_for_requests(static_cast<std::size_t>(id)));
     ASSERT_TRUE(core.wait_for(kThinkingText, before)) << core.shown();
+}
+
+// AIH-1, AIH-2: the request exactly as submitted, its provider and model, and every command
+// of the reply in order, with whether it could be placed; AI text is stored without the
+// characters that could move the cursor.
+TEST(AskCore, ARequestAndItsSuggestionsAreRecordedInAiHistory)
+{
+    const CommandProvider provider(commands_reply(
+        {{.command = "ls -lt", .description = "Newest first"},
+         {.command = "printf '\x1b[2J'", .description = "Not \x1b[2Jplaceable"}}));
+    LiveCore core(&provider);
+    ask(core, 1, "list  files\0"s, "list  files");
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    acknowledge_placement(core, "list  files", "ls -lt");
+    core.push(event::OutputClosed{});
+    core.finish();
+
+    EXPECT_EQ(
+        core.recorded(),
+        (std::vector<RecordedRequest>{{
+            .request = "list  files",
+            .status = "Succeeded",
+            .provider = "Local",
+            .model = "stand-in",
+            .error_message = std::nullopt,
+            .text = "",
+            .suggestions = {{"ls -lt", "Newest first", true}, {"printf '�[2J'", "Not �[2Jplaceable", false}},
+        }}));
+}
+
+// AIH-1, AIH-3: failed and unable requests are kept, with Ben's own message for a failure.
+TEST(AskCore, FailedAndUnableRequestsAreRecorded)
+{
+    struct Case
+    {
+        ai::CommandReplyResult reply;
+        RecordedRequest recorded;
+    };
+    const Case cases[] = {
+        {std::unexpected(ai::ProviderError{.message = "could not reach Anthropic"}),
+         {.request = "list files",
+          .status = "Failed",
+          .provider = "Local",
+          .model = "stand-in",
+          .error_message = "The request failed: could not reach Anthropic",
+          .text = std::nullopt,
+          .suggestions = {}}},
+        {ai::CommandReply{
+             .source = ai::reply_source::LocalStandIn{},
+             .outcome = ai::command_reply::Unable{.reason = "Which \x1b[2Jdirectory?"}},
+         {.request = "list files",
+          .status = "Unable",
+          .provider = "Local",
+          .model = "stand-in",
+          .error_message = std::nullopt,
+          .text = "Which �[2Jdirectory?",
+          .suggestions = {}}},
+        {commands_reply({{.command = "ls\nrm", .description = "Two lines"}}),
+         {.request = "list files",
+          .status = "Failed",
+          .provider = "Local",
+          .model = "stand-in",
+          .error_message = "No suggested command could be placed: it is split over several lines.",
+          .text = "",
+          .suggestions = {{"ls�rm", "Two lines", false}}}},
+    };
+    for (const Case& test : cases)
+    {
+        const CommandProvider provider(test.reply);
+        LiveCore core(&provider);
+        ask(core, 1, "list files\0"s, "list files");
+        ASSERT_TRUE(core.wait_for(kBell));
+        core.push(event::OutputClosed{});
+        core.finish();
+        EXPECT_EQ(core.recorded(), std::vector<RecordedRequest>{test.recorded});
+    }
+}
+
+TEST(AskCore, ACancelledRequestIsRecordedAndARefusedLineIsNot)
+{
+    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    LiveCore core(&provider);
+    ask_and_wait(core, provider, 1, "show me the largest files");
+    core.type("\x1b");
+    ASSERT_TRUE(core.wait_for(kThinkingRemoved)) << core.shown();
+    provider.release();
+    // Only whitespace: refused, never sent, so not recorded.
+    ask(core, 2, "   \0"s, "   ");
+    ASSERT_TRUE(core.wait_for(kBell));
+    core.push(event::OutputClosed{});
+    core.finish();
+
+    ASSERT_EQ(core.recorded().size(), 1U);
+    EXPECT_EQ(core.recorded()[0].request, "show me the largest files");
+    EXPECT_EQ(core.recorded()[0].status, "Cancelled");
+    EXPECT_EQ(core.recorded()[0].text, std::nullopt);
 }
 
 TEST(AskCore, TheThinkingLineIsShownWhilePendingAndRemovedWhenTheReplyComes)

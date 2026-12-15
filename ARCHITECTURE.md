@@ -511,7 +511,7 @@ What is new in `ben-ai`: a command-generation request and reply, a fixed system 
 
 - **Excluded.** F1 (help in many terminals), F10 (the menu bar), F11 (full screen; Konsole sent nothing), F12 (drop-down terminals), Alt+Enter (`ESC CR` runs the line in vi modes), `Ctrl+\` (SIGQUIT), `Ctrl+_` (readline's undo), Alt with a letter (readline's defaults, and vi splits `ESC` from the letter), and Ctrl+Enter and Shift+Enter (the same bytes as Enter). Unit tests check that no listed key contains Enter, a line feed, or a key that interrupts, suspends or ends input, overlaps Ben's other keys (Alt+M, the arrows, Ctrl+Up and Ctrl+Down, the private sequences) or another listed key, or ends with `ESC`.
 - **`ben set ai-shortcut`.** With a value, the value is checked against the list. Without one, on a terminal, the settings file is read first, so a broken file is reported before anything is shown; then a menu titled `AI shortcut (currently <name>)` offers `Use default (Ctrl+])` and `Choose another shortcut...`. The second lists the supported keys, the current one highlighted and marked `(current)`. It reuses Ben Setup's menu (`terminal_menu.hpp`): Up and Down move, Enter chooses and saves, Esc in the list goes back to the first menu (`Esc: back`), and Esc there (`Esc: cancel`) or Ctrl+C saves nothing. Without a terminal, the value is read from standard input, as for the other settings.
-- **The Chat preview unhooked.** `Ctrl+]` is no longer bound for Chat, `BEN_CHAT_PREVIEW` and `BEN_ACTIVATION` are gone, and the core no longer creates `ChatPreview` or its question worker. The class, its unit tests and conversation memory in `ben-ai` are kept while D-29 is open.
+- **The Chat preview unhooked.** `Ctrl+]` is no longer bound for Chat, `BEN_CHAT_PREVIEW` and `BEN_ACTIVATION` are gone, and the core no longer creates `ChatPreview` or its question worker. The class, its unit tests and conversation memory in `ben-ai` were removed in Session History P2 (D-44).
 
 **Implemented (row 30): the thinking line and cancelling, approved 2026-12-14.**
 - **The thinking line.** `ThinkingLine` (`src/ben-shell/src/toast.hpp`) draws `Thinking, please wait...` on the row below the cursor, steady, with the Toast's technique, cut before the last column, and not at all on a one-row terminal. The core draws it when the request starts. Bash erases the line before the ask handler runs and redraws the prompt and the whole line after it, and that redraw is ordinary output: like all output, it is preceded by removing the thinking line and followed by drawing it again, so the line ends up below the redrawn command line, whichever arrives first. While a request is pending the core reads the terminal's size every 100 ms and draws the line again at a new width; readline's own redraw after the resize is then followed by it again. A reply, an error or a cancel removes it, and so does the end of the session.
@@ -743,6 +743,7 @@ The worker does one step at a time and the core decides the next one, because on
 - **Status.** `Pending`, then exactly one of `Succeeded` (a placeable suggestion, or a troubleshooting explanation), `Unable`, `Failed` or `Cancelled`. `error_message` holds Ben's own words for a failure, as shown in the status, never the reply's text or the key.
 - **Response.** `ai_response.text` is the `unable` reason, the troubleshooting explanation, or empty. `ai_suggestion` holds the commands in the reply's order (`position` 1 to 3), with their descriptions and whether each could be placed as a `CommandLine`.
 - **Limits.** At most 1,000 requests. After each new request the oldest beyond the limit are deleted, with their timeline entries; responses and suggestions follow by cascade.
+- **Recording (P3, implemented).** `SessionHistory` (`src/ben-shell/src/session_history.hpp`) owns the `Database` on the core thread. `Core::start_ask` records the request as `Pending` once the line has passed its checks and a provider is configured, just before the worker starts; a refused line, or a request with no provider, is not recorded. The outcome is recorded when the reply arrives (`Succeeded` when at least one command can be placed; `Failed`, with Ben's message, when none can or the provider failed; `Unable` with its reason), when Esc cancels it (`Cancelled`) or when the worker cannot start (`Failed`). Every suggestion is stored with whether it can be placed. The reply's text is stored with characters `CommandLine` rejects and invalid UTF-8 replaced by U+FFFD. Provider and model are `Anthropic` and the model id, or `Local` and `stand-in`. A database error stops the recording for the rest of the session and never stops a request or the shell, in the spirit of SH-9; no requirement names this case yet.
 - **Recall query.** Exact duplicates are removed in SQL, keeping each text's most recent occurrence. SQLite compares `TEXT` with the `BINARY` collation by default, so case, punctuation and whitespace all count (AIH-7):
 
   ```sql
@@ -1266,7 +1267,7 @@ The `ben-data` library owns persistence.
 - **Decided:** Each enumeration's `CHECK` constraint is generated from the enum's `kAll...` list. A new value is accepted by the database as soon as it is added to the enum and its list.
 - **Decided:** One-to-zero-or-one relationships are enforced with `UNIQUE` on the foreign key. Sequence numbers are unique within their parent.
 - **Decided:** Command output is stored as text, and its byte counts as 64-bit integers. Terminal rendering is separate from the stored output. The stored text is sanitized (see [Output](#output-hist-6-hist-9)).
-- **Decided (implemented):** Repositories are free functions that take `Database&`, because `Database` owns the UUID generator. A multi-step write runs inside a transaction on the same connection, so the same functions work in either case. The caller decides when to commit.
+- **Decided (implemented):** Repositories are free functions that take `Database&`, because `Database` owns the UUID generator. A multi-step write (a timeline entry with its request, a response with its suggestions, an execution with its output, an eviction) runs inside a `Savepoint` (`include/ben/data/sqlite.hpp`): an RAII guard over `SAVEPOINT`, `RELEASE` and `ROLLBACK TO`. It is undone when the guard is destroyed without `commit()`, so an early `return` of an error leaves nothing half-written. Savepoints nest, so the same functions work inside a caller's transaction.
 - **Decided (D-6, revised by D-45):** A `shell_interaction` is a timeline entry for either a bash execution or an AI request (`message`), never both. It orders the session; it links nothing.
 - **Open:** How embedding vectors are stored (BLOB byte encoding).
 - **Decided (D-46, D-49):** Read operations are added as features need them: recall (P4), retention (P2, P5) and troubleshooting selection (P7).
@@ -1315,6 +1316,13 @@ Context submissions and placements do not need their own timeline entries. A sub
 | `bash_output` | As today (`output`, `is_truncated`, `original_size`, `retained_size`), plus `attribution` (`Certain`, `Uncertain`, `Unattributable`) for HIST-18, used conservatively (D-57). |
 
 `ChatStatus` and `ResponseType` are removed. Eviction deletes the timeline entry, so the cascades remove the rest; embeddings are deleted explicitly. User and host names are stored for the user's own view and never put in a prepared context (D-56).
+
+**Implemented (P2).** `src/ben-data/src/schema.cpp` and `include/ben/data/repositories.hpp`:
+
+- `message_repository`: `create` (a `Pending` request with its timeline entry), `set_classification`, `complete` (refuses `Pending`), `evict` (keeps the newest `kMaxMessages`, 1,000) and `recall` (the query in [AI History](#ai-history-d-46)).
+- `ai_response_repository::create`: the text and up to three suggestions, numbered from 1, in one savepoint; a fourth writes nothing.
+- `bash_execution_repository::create` writes a finished execution, its timeline entry and its output once (HIST-17). `evict` deletes the oldest executions beyond `Limits::max_executions` (100), then deletes the oldest output and sets `output_evicted` until the session's retained output fits `Limits::max_total_output` (16 MiB).
+- The parameter structs (`NewMessage`, `NewExecution`, `Output`) hold `std::string_view`s, read only during the call; the caller keeps the text alive until it returns.
 
 ### Data model changes
 
@@ -1365,7 +1373,7 @@ ben (executable)    connects the commands to the terminal, settings file and cre
     │                 `model_choice`); private to the program
     └── ben-shell, ben-ai, toml++ (header-only), libsecret-1
 ben-shell           CommandLine, bash version check, readline message filter, ChatSettings,
-│                     the shell session and core, the Chat preview (removed in P2, D-44)
+│                     the shell session and core, AI History in the session (P3)
 └── ben-ai
 ben-ai              ChatRequest and Reply (removed in P2), CommandRequest, the Provider interface, LocalStandIn,
 │                     AnthropicProvider, ApiKey, the Anthropic model list
@@ -1396,7 +1404,7 @@ ben (binary)        core thread, application state and focus, configuration type
 
 - **Decided:** `ben-models` never depends on `ben-data`.
 - **Decided:** Models contain data only. Constructors and business logic are added when a feature needs them.
-- **Decided:** `ben-ai` is a separate library target, not a folder inside another one, because the target boundary keeps history out of requests without Send (TRB-5; see [Enforcement points](#enforcement-points)). The boundary is kept by the target's links, include paths and a build check, and by review.
+- **Decided:** `ben-ai` is a separate library target, not a folder inside another one, because the target boundary keeps history out of requests without Send (TRB-5; see [Enforcement points](#enforcement-points)). The boundary is kept by the target's links, include paths and a build check, and by review. The build check is at the end of `src/ben-ai/CMakeLists.txt`: configuring fails if the target's link libraries name `ben-shell` or `ben-data`.
 - **Proposed:** `ben-ui` keeps terminal UI dependencies out of the core libraries. The text buffer starts as a module inside it, and becomes its own library only if something outside the UI needs it. Whether `ben-ui` uses a terminal UI library (such as FTXUI or ncurses) is discussed in Phase 2.
 
 ### C++ libraries

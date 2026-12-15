@@ -1,7 +1,7 @@
 // What Ben was set up with, read before bash starts (CFG-1): who answers, the model, the API
 // key from the OS credential store, the AI shortcut, and the colour of Ben's prompt mark.
 //
-// Plain data. `run` chooses the provider from them when the Chat preview is on.
+// Plain data. `run` chooses the session's provider from them.
 
 #pragma once
 
@@ -18,7 +18,7 @@
 namespace ben::shell
 {
 
-// Who answers Chat's questions.
+// Who answers requests made with the AI shortcut.
 enum class ChatProvider
 {
     // Anthropic's Messages API: the default once Ben is set up.

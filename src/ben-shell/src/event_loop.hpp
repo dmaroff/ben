@@ -114,6 +114,7 @@
 #include "readline/message.hpp"
 #include "readline/prompt.hpp"
 #include "request_line.hpp"
+#include "session_history.hpp"
 #include "session_token.hpp"
 #include "suggestions.hpp"
 #include "terminal.hpp"
@@ -382,6 +383,17 @@ public:
     // first report from bash. Call before `run`.
     void set_machine_fingerprint(ai::MachineFingerprint fingerprint);
 
+    // Records the AI shortcut's requests in `history` (AIH-1). Without it, nothing is
+    // recorded. Call before `run`.
+    void set_session_history(SessionHistory history);
+
+    // The session's history, if it has one. The core is its only user: for tests, read it
+    // only while `run` is not running.
+    [[nodiscard]] SessionHistory* session_history()
+    {
+        return history_ ? &*history_ : nullptr;
+    }
+
     // Asks bash for the current line. The reply, or the timeout, is handled by `run`. Not
     // used by the running application.
     [[nodiscard]] std::expected<void, readline::LineError> start_read(readline::Clock::duration timeout);
@@ -556,6 +568,11 @@ private:
     readline::Handoff handoff_;
     // Answers the AI shortcut's requests. Without it, a request gets no reply.
     std::optional<Assistant> assistant_;
+    // The session's AI History, and the pending request's id in it (AIH-1).
+    std::optional<SessionHistory> history_;
+    std::optional<std::int64_t> pending_message_;
+    // Records how the pending request ended, once.
+    void record_request_end(const RequestEnd& end);
     // The model dialog's settings and what it may change, and the dialog while it is shown.
     std::optional<ModelSession> model_session_;
     std::optional<ModelDialog> model_dialog_;

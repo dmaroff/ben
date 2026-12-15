@@ -243,6 +243,20 @@ void Core::set_charset(Charset charset)
     charset_ = charset;
 }
 
+void Core::set_session_history(SessionHistory history)
+{
+    history_.emplace(std::move(history));
+}
+
+void Core::record_request_end(const RequestEnd& end)
+{
+    if (history_ && pending_message_)
+    {
+        history_->request_ended(*pending_message_, end);
+    }
+    pending_message_.reset();
+}
+
 void Core::set_model_session(ModelSession session)
 {
     model_session_.emplace(std::move(session));
@@ -600,6 +614,8 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
     // only once the previous reply has arrived, so assigning it joins a finished thread.
     const ai::Provider& provider = *assistant_->provider;
     EventQueue& replies = assistant_->replies;
+    // Recorded exactly as submitted, before it is sent (AIH-1, AIH-3).
+    pending_message_ = history_ ? history_->request_submitted(line, provider.source()) : std::nullopt;
     try
     {
         ask_worker_ = std::jthread(
@@ -625,6 +641,8 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
     catch (const std::system_error& error)
     {
         ask_outcome_ = ask_outcome::Failed{.message = error.what()};
+        record_request_end(
+            {.status = RequestEnd::Status::Failed, .error_message = "The request failed: it could not be started."});
         return show_status("The request failed: it could not be started.");
     }
     pending_ask_ = id;
@@ -643,6 +661,7 @@ std::expected<void, IoError> Core::cancel_ask()
     stopping_asks_.back().worker.request_stop();
     pending_ask_.reset();
     ask_outcome_ = ask_outcome::Cancelled{};
+    record_request_end({.status = RequestEnd::Status::Cancelled});
     return write_screen(thinking_.hide());
 }
 
@@ -667,8 +686,17 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
         if (auto* success = std::get_if<ai::command_reply::Success>(&reply.result->outcome))
         {
             std::vector<Suggestion> suggestions = placeable_suggestions(*success);
+            RequestEnd end{.status = RequestEnd::Status::Succeeded};
+            for (const ai::CommandSuggestion& entry : success->commands)
+            {
+                end.suggestions.push_back(
+                    {.command = entry.command,
+                     .description = entry.description,
+                     .placeable = CommandLine::create(entry.command).has_value()});
+            }
             if (!suggestions.empty())
             {
+                record_request_end(end);
                 // The thinking line stays until bash acknowledges the placement.
                 ask_outcome_ = ask_outcome::Suggested{.suggestions = suggestions};
                 suggestions_ = SuggestionState{.suggestions = std::move(suggestions)};
@@ -683,6 +711,9 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
                     "No suggested command could be placed: {} {}.", success->commands.size() == 1 ? "it" : "the first",
                     rejection_reason(*rejection));
             }
+            end.status = RequestEnd::Status::Failed;
+            end.error_message = rejected;
+            record_request_end(end);
         }
     }
     if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
@@ -696,12 +727,14 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
         std::string message = std::move(reply.result.error().message);
         std::string status = "The request failed: " + message;
         ask_outcome_ = ask_outcome::Failed{.message = std::move(message)};
+        record_request_end({.status = RequestEnd::Status::Failed, .error_message = status});
         return show_status(status);
     }
     if (auto* unable = std::get_if<ai::command_reply::Unable>(&reply.result->outcome))
     {
         std::string status =
             unable->reason.empty() ? "No command suggested." : "No command suggested: " + unable->reason;
+        record_request_end({.status = RequestEnd::Status::Unable, .text = unable->reason});
         ask_outcome_ = ask_outcome::Unable{.reason = std::move(unable->reason)};
         return show_status(status);
     }

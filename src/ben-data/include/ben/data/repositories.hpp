@@ -1,7 +1,11 @@
-// Writing Ben's session history. Plain functions, one namespace per table.
+// Writing and reading Ben's session history. Plain functions, one namespace per table.
 //
 // Each returns the new row's id, or nothing, or the `DataError` SQLite gave. An update of
-// an id that does not exist is an error with `not_found` set.
+// an id that does not exist is an error with `not_found` set. Functions that write several
+// rows do so inside a `Savepoint`, so either every row is written or none is.
+//
+// AI History (messages, responses, suggestions) and Execution History (executions and their
+// output) share the session timeline for order only: neither refers to the other (D-45).
 
 #pragma once
 
@@ -9,7 +13,10 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <span>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "ben/data/database.hpp"
 #include "ben/models/enums.hpp"
@@ -45,22 +52,123 @@ namespace shell_interaction_repository
 
 } // namespace shell_interaction_repository
 
-namespace bash_execution_repository
+namespace message_repository
 {
 
-[[nodiscard]] std::expected<std::int64_t, DataError> record_start(
-    Database& database,
-    std::int64_t interaction_id,
-    std::optional<std::int64_t> originating_message_id,
-    std::string_view command,
-    std::string_view working_directory,
-    Timestamp started_at);
+// AI History keeps at most this many requests per session (AIH-4, D-46).
+inline constexpr std::int64_t kMaxMessages = 1000;
 
+struct NewMessage
+{
+    std::int64_t session_id = 0;
+    // Exactly as submitted.
+    std::string_view request;
+    std::string_view provider;
+    std::string_view model;
+    Timestamp created_at;
+};
+
+// A new `Pending` request with its timeline entry. Returns the message's id.
+[[nodiscard]] std::expected<std::int64_t, DataError> create(Database& database, const NewMessage& message);
+
+[[nodiscard]] std::expected<void, DataError> set_classification(
+    Database& database,
+    std::int64_t id,
+    models::RequestClassification classification);
+
+// Ends a request with any status but `Pending`. `error_message` is Ben's own description
+// of a failure, never the reply's text.
 [[nodiscard]] std::expected<void, DataError> complete(
     Database& database,
     std::int64_t id,
+    models::MessageStatus status,
     Timestamp completed_at,
-    int exit_code);
+    std::optional<std::string_view> error_message = std::nullopt);
+
+// Deletes the session's oldest requests beyond `keep`, with their timeline entries,
+// responses, suggestions and embeddings.
+[[nodiscard]] std::expected<void, DataError> evict(
+    Database& database,
+    std::int64_t session_id,
+    std::int64_t keep = kMaxMessages);
+
+// The session's distinct requests for recall, newest first. Two requests are the same
+// only when exactly equal; each appears once, at its most recent occurrence (AIH-7).
+[[nodiscard]] std::expected<std::vector<std::string>, DataError> recall(Database& database, std::int64_t session_id);
+
+} // namespace message_repository
+
+namespace ai_response_repository
+{
+
+struct Suggestion
+{
+    std::string_view command;
+    std::string_view description;
+    // Whether it passed `CommandLine` validation.
+    bool placeable = false;
+};
+
+// The response to a request: its text (an `unable` reason, an explanation, or empty) and
+// at most three suggestions, stored in order from position 1.
+[[nodiscard]] std::expected<std::int64_t, DataError> create(
+    Database& database,
+    std::int64_t message_id,
+    std::string_view text,
+    std::span<const Suggestion> suggestions,
+    Timestamp created_at);
+
+} // namespace ai_response_repository
+
+namespace bash_execution_repository
+{
+
+// Execution History's limits (HIST-4, D-49). The per-execution output limit is applied
+// while output is captured, before anything is stored.
+struct Limits
+{
+    std::int64_t max_executions = 100;
+    std::int64_t max_total_output = std::int64_t{16} * 1024 * 1024;
+};
+
+struct Output
+{
+    // Sanitized text, already cut to its limit.
+    std::string_view text;
+    bool is_truncated = false;
+    // The number of bytes the command produced, before any cut.
+    std::int64_t original_size = 0;
+    models::OutputAttribution attribution = models::OutputAttribution::Unattributable;
+};
+
+struct NewExecution
+{
+    std::int64_t session_id = 0;
+    // As Bash added it to its history.
+    std::string_view command;
+    std::string_view working_directory;
+    std::optional<std::string_view> final_working_directory = std::nullopt;
+    std::string_view user_name;
+    std::string_view host_name;
+    Timestamp started_at;
+    std::optional<Timestamp> completed_at = std::nullopt;
+    std::optional<int> exit_code = std::nullopt;
+    // `PIPESTATUS`, its numbers separated by spaces.
+    std::optional<std::string_view> pipe_status = std::nullopt;
+    bool used_full_screen = false;
+    // None when the command produced no output.
+    std::optional<Output> output = std::nullopt;
+};
+
+// A finished execution with its timeline entry and output, written once (HIST-17).
+// Returns the execution's id.
+[[nodiscard]] std::expected<std::int64_t, DataError> create(Database& database, const NewExecution& execution);
+
+// Deletes the session's oldest executions beyond `limits.max_executions`, with their
+// timeline entries, output and embeddings. Then, while the session's output is larger than
+// `limits.max_total_output`, deletes the oldest output and marks its execution
+// `output_evicted`.
+[[nodiscard]] std::expected<void, DataError> evict(Database& database, std::int64_t session_id, Limits limits = {});
 
 } // namespace bash_execution_repository
 

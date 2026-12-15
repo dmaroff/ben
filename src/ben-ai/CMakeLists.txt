@@ -1,6 +1,6 @@
-# ben-ai: the AI conversation library, built as libben-ai.a.
+# ben-ai: the AI request library, built as libben-ai.a.
 #
-# AUTH-8: this target must never link ben-shell or ben-data, nor add their include
+# TRB-5: this target must never link ben-shell or ben-data, nor add their include
 # directories.
 
 # HTTPS for the Anthropic provider (D-3).
@@ -38,3 +38,13 @@ target_compile_options(ben-ai-tests PRIVATE
 target_include_directories(ben-ai-tests PRIVATE src)
 target_link_libraries(ben-ai-tests PRIVATE ben::ai nlohmann_json::nlohmann_json GTest::gtest_main)
 gtest_discover_tests(ben-ai-tests)
+
+# The boundary above, checked at configure time: ben-ai links neither library that holds the
+# shell or the session's history (ARCHITECTURE.md, "Enforcement points").
+get_target_property(BEN_AI_LINKS ben-ai LINK_LIBRARIES)
+get_target_property(BEN_AI_INTERFACE_LINKS ben-ai INTERFACE_LINK_LIBRARIES)
+foreach(BEN_AI_LINK IN LISTS BEN_AI_LINKS BEN_AI_INTERFACE_LINKS)
+    if(BEN_AI_LINK MATCHES "ben-shell|ben-data|ben::shell|ben::data")
+        message(FATAL_ERROR "ben-ai must not link ${BEN_AI_LINK} (TRB-5)")
+    endif()
+endforeach()

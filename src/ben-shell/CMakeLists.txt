@@ -15,6 +15,7 @@ add_library(ben-shell STATIC
     src/random_hex.cpp
     src/run.cpp
     src/session_dir.cpp
+    src/session_history.cpp
     src/session_token.cpp
     src/shell_session.cpp
     src/signal_watcher.cpp
@@ -24,7 +25,6 @@ add_library(ben-shell STATIC
     src/terminal.cpp
     src/readline/filter.cpp
     src/readline/activation.cpp
-    src/chat_preview.cpp
     src/model_dialog.cpp
     src/toast.cpp
     src/readline/line_access.cpp
@@ -49,8 +49,10 @@ target_include_directories(ben-shell
     PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated
 )
 target_compile_features(ben-shell PUBLIC cxx_std_23)
-# Public: `ChatSettings` holds a `ben::ai::ApiKey`. ben-ai never links ben-shell (AUTH-8).
+# Public: `ChatSettings` holds a `ben::ai::ApiKey`. ben-ai never links ben-shell (TRB-5).
 target_link_libraries(ben-shell PUBLIC ben::ai)
+# The session's in-memory database, used only by the core thread (D-44, P3).
+target_link_libraries(ben-shell PRIVATE ben::data)
 # The reader, writer and signal threads.
 find_package(Threads REQUIRED)
 target_link_libraries(ben-shell PRIVATE Threads::Threads)
@@ -76,7 +78,6 @@ add_executable(ben-shell-tests
     tests/event_queue_test.cpp
     tests/event_loop_test.cpp
     tests/activation_test.cpp
-    tests/chat_preview_test.cpp
     tests/model_dialog_test.cpp
     tests/toast_test.cpp
     tests/line_access_test.cpp
@@ -94,7 +95,7 @@ target_compile_definitions(ben-shell-tests PRIVATE BEN_INTEGRATION_SCRIPT_FILE="
 target_compile_options(ben-shell-tests PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>
 )
-target_link_libraries(ben-shell-tests PRIVATE ben::shell GTest::gtest_main)
+target_link_libraries(ben-shell-tests PRIVATE ben::shell ben::data GTest::gtest_main)
 # The tests start bash, which reads startup files from `HOME`. They get a home of their own,
 # so no test can read or change the real one.
 set(BEN_SHELL_TEST_HOME ${CMAKE_CURRENT_BINARY_DIR}/test-home)
