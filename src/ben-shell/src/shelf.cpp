@@ -157,6 +157,59 @@ std::size_t ShelfOutputFilter::take_cursor_queries()
     return std::exchange(cursor_queries_, 0);
 }
 
+ScreenMotion ShelfOutputFilter::take_motion()
+{
+    const ScreenMotion motion = motion_;
+    motion_ = ScreenMotion{.widest = column_};
+    return motion;
+}
+
+void ShelfOutputFilter::clear_motion()
+{
+    motion_ = ScreenMotion{.cleared = true, .widest = column_};
+}
+
+void ShelfOutputFilter::move_down(int rows)
+{
+    if (!alternate_screen_)
+    {
+        motion_.end += rows;
+        motion_.lowest = std::max(motion_.lowest, motion_.end);
+    }
+}
+
+void ShelfOutputFilter::follow_text(std::string_view text)
+{
+    if (alternate_screen_)
+    {
+        return;
+    }
+    for (const char byte : text)
+    {
+        switch (byte)
+        {
+            case '\n':
+            case '\v':
+            case '\f':
+                move_down(1);
+                break;
+            case '\r':
+                column_ = 0;
+                break;
+            case '\b':
+                column_ -= column_ > 0 ? 1 : 0;
+                break;
+            case '\t':
+                column_ += 8 - column_ % 8;
+                break;
+            default:
+                column_ += static_cast<unsigned char>(byte) >= 0x20 && byte != '\x7f' ? 1 : 0;
+                break;
+        }
+        motion_.widest = std::max(motion_.widest, column_);
+    }
+}
+
 std::string ShelfOutputFilter::filter(std::string_view output)
 {
     std::string out;
@@ -170,6 +223,7 @@ std::string ShelfOutputFilter::filter(std::string_view output)
             // Plain text passes in runs, up to the next byte the filter follows.
             const std::size_t next = std::min(output.find_first_of(kFollowed, index), output.size());
             out.append(output.substr(index, next - index));
+            follow_text(output.substr(index, next - index));
             if (next == output.size())
             {
                 break;
@@ -227,6 +281,8 @@ std::string ShelfOutputFilter::filter(std::string_view output)
                     {
                         // RIS: everything is reset, the scrolling region and the screen too.
                         erased_ = true;
+                        clear_motion();
+                        column_ = 0;
                         alternate_screen_ = false;
                         origin_mode_ = false;
                         attributes_.clear();
@@ -241,6 +297,15 @@ std::string ShelfOutputFilter::filter(std::string_view output)
                     }
                     else
                     {
+                        // IND and NEL move down; RI may scroll the screen, and DECRC goes anywhere.
+                        if (byte == 'D' || byte == 'E')
+                        {
+                            move_down(1);
+                        }
+                        else if ((byte == 'M' || byte == '8') && !alternate_screen_)
+                        {
+                            motion_.untracked = true;
+                        }
                         out += pending_;
                     }
                     pending_.clear();
@@ -370,6 +435,52 @@ bool ShelfOutputFilter::control_sequence(std::string_view sequence, std::string&
         (values->front() == 0 || values->front() == 2) && !alternate_screen_)
     {
         erased_ = true;
+    }
+    if (plain && !alternate_screen_)
+    {
+        const int count = static_cast<int>(std::max(1U, std::min(values->empty() ? 1U : values->front(), 9999U)));
+        switch (final_byte)
+        {
+            case 'A':
+            case 'F':
+                move_down(-count);
+                break;
+            case 'B':
+            case 'E':
+                move_down(count);
+                break;
+            case 'C':
+                column_ += static_cast<std::size_t>(count);
+                break;
+            case 'D':
+                column_ -= std::min(column_, static_cast<std::size_t>(count));
+                break;
+            case 'G':
+                column_ = static_cast<std::size_t>(count - 1);
+                break;
+            case 'H':
+            case 'f':
+            case 'd':
+            case 'L':
+            case 'M':
+            case 'S':
+            case 'T':
+                motion_.untracked = true;
+                break;
+            case 'J':
+                if (values->front() == 2 || values->front() == 3)
+                {
+                    clear_motion();
+                }
+                break;
+            default:
+                break;
+        }
+        if (final_byte == 'E' || final_byte == 'F')
+        {
+            column_ = 0;
+        }
+        motion_.widest = std::max(motion_.widest, column_);
     }
     if (private_marker == 0 && intermediates == "!" && final_byte == 'p')
     {
@@ -503,16 +614,27 @@ std::string close_shelf(
     std::uint16_t bash_rows,
     std::uint16_t screen_rows,
     CursorPosition cursor,
-    std::string_view restore)
+    std::string_view restore,
+    std::uint16_t shift)
 {
     std::string out = "\x1b[r";
     if (bash_rows < screen_rows)
     {
         out += cursor_to(bash_rows + 1U, 1) + "\x1b[0m\x1b[J";
     }
-    out += cursor_to(cursor.row, cursor.column) + "\x1b[0m";
+    if (shift > 0)
+    {
+        out += "\x1b[" + std::to_string(shift) + "T";
+    }
+    out += cursor_to(cursor.row + shift, cursor.column) + "\x1b[0m";
     out += restore;
     return out;
+}
+
+std::string shelf_take_blank_rows(std::uint16_t rows)
+{
+    // DL at the top row: unlike a scroll, the deleted lines do not go to scrollback.
+    return "\x1b[r\x1b[0m\x1b[H\x1b[" + std::to_string(rows) + "M";
 }
 
 std::string shelf_exit_reset(std::uint16_t bash_rows)
@@ -655,6 +777,7 @@ ShelfStep Shelf::output(std::string_view output, const ShelfContext& context)
         return step;
     }
     step.screen = filter_.filter(output);
+    follow(filter_.take_motion());
     bash_queries_ += filter_.take_cursor_queries();
     if (filter_.take_erased() && open_)
     {
@@ -679,14 +802,58 @@ ShelfStep Shelf::output(std::string_view output, const ShelfContext& context)
     return step;
 }
 
-void Shelf::close(ShelfStep& step, std::optional<CursorPosition> cursor)
+void Shelf::follow(const ScreenMotion& motion)
+{
+    if (motion.cleared)
+    {
+        displaced_ = 0;
+        filler_ = 0;
+        slack_ = open_ ? open_->bash_rows - 1 : 0;
+    }
+    if (open_)
+    {
+        if (motion.lowest > slack_)
+        {
+            displaced_ = std::min(displaced_ + motion.lowest - slack_, size_.rows - open_->bash_rows);
+            slack_ = motion.lowest - motion.end;
+        }
+        else
+        {
+            slack_ -= motion.end;
+        }
+    }
+    else if (filler_ > 0)
+    {
+        // Anything that may have scrolled the screen: the rows at the top are no longer sure
+        // to be blank, and are then left alone.
+        if (motion.untracked || motion.lowest > filler_slack_ || motion.widest >= size_.columns)
+        {
+            filler_ = 0;
+        }
+        filler_slack_ -= motion.end;
+    }
+}
+
+void Shelf::close(ShelfStep& step, std::optional<CursorPosition> cursor, bool at_prompt)
 {
     if (open_)
     {
         if (cursor)
         {
-            step.screen += close_shelf(open_->bash_rows, size_.rows, *cursor, filter_.restore_state());
+            // The content goes back down only when the user closes the shelf, with the prompt
+            // at the bottom of bash's rows: otherwise the screen was not full.
+            int shift = 0;
+            if (!wanted_ && at_prompt && cursor->row >= open_->bash_rows && cursor->row <= size_.rows)
+            {
+                shift = std::min(displaced_, size_.rows - cursor->row);
+            }
+            step.screen += close_shelf(
+                open_->bash_rows, size_.rows, *cursor, filter_.restore_state(), static_cast<std::uint16_t>(shift));
+            filler_ = shift;
+            filler_slack_ = size_.rows - cursor->row - shift;
+            filter_.set_column(cursor->column - 1U);
         }
+        displaced_ = 0;
         open_.reset();
         filter_.set_bash_rows(std::nullopt);
     }
@@ -716,19 +883,31 @@ void Shelf::complete(ShelfStep& step, std::optional<CursorPosition> cursor, cons
     {
         answered_ = true;
         redraw_wanted_ = false;
-        close(step, cursor);
+        close(step, cursor, context.at_prompt);
     }
     else
     {
         answered_ = true;
+        CursorPosition place = *cursor;
+        if (filler_ > 0 && place.row > layout->bash_rows)
+        {
+            // The blank rows the last close left go, rather than into scrollback.
+            const int rows = std::min(filler_, place.row - layout->bash_rows);
+            step.screen += shelf_take_blank_rows(static_cast<std::uint16_t>(rows));
+            place.row = static_cast<std::uint16_t>(place.row - rows);
+            displaced_ += rows;
+        }
+        filler_ = 0;
+        displaced_ += std::max(0, place.row - layout->bash_rows);
+        slack_ = std::max(0, layout->bash_rows - place.row);
         if (resized_ && context.at_prompt && cursor->row < layout->bash_rows)
         {
-            step.screen += shelf_clear_below(*cursor);
+            step.screen += shelf_clear_below(place);
         }
         // While a command runs, the next prompt clears what it left (ARCHITECTURE.md).
         resized_ = resized_ && !context.at_prompt;
         step.screen += draw_shelf(
-            *layout, size_.rows, shelf_placeholder(*layout, size_.columns, utf8_), *cursor, filter_.restore_state());
+            *layout, size_.rows, shelf_placeholder(*layout, size_.columns, utf8_), place, filter_.restore_state());
         open_ = layout;
         filter_.set_bash_rows(layout->bash_rows);
         redraw_wanted_ = false;
@@ -755,6 +934,9 @@ ShelfStep Shelf::check(const ShelfContext& context)
     if (context.size != size_)
     {
         size_ = context.size;
+        // The terminal moves its lines itself, so what was pushed or left blank is not known.
+        displaced_ = 0;
+        filler_ = 0;
         const std::optional<ShelfLayout> layout = target();
         if (open_ && layout)
         {
