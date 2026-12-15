@@ -101,7 +101,7 @@ Revised 2026-12-14 (D-45, D-48, D-49, D-52) for the Session History milestone. P
 | HIST-15 | The submitted line is reported through the keys that run the line: Enter and Ctrl+J in every keymap, and Ctrl+O in emacs mode, each only where it has readline's default binding. A key the user has bound is left alone, and executions run with it are recorded from Bash's history alone, where that is reliable. The execution-key safeguards of D-28 are unchanged. |
 | HIST-16 | The line report is sent only while Bash reads a command line at its own prompt, never from a program that uses readline (such as `read -e`), and only through Ben's authenticated channel, so the session token and the line never reach redirected output, a file or another program (SEC-14). This includes the first prompt of a session. |
 | HIST-17 | Output is retained as text: standard output and standard error merged, sanitized (HIST-9), and without alternate-screen content. An execution's output over its limit keeps about its first quarter and its last three quarters, cut at a UTF-8 character boundary, and at a line boundary when one lies within 1 KiB of the cut (D-49). Output is held in bounded buffers while captured and written once, when the execution ends, never per chunk. |
-| HIST-18 | Each execution's output is one of: none produced, retained whole, truncated, evicted, or not attributable. Output that may come from a background job is marked as uncertain, never presented as the command's own. |
+| HIST-18 | Each execution's output is one of: none produced, retained whole, truncated, evicted, or not attributable. Output that may come from a background job is marked as uncertain, never presented as the command's own: attribution is `Certain` only when no background or asynchronous output could have contributed (D-57). |
 | HIST-19 | When several lines are pasted and run together, Bash reports one prompt for them: each execution but the last is recorded with its exit status unknown. |
 | HIST-20 | The database is never written to a file, and SQLite's `secure_delete` is on, so evicted and deleted rows are overwritten in memory. Ben captures no environment variables (D-52). |
 
@@ -120,7 +120,7 @@ Decided 2026-12-14 (D-46, D-47). Planned: P2 (storage), P3 (recording) and P4 (r
 | AIH-7 | Recall shows each distinct request once, at its most recent occurrence, newest first. Two requests are the same only when they are exactly equal: case, punctuation and whitespace all count. |
 | AIH-8 | The AI shortcut on a recalled request submits it as a new request, classified first (CLS-1). |
 | AIH-9 | Any edit of a recalled request ends recall and keeps the text on the line. Nothing is submitted automatically. |
-| AIH-10 | Enter during recall does nothing: the line is neither run nor submitted. Ben may show a reminder that the AI shortcut submits it. |
+| AIH-10 | Enter, Ctrl+J and, in emacs mode, Ctrl+O during recall do nothing: the line is neither run nor submitted, and a brief reminder beneath the prompt names the AI shortcut, for example `Press Ctrl+] to ask Ben` (D-54). In emacs mode Esc ends recall and restores the line that existed before it began; in vi modes Esc keeps its meaning. |
 | AIH-11 | Recall keeps Bash's Up and Down history, suggestion cycling and placement unchanged, and works in emacs and vi keymaps, under `tmux` and across resizes. Input is never discarded silently. Terminals that take Ctrl+Up and Ctrl+Down, such as the VS Code integrated terminal, cannot browse; this is documented. |
 | AIH-12 | A recalled request reaches the line through the same validated, acknowledged placement as a suggestion (SH-7, SUG-9). It is never added to Bash's history. |
 
@@ -196,7 +196,7 @@ Decided 2026-12-14 (D-51). Planned: P7. **The interaction design (the keys, the 
 | ID | Requirement |
 |---|---|
 | TRB-1 | For a `session_troubleshooting_with_history` request, Ben selects relevant recent executions from Execution History deterministically, with no AI involved, and prepares a context of at most 64 KiB. |
-| TRB-2 | The selection follows documented rules and depends only on the history and the request. It marks truncated, evicted, not attributable and full-screen output as such (HIST-18). |
+| TRB-2 | The selection follows documented, relevance-aware rules and depends only on the history and the request, with no AI call: executions related to the question first, relevant failures before successes, useful surrounding executions where appropriate, and recent executions when relevance cannot be established (D-56). An unrelated failure is not included automatically. User and host names are never included. Truncated, evicted, not attributable and full-screen output is marked as such (HIST-18). |
 | TRB-3 | When the history holds too little to help, Ben says so and sends no history. |
 | TRB-4 | Before anything is sent, Ben shows exactly the text that would be sent with the request, and offers three actions: Send, Review and Cancel. |
 | TRB-5 | Send sends the shown context with the request and the machine fingerprint, for that one request. Without Send, no Execution History leaves Ben: nothing is sent by default, after a timeout, or by any other key. |

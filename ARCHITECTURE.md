@@ -762,21 +762,22 @@ The worker does one step at a time and the core decides the next one, because on
 - **Start.** The AI shortcut, recognized whole at the prompt outside a paste, reaches bash's ask handler as today. With `READLINE_LINE` exactly empty, the handler answers that the line is empty instead of sending a request, and the core starts recall by placing the newest request through the acknowledged `place`, conditional on the line still being empty (SUG-9).
 - **Browsing.** Ctrl+Up and Ctrl+Down place the next older or newer request, each conditional on the line still being exactly the one shown, as cycling is (D-40). Ctrl+Down on the newest places the empty line and ends recall.
 - **Leaving.** Cursor movement keeps recall; any other forwarded key ends it, keeping the text, as an edit ends suggestion mode (SUG-5). The AI shortcut submits the line as a new request.
-- **Enter.** Discarded during recall, with a reminder beneath the prompt (D-54). **Proposed (D-54):** the other execution keys of D-28 (Ctrl+J, and Ctrl+O in emacs) are treated as Enter, so no key runs a recalled request.
-- **Proposed (D-54):** Esc in emacs mode ends recall and restores the empty line; in vi modes it keeps its meaning.
+- **Execution keys (D-54).** Enter, Ctrl+J and, in emacs, Ctrl+O are discarded during recall, as D-28 treats them, with a reminder beneath the prompt naming the AI shortcut (`Press Ctrl+] to ask Ben`).
+- **Esc (D-54).** In emacs mode Esc ends recall and restores the line that existed before recall began, which is empty; nothing typed is lost. In vi modes Esc keeps its meaning.
 - Recalled text is placed as a `CommandLine`, so a stored request that is not one (it was refused at submission) is skipped. Nothing is added to Bash's history.
 
 ### RequestClassifier (D-50)
 
 - A class in `ben-ai` that holds a reference to the session's `Provider` and asks it for a classification through a new `Provider` method beside `generate_commands`, so `AnthropicProvider`'s transport, key, model, streaming and stop are reused, and a recording fake can stand in for tests.
 - The request type holds only the line. The structured-outputs schema is an object with one required property, `classification`, an enum of the three names, and no other properties. Ben's own parser accepts exactly that, and maps the name to `enum class RequestKind { CommandAssistance, SessionTroubleshooting, SessionTroubleshootingWithHistory }`. Anything else is a failure naming the rule it broke, never quoting the reply (as AIR-5).
-- **Proposed (D-55):** a fixed instruction text with one example per class; at most 64 reply tokens; the local stand-in answers `command_assistance`.
+- **Decided (D-55):** a fixed instruction text with one example per class; at most 64 reply tokens; the local stand-in answers `command_assistance`; strict validation of the three values.
+- **Ben Setup (D-53):** once the classifier exists, Setup tests the model with a classification request of a fixed text, and `Provider::reply` is removed.
 
 ### Troubleshooting (D-51)
 
 **The interaction design (the keys for Send, Review and Cancel, the preview of what will be sent, Review's editor and its integration, and how an explanation is shown) is presented for approval before P7 is implemented.** What is decided:
 
-- Selection is deterministic and bounded: no agent, at most 64 KiB, documented rules (D-56). With too little history, Ben says so and sends none.
+- Selection is deterministic, bounded and relevance-aware (D-56), with no AI call: executions related to the question first, relevant failures before successes, useful surrounding executions where appropriate, recent executions when relevance cannot be established, at most 64 KiB. An unrelated failure is not included automatically. User and host names are never in the prepared context. With too little history, Ben says so and sends none.
 - What is shown is exactly what is sent. Review works on a copy; the stored history never changes.
 - The reply is `{ explanation, commands: [{ command, description }] }` with zero to three commands (AIR-8). Commands go through `CommandLine` and are offered as suggestions; none is executed.
 - No automatic retries; one Send, one request.
@@ -1311,9 +1312,9 @@ Context submissions and placements do not need their own timeline entries. A sub
 | `ai_response` | `id`, `uid`, `message_id` (unique), `text`, `created_at`. No `response_type` or `recommended_command`. |
 | `ai_suggestion` | `id`, `response_id`, `position` (1 to 3, unique per response), `command`, `description`, `placeable`. |
 | `bash_execution` | `id`, `uid`, `interaction_id` (unique), `command`, `working_directory`, `final_working_directory`, `user_name`, `host_name`, `started_at`, `completed_at`, `exit_code`, `pipe_status`, `used_full_screen`, `output_evicted`. No `originating_message_id`, and its index is dropped. |
-| `bash_output` | As today (`output`, `is_truncated`, `original_size`, `retained_size`), plus **Proposed** `attribution` (`Certain`, `Uncertain`, `Unattributable`) for HIST-18. |
+| `bash_output` | As today (`output`, `is_truncated`, `original_size`, `retained_size`), plus `attribution` (`Certain`, `Uncertain`, `Unattributable`) for HIST-18, used conservatively (D-57). |
 
-`ChatStatus` and `ResponseType` are removed. Eviction deletes the timeline entry, so the cascades remove the rest; embeddings are deleted explicitly. User and host names are stored for the user's own view; whether a prepared context includes them is D-56.
+`ChatStatus` and `ResponseType` are removed. Eviction deletes the timeline entry, so the cascades remove the rest; embeddings are deleted explicitly. User and host names are stored for the user's own view and never put in a prepared context (D-56).
 
 ### Data model changes
 
