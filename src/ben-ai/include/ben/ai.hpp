@@ -1,10 +1,10 @@
 // Ben's side of its AI requests (ARCHITECTURE.md, "AI Integration").
 //
 // This holds the `Provider` interface and `LocalStandIn`, a provider that answers locally,
-// with the types of its two kinds of request: command generation from the Bash line
-// (`CommandRequest`, D-35), and Ben Setup's model test (`ChatRequest`, until P6, D-53).
-// `AnthropicProvider`, which sends the question to Anthropic's Messages API, is in
-// anthropic.hpp.
+// with the types of its two kinds of request: the classification of a request made with the
+// AI shortcut (`ClassificationRequest`, D-50), and command generation from the Bash line
+// (`CommandRequest`, D-35). `RequestClassifier` asks for the first. `AnthropicProvider`,
+// which sends both to Anthropic's Messages API, is in anthropic.hpp.
 //
 // This library must not depend on `ben-shell` or `ben-data`, so it cannot reach captured
 // shell context except through what its callers pass in. The build enforces this: the
@@ -107,53 +107,43 @@ struct Anthropic
 // alternative.
 using ReplySource = std::variant<reply_source::LocalStandIn, reply_source::Anthropic>;
 
-// One command the reply offers, with a short label saying what it does.
-struct CommandChoice
+// What a request made with the AI shortcut asks for (CLS-1).
+enum class RequestKind
 {
-    std::string label;
-    std::string command;
-
-    bool operator==(const CommandChoice&) const = default;
+    // A command for a task, or a command fixed or completed.
+    CommandAssistance,
+    // Help with a problem, answerable without the session's history.
+    SessionTroubleshooting,
+    // Help with something that happened in this session, which needs its history.
+    SessionTroubleshootingWithHistory,
 };
 
-// A question for the provider: exactly the text submitted, and nothing else. There is no
-// field for shell history, the working directory, the command line, the environment or
-// earlier questions, so a request cannot carry any of them. Kept only for Ben Setup's model
-// test until the RequestClassifier replaces it (D-53).
-class ChatRequest
+// The name the classification reply uses for `kind`: `command_assistance`,
+// `session_troubleshooting` or `session_troubleshooting_with_history`.
+[[nodiscard]] std::string_view to_string(RequestKind kind);
+
+// A request to classify, made with the AI shortcut: the Bash line exactly as the user
+// submitted it, and nothing else (CLS-2). It has no field for the fingerprint, history,
+// output, working directory, environment or an earlier request, so none can travel with it.
+// The provider adds only its fixed classification instructions.
+class ClassificationRequest
 {
 public:
-    explicit ChatRequest(std::string message) : message_(std::move(message))
+    explicit ClassificationRequest(std::string line) : line_(std::move(line))
     {
     }
 
-    [[nodiscard]] const std::string& message() const noexcept
+    // The submitted line, as typed.
+    [[nodiscard]] const std::string& line() const noexcept
     {
-        return message_;
+        return line_;
     }
 
-    bool operator==(const ChatRequest&) const = default;
+    bool operator==(const ClassificationRequest&) const = default;
 
 private:
-    std::string message_;
+    std::string line_;
 };
-
-// The provider's answer: an explanation, and the commands it offers, kept apart (AIR-1,
-// AIR-3). A command written in the explanation is only text; only `choices` can ever be
-// placed. All of it is untrusted: callers validate the commands and sanitize everything
-// before showing it.
-struct Reply
-{
-    ReplySource source;
-    std::string text;
-    std::vector<CommandChoice> choices;
-
-    bool operator==(const Reply&) const = default;
-};
-
-// The most choices a reply may offer, each with a number key from 1. Further choices are
-// dropped, whatever the model returns.
-inline constexpr std::size_t kMaxChoices = 3;
 
 // A request for commands, made with the AI shortcut: the Bash line exactly as the user
 // submitted it, and the machine fingerprint (ASK-3, FP-1). It has no field for anything
@@ -248,14 +238,15 @@ struct ProviderError
     bool operator==(const ProviderError&) const = default;
 };
 
-// A reply, or why there is none.
-using ReplyResult = std::expected<Reply, ProviderError>;
+// The request's classification, or why there is none. A reply that is not exactly one of the
+// three classifications, or was refused or cut off, is an error (CLS-4).
+using ClassificationResult = std::expected<RequestKind, ProviderError>;
 
 // A command-generation reply, or why there is none. A reply that breaks the schema, was
 // refused or was cut off is an error: it offers nothing.
 using CommandReplyResult = std::expected<CommandReply, ProviderError>;
 
-// Answers one request. `reply` and `generate_commands` may block, so callers run them on a
+// Answers one request. `classify` and `generate_commands` may block, so callers run them on a
 // worker thread, never on the thread that owns the terminal. Implementations must be safe
 // to call from several threads at once.
 class Provider
@@ -266,8 +257,10 @@ public:
     // Who answers this provider's requests, and so where a question goes.
     [[nodiscard]] virtual ReplySource source() const = 0;
 
-    // Answers a question: Ben Setup's model test, until the RequestClassifier replaces it (D-53).
-    [[nodiscard]] virtual ReplyResult reply(ChatRequest request) const = 0;
+    // Classifies the request on the Bash line (D-50). Stateless: the request is all that is
+    // sent, with the provider's fixed instructions. `stop` cancels it as it does
+    // `generate_commands`.
+    [[nodiscard]] virtual ClassificationResult classify(ClassificationRequest request, std::stop_token stop) const = 0;
 
     // Recommends commands for the request on the Bash line (D-35). Stateless: the request is
     // all that is sent, with the provider's fixed instructions. Nothing is run or placed here.
@@ -281,10 +274,9 @@ protected:
     Provider& operator=(const Provider&) = default;
 };
 
-// Answers locally, after a short pause so the wait is visible. A question gets an answer
-// that repeats it and says how many earlier questions the request carried; a command
-// request gets two fixed commands. It stands in for the real provider for testing, and
-// sends nothing.
+// Answers locally: every request is `command_assistance` (D-55), at once, and a command
+// request gets two fixed commands after a short pause, so the wait is visible. It stands in
+// for the real provider for testing, and sends nothing.
 class LocalStandIn final : public Provider
 {
 public:
@@ -294,11 +286,31 @@ public:
     }
 
     [[nodiscard]] ReplySource source() const override;
-    [[nodiscard]] ReplyResult reply(ChatRequest request) const override;
+    // `command_assistance`, unless `stop` was already requested.
+    [[nodiscard]] ClassificationResult classify(ClassificationRequest request, std::stop_token stop) const override;
     // Waits for `delay`, or until `stop`, before answering.
     [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const override;
 
     std::chrono::milliseconds delay{std::chrono::seconds{1}};
+};
+
+// Classifies the requests made with the AI shortcut (CLS, D-50), through the session's
+// provider, so its key, model, transport and `stop` are the ones command generation uses
+// (CLS-3). It has no access to either history or the shell (CLS-7): only the line it is
+// given is sent. The provider is borrowed, and must outlive the classifier.
+class RequestClassifier
+{
+public:
+    explicit RequestClassifier(const Provider& provider) : provider_(&provider)
+    {
+    }
+
+    // The classification of `line`, sent as typed. A blank line is refused, with nothing
+    // sent. Blocks like the provider's `classify`; nothing is retried.
+    [[nodiscard]] ClassificationResult classify(std::string line, std::stop_token stop) const;
+
+private:
+    const Provider* provider_;
 };
 
 } // namespace ben::ai

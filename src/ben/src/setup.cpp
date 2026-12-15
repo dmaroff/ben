@@ -571,18 +571,12 @@ Verification verify_until_cancelled(const ben::ai::ApiKey& key, const std::strin
 
 Verification verify_until_cancelled(ben::ai::AnthropicProvider& provider)
 {
-    std::optional<ben::ai::ReplyResult> reply;
+    std::optional<ben::ai::ClassificationResult> reply;
     const std::expected<std::optional<Interrupted>, std::string> waited = run_until_cancelled(
         [&provider, &reply](std::stop_token stop)
         {
-            // Runs at once if the stop came first, so nothing is sent then.
-            const std::stop_callback stop_provider(
-                stop,
-                [&provider]
-                {
-                    provider.stop();
-                });
-            reply = provider.reply(ben::ai::ChatRequest(std::string(kTestQuestion)));
+            // Nothing is sent if the stop came first.
+            reply = ben::ai::RequestClassifier(provider).classify(std::string(kTestRequest), std::move(stop));
         });
     if (!waited)
     {

@@ -173,6 +173,13 @@ struct OutputClosed
 {
 };
 
+// The classification of the AI shortcut's request `id`, from the core's ask worker (CLS-1).
+struct Classified
+{
+    std::uint64_t id = 0;
+    ai::ClassificationResult result;
+};
+
 // The provider's answer to the AI shortcut's request `id`, from the core's ask worker.
 struct CommandReply
 {
@@ -189,7 +196,13 @@ struct ModelsListed
 
 } // namespace event
 
-using Event = std::variant<event::Input, event::Output, event::OutputClosed, event::CommandReply, event::ModelsListed>;
+using Event = std::variant<
+    event::Input,
+    event::Output,
+    event::OutputClosed,
+    event::Classified,
+    event::CommandReply,
+    event::ModelsListed>;
 using EventQueue = Queue<Event>;
 
 // Starts the thread that reads the keyboard `keyboard` and sends what it reads to `events`.
@@ -443,6 +456,12 @@ public:
         return ask_outcome_;
     }
 
+    // The classification of the last request that was classified, for tests.
+    [[nodiscard]] std::optional<ai::RequestKind> classification() const
+    {
+        return classification_;
+    }
+
     // Whether an AI shortcut request is waiting for its reply.
     [[nodiscard]] bool asking() const
     {
@@ -495,9 +514,15 @@ private:
     // Ends a hold: starts the request or opens the dialog, or rings the bell for discarded
     // bytes.
     [[nodiscard]] std::expected<void, IoError> resolve(readline::Resolution resolution);
-    // Checks the line bash confirmed for the AI shortcut and, if it may be sent, sends it to
-    // the provider on the ask worker. Otherwise rings the bell.
+    // Checks the line bash confirmed for the AI shortcut and, if it may be sent, starts its
+    // classification on the ask worker (CLS-1). Otherwise rings the bell.
     [[nodiscard]] std::expected<void, IoError> start_ask(const std::string& line);
+    // Records the pending request's classification and starts its answer; on a failure,
+    // removes the thinking line, rings the bell and shows why, with the line unchanged
+    // (CLS-5). A classification for a cancelled request only ends its worker.
+    [[nodiscard]] std::expected<void, IoError> handle_classified(event::Classified classified);
+    // Starts command generation for the pending request on the ask worker.
+    [[nodiscard]] std::expected<void, IoError> start_answer();
     // Cancels the pending AI shortcut request at once: asks its worker to stop, sets it aside,
     // and removes the thinking line. Keys reach bash again.
     [[nodiscard]] std::expected<void, IoError> cancel_ask();
@@ -612,6 +637,8 @@ private:
     // The session's AI History, and the pending request's id in it (AIH-1).
     std::optional<SessionHistory> history_;
     std::optional<std::int64_t> pending_message_;
+    // The last classification received, for tests.
+    std::optional<ai::RequestKind> classification_;
     // Records how the pending request ended, once.
     void record_request_end(const RequestEnd& end);
     // The model dialog's settings and what it may change, and the dialog while it is shown.

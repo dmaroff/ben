@@ -7,7 +7,6 @@
 #include <initializer_list>
 #include <mutex>
 #include <ostream>
-#include <thread>
 
 namespace ben::ai
 {
@@ -160,24 +159,44 @@ std::ostream& operator<<(std::ostream& stream, const ApiKey& /*key*/)
     return stream << "ApiKey(hidden)";
 }
 
+std::string_view to_string(RequestKind kind)
+{
+    switch (kind)
+    {
+        case RequestKind::CommandAssistance:
+            return "command_assistance";
+        case RequestKind::SessionTroubleshooting:
+            return "session_troubleshooting";
+        case RequestKind::SessionTroubleshootingWithHistory:
+            return "session_troubleshooting_with_history";
+    }
+    return "unknown";
+}
+
+ClassificationResult RequestClassifier::classify(std::string line, std::stop_token stop) const
+{
+    // There is nothing to classify, and an empty text block is refused by the API.
+    if (trim(line).empty())
+    {
+        return std::unexpected(ProviderError{.message = "there is no request on the line; nothing was sent"});
+    }
+    return provider_->classify(ClassificationRequest(std::move(line)), std::move(stop));
+}
+
 ReplySource LocalStandIn::source() const
 {
     return reply_source::LocalStandIn{};
 }
 
-ReplyResult LocalStandIn::reply(ChatRequest request) const
+ClassificationResult LocalStandIn::classify(ClassificationRequest /*request*/, std::stop_token stop) const
 {
-    std::this_thread::sleep_for(delay);
-    // Two fixed choices, so the chooser can be tried without the API.
-    return Reply{
-        .source = reply_source::LocalStandIn{},
-        .text = "You asked: " + request.message(),
-        .choices =
-            {
-                {.label = "Show the current directory", .command = "pwd"},
-                {.label = "List files, including hidden ones", .command = "ls -la"},
-            },
-    };
+    if (stop.stop_requested())
+    {
+        return std::unexpected(ProviderError{.message = "the request was stopped"});
+    }
+    // Every request is answered as command assistance (D-55), so the inline flow works
+    // without the API.
+    return RequestKind::CommandAssistance;
 }
 
 CommandReplyResult LocalStandIn::generate_commands(CommandRequest /*request*/, std::stop_token stop) const

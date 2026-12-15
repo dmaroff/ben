@@ -27,7 +27,7 @@ The AI helps you build commands. It is an advisor, not an operator. Ben's own sc
 - **Commands that fit your system.** Ben tells the AI a few facts about your machine, such as your Linux distribution and Bash version, so it suggests commands that work there. See [Your Data Stays Yours](#your-data-stays-yours).
 - **One request at a time.** Each request stands on its own: Ben does not hold a conversation.
 
-Planned next, in the Session History milestone: press `Ctrl+]` on an empty line to bring back your earlier requests, and ask why a command failed, with Ben offering your recent commands and their output only once you have seen exactly what would be sent and chosen to send it. Scripts for bigger jobs are deferred. Each has to fit the same principle: Bash comes first.
+In progress, in the Session History milestone: `Ctrl+]` on an empty line brings back your earlier requests (available now), and next you will be able to ask why a command failed, with Ben offering your recent commands and their output only once you have seen exactly what would be sent and chosen to send it. Scripts for bigger jobs are deferred. Each has to fit the same principle: Bash comes first.
 
 ## Your Data Stays Yours
 
@@ -43,6 +43,8 @@ When you press the AI shortcut (`Ctrl+]` unless you chose another key), Ben send
    | Kernel version | `6.8.0-48-generic` |
    | CPU architecture | `x86_64` |
    | Bash version | `5.3.9(1)-release` |
+
+Ben asks in two steps. First it sends only the line you typed, with Ben's instructions for telling what kind of request it is: a request for a command, or for help with a problem. Then it sends the line and the description of your system, to answer it. For now every request is answered with commands.
 
 Pressing the AI shortcut is your permission to send those two things, for that one request. Nothing else goes with them: not your user name, host name or IP address, not your environment variables, working directory or files, not your command history or output, and not your earlier requests or Ben's earlier answers. Ben reads the system description from the operating system itself, and the Bash version from the Bash running in your session, without running other programs.
 
@@ -106,7 +108,7 @@ You need an Anthropic API key. Run `ben` in a terminal (`build/src/ben/ben` duri
 1. **Choose an AI provider.** Anthropic is the only provider offered for now.
 2. **API key.** Type your key at a prompt that does not show what you type. If a key is already saved, you can keep it or enter a new one.
 3. **Choose a model.** Ben asks Anthropic which models your key may use and lists those Ben can work with, grouped by family (Fable, Mythos, Opus, Sonnet, Haiku, then any others), newest version first within each family. The cheapest is highlighted, or your saved model if you have one. Models Ben has no price for are marked `(price unknown)`. Prices are not shown.
-4. **Testing selected model...** Ben sends one short test question to the model. If the test fails, Ben tells you why and lets you try again, choose another model, enter another key, or cancel.
+4. **Testing selected model...** Ben sends one short fixed test request to the model (`list the files in this directory`), which it classifies as it does every request, with no description of your system. If the test fails, Ben tells you why and lets you try again, choose another model, enter another key, or cancel.
 
 Use Up and Down to move, Enter to choose, and Esc to go back a step. At the key prompt, Enter with nothing typed goes back. `Ctrl+C` cancels setup at any point, even while Ben waits for Anthropic.
 

@@ -237,14 +237,14 @@ TEST(CommandGeneration, EachRequestStandsAlone)
     EXPECT_EQ(second.find("largest first"), std::string::npos);
     EXPECT_EQ(json::parse(second)["messages"].size(), 1U);
 
-    // A Chat question in between adds nothing either.
-    Sent chat_sent;
+    // A classification in between adds nothing either.
+    Sent classify_sent;
     const AnthropicProvider shared =
-        provider_with(chat_sent, ok(reply_stream(R"({"explanation": "x", "choices": []})")));
-    ASSERT_TRUE(shared.reply(ben::ai::ChatRequest("a chat question")).has_value());
+        provider_with(classify_sent, ok(reply_stream(R"({"classification": "command_assistance"})")));
+    ASSERT_TRUE(shared.classify(ben::ai::ClassificationRequest("a classified request"), {}).has_value());
     static_cast<void>(generate(shared, "a command request"));
-    ASSERT_EQ(chat_sent.requests.size(), 2U);
-    EXPECT_EQ(chat_sent.requests[1].body.find("a chat question"), std::string::npos);
+    ASSERT_EQ(classify_sent.requests.size(), 2U);
+    EXPECT_EQ(classify_sent.requests[1].body.find("a classified request"), std::string::npos);
 }
 
 TEST(CommandGeneration, ABlankLineSendsNothing)

@@ -108,6 +108,31 @@ std::optional<std::int64_t> SessionHistory::request_submitted(std::string_view r
     return *id;
 }
 
+void SessionHistory::request_classified(std::int64_t id, ai::RequestKind kind)
+{
+    if (stopped_)
+    {
+        return;
+    }
+    models::RequestClassification classification = models::RequestClassification::CommandAssistance;
+    switch (kind)
+    {
+        case ai::RequestKind::CommandAssistance:
+            classification = models::RequestClassification::CommandAssistance;
+            break;
+        case ai::RequestKind::SessionTroubleshooting:
+            classification = models::RequestClassification::SessionTroubleshooting;
+            break;
+        case ai::RequestKind::SessionTroubleshootingWithHistory:
+            classification = models::RequestClassification::SessionTroubleshootingWithHistory;
+            break;
+    }
+    if (!data::message_repository::set_classification(database_, id, classification))
+    {
+        stopped_ = true;
+    }
+}
+
 void SessionHistory::request_ended(std::int64_t id, const RequestEnd& end)
 {
     if (stopped_)

@@ -351,7 +351,8 @@ public:
         return ai::reply_source::LocalStandIn{};
     }
 
-    [[nodiscard]] ai::ReplyResult reply(ai::ChatRequest /*request*/) const override
+    [[nodiscard]] ai::ClassificationResult classify(ai::ClassificationRequest /*request*/, std::stop_token /*stop*/)
+        const override
     {
         return std::unexpected(ai::ProviderError{.message = "not used"});
     }
@@ -401,6 +402,8 @@ struct RecordedRequest
     std::optional<std::string> text;
     // Each suggestion: its command, its description and whether it was placeable.
     std::vector<std::tuple<std::string, std::string, bool>> suggestions;
+    // The classification, once known.
+    std::optional<std::string> classification{};
 
     bool operator==(const RecordedRequest&) const = default;
 };
@@ -413,7 +416,7 @@ std::vector<RecordedRequest> read_recorded(SessionHistory& history)
         connection
             .prepare(
                 "SELECT m.id, m.request, m.status, m.provider, m.model, m.error_message, "
-                "r.id, r.text FROM message m LEFT JOIN ai_response r ON r.message_id = m.id "
+                "r.id, r.text, m.classification FROM message m LEFT JOIN ai_response r ON r.message_id = m.id "
                 "ORDER BY m.id")
             .value();
     std::vector<RecordedRequest> recorded;
@@ -427,6 +430,7 @@ std::vector<RecordedRequest> read_recorded(SessionHistory& history)
             .error_message = messages.column_text(5),
             .text = messages.column_text(7),
             .suggestions = {},
+            .classification = messages.column_text(8),
         };
         ben::data::Statement suggestions =
             connection
@@ -992,10 +996,34 @@ public:
         return ai::reply_source::LocalStandIn{};
     }
 
-    // The AI shortcut's tests never ask Chat anything.
-    [[nodiscard]] ai::ReplyResult reply(ai::ChatRequest /*request*/) const override
+    // Answers with `classification`, at once unless `hold_classification`, then as
+    // `generate_commands` holds (CLS-1).
+    [[nodiscard]] ai::ClassificationResult classify(ai::ClassificationRequest request, std::stop_token stop)
+        const override
     {
-        return std::unexpected(ai::ProviderError{.message = "not used"});
+        std::unique_lock lock(mutex_);
+        classifications_.push_back(std::move(request));
+        changed_.notify_all();
+        if (hold_classification)
+        {
+            changed_.wait_for(
+                lock, stop, support::kWaitLimit,
+                [this]
+                {
+                    return releases_ > 0;
+                });
+            if (releases_ > 0)
+            {
+                --releases_;
+            }
+        }
+        ++classified_;
+        changed_.notify_all();
+        if (stop.stop_requested())
+        {
+            return std::unexpected(ai::ProviderError{.message = "the request was stopped"});
+        }
+        return classification;
     }
 
     [[nodiscard]] ai::CommandReplyResult generate_commands(ai::CommandRequest request, std::stop_token stop)
@@ -1079,6 +1107,40 @@ public:
         return requests_;
     }
 
+    // Waits until `count` classifications have arrived.
+    bool wait_for_classifications(std::size_t count) const
+    {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(
+            lock, support::kWaitLimit,
+            [&]
+            {
+                return classifications_.size() >= count;
+            });
+    }
+
+    // Waits until `count` classifications have returned.
+    bool wait_for_classified(int count) const
+    {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(
+            lock, support::kWaitLimit,
+            [&]
+            {
+                return classified_ >= count;
+            });
+    }
+
+    [[nodiscard]] std::vector<ai::ClassificationRequest> classifications() const
+    {
+        const std::scoped_lock lock(mutex_);
+        return classifications_;
+    }
+
+    // Set before the provider is used.
+    ai::ClassificationResult classification = ai::RequestKind::CommandAssistance;
+    bool hold_classification = false;
+
 private:
     ai::CommandReplyResult result_;
     bool held_;
@@ -1087,6 +1149,8 @@ private:
     // `_any`, to wait for a stop as well.
     mutable std::condition_variable_any changed_;
     mutable std::vector<ai::CommandRequest> requests_;
+    mutable std::vector<ai::ClassificationRequest> classifications_;
+    mutable int classified_ = 0;
     mutable int releases_ = 0;
     mutable int returned_ = 0;
     mutable int stopped_ = 0;
@@ -1414,6 +1478,7 @@ TEST(AskCore, ARequestAndItsSuggestionsAreRecordedInAiHistory)
             .error_message = std::nullopt,
             .text = "",
             .suggestions = {{"ls -lt", "Newest first", true}, {"printf '�[2J'", "Not �[2Jplaceable", false}},
+            .classification = "CommandAssistance",
         }}));
 }
 
@@ -1433,7 +1498,8 @@ TEST(AskCore, FailedAndUnableRequestsAreRecorded)
           .model = "stand-in",
           .error_message = "The request failed: could not reach Anthropic",
           .text = std::nullopt,
-          .suggestions = {}}},
+          .suggestions = {},
+          .classification = "CommandAssistance"}},
         {ai::CommandReply{
              .source = ai::reply_source::LocalStandIn{},
              .outcome = ai::command_reply::Unable{.reason = "Which \x1b[2Jdirectory?"}},
@@ -1443,7 +1509,8 @@ TEST(AskCore, FailedAndUnableRequestsAreRecorded)
           .model = "stand-in",
           .error_message = std::nullopt,
           .text = "Which �[2Jdirectory?",
-          .suggestions = {}}},
+          .suggestions = {},
+          .classification = "CommandAssistance"}},
         {commands_reply({{.command = "ls\nrm", .description = "Two lines"}}),
          {.request = "list files",
           .status = "Failed",
@@ -1451,7 +1518,8 @@ TEST(AskCore, FailedAndUnableRequestsAreRecorded)
           .model = "stand-in",
           .error_message = "No suggested command could be placed: it is split over several lines.",
           .text = "",
-          .suggestions = {{"ls�rm", "Two lines", false}}}},
+          .suggestions = {{"ls�rm", "Two lines", false}},
+          .classification = "CommandAssistance"}},
     };
     for (const Case& test : cases)
     {
@@ -1483,6 +1551,128 @@ TEST(AskCore, ACancelledRequestIsRecordedAndARefusedLineIsNot)
     EXPECT_EQ(core.recorded()[0].request, "show me the largest files");
     EXPECT_EQ(core.recorded()[0].status, "Cancelled");
     EXPECT_EQ(core.recorded()[0].text, std::nullopt);
+}
+
+// CLS-1, CLS-2, CLS-8: every request is classified first, with only the line as typed, and
+// the classification is recorded with it. Until troubleshooting is built (P7), every
+// classification is answered with commands, as before.
+TEST(AskCore, EachRequestIsClassifiedFirstWithOnlyTheLineAndThenAnswered)
+{
+    const std::pair<ai::RequestKind, std::string_view> kinds[] = {
+        {ai::RequestKind::CommandAssistance, "CommandAssistance"},
+        {ai::RequestKind::SessionTroubleshooting, "SessionTroubleshooting"},
+        {ai::RequestKind::SessionTroubleshootingWithHistory, "SessionTroubleshootingWithHistory"},
+    };
+    for (const auto& [kind, stored] : kinds)
+    {
+        CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+        provider.classification = kind;
+        LiveCore core(&provider);
+        ask(core, 1, "why  did it fail?\0"s, "why  did it fail?");
+        ASSERT_TRUE(provider.wait_for_requests(1));
+        acknowledge_placement(core, "why  did it fail?", "ls -lt");
+        core.push(event::OutputClosed{});
+        core.finish();
+
+        ASSERT_EQ(provider.classifications().size(), 1U);
+        EXPECT_EQ(provider.classifications()[0], ai::ClassificationRequest("why  did it fail?"));
+        ASSERT_EQ(provider.requests().size(), 1U);
+        EXPECT_EQ(provider.requests()[0].line(), "why  did it fail?");
+        ASSERT_EQ(core.recorded().size(), 1U);
+        EXPECT_EQ(core.recorded()[0].classification, std::optional<std::string>(stored));
+        EXPECT_EQ(core.recorded()[0].status, "Succeeded");
+    }
+}
+
+// CLS-5: a classification failure keeps the line, sends nothing more, retries nothing, and
+// is recorded as failed with Ben's message. The AI shortcut asks again.
+TEST(AskCore, AClassificationFailureKeepsTheLineAndOnlyTheShortcutAsksAgain)
+{
+    CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    provider.classification = std::unexpected(ai::ProviderError{.message = "Anthropic declined to answer"});
+    LiveCore core(&provider);
+    ask(core, 1, "list files\0"s, "list files");
+    ASSERT_TRUE(core.wait_for("The request could not be classified: Anthropic declined to answer")) << core.shown();
+    ASSERT_TRUE(core.wait_for(kBell));
+    core.watch(300ms);
+    EXPECT_EQ(provider.classifications().size(), 1U) << "nothing is retried";
+    EXPECT_TRUE(provider.requests().empty()) << "no answer without a classification";
+    EXPECT_EQ(core.sent_to_bash().find(readline::kReplaceTrigger), std::string::npos) << "the line is left alone";
+
+    // The shortcut asks again, and this time the classification succeeds.
+    provider.classification = ai::RequestKind::CommandAssistance;
+    ask(core, 2, "list files\0"s, "list files");
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    acknowledge_placement(core, "list files", "ls");
+    core.push(event::OutputClosed{});
+    core.finish();
+
+    EXPECT_EQ(provider.classifications().size(), 2U);
+    ASSERT_EQ(core.recorded().size(), 2U);
+    EXPECT_EQ(
+        core.recorded()[0], (RecordedRequest{
+                                .request = "list files",
+                                .status = "Failed",
+                                .provider = "Local",
+                                .model = "stand-in",
+                                .error_message = "The request could not be classified: Anthropic declined to answer",
+                                .text = std::nullopt,
+                                .suggestions = {},
+                                .classification = std::nullopt,
+                            }));
+    EXPECT_EQ(core.recorded()[1].status, "Succeeded");
+    EXPECT_EQ(core.recorded()[1].classification, std::optional<std::string>("CommandAssistance"));
+}
+
+// CLS-8: Escape cancels while the request is being classified; nothing is answered, and the
+// late classification is ignored.
+TEST(AskCore, EscapeCancelsAClassificationAndItsLateResultIsIgnored)
+{
+    CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    provider.hold_classification = true;
+    LiveCore core(&provider);
+    const std::size_t before = core.shown().size();
+    ask(core, 1, "list files\0"s, "list files");
+    ASSERT_TRUE(provider.wait_for_classifications(1));
+    ASSERT_TRUE(core.wait_for(kThinkingText, before)) << core.shown();
+    core.type("\x1b");
+    ASSERT_TRUE(core.wait_for(kThinkingRemoved)) << core.shown();
+    // Stopped by the cancel, the classification returns, and nothing follows it.
+    ASSERT_TRUE(provider.wait_for_classified(1));
+    core.watch(300ms);
+    EXPECT_TRUE(provider.requests().empty());
+    core.push(event::OutputClosed{});
+    core.finish();
+
+    EXPECT_EQ(core.ask_outcome(), std::optional<AskOutcome>(ask_outcome::Cancelled{}));
+    ASSERT_EQ(core.recorded().size(), 1U);
+    EXPECT_EQ(core.recorded()[0].status, "Cancelled");
+    EXPECT_EQ(core.recorded()[0].classification, std::nullopt);
+}
+
+// CLS-8: the thinking line stays from the classification through the answer, and keys typed
+// meanwhile are discarded.
+TEST(AskCore, KeysAreDiscardedFromTheClassificationThroughTheAnswer)
+{
+    CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    provider.hold_classification = true;
+    LiveCore core(&provider);
+    const std::size_t before = core.shown().size();
+    ask(core, 1, "list files\0"s, "list files");
+    ASSERT_TRUE(provider.wait_for_classifications(1));
+    ASSERT_TRUE(core.wait_for(kThinkingText, before)) << core.shown();
+    static_cast<void>(core.sent_to_bash());
+    core.type("abc\r");
+    provider.release();
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    core.type("def\r");
+    acknowledge_placement(core, "list files", "ls");
+    const std::string sent = core.sent_to_bash();
+    EXPECT_EQ(sent.find("abc"), std::string::npos) << to_hex(sent);
+    EXPECT_EQ(sent.find("def"), std::string::npos) << to_hex(sent);
+    EXPECT_EQ(core.shown().find(kThinkingRemoved, before), std::string::npos) << "one thinking line throughout";
+    core.push(event::OutputClosed{});
+    core.finish();
 }
 
 TEST(AskCore, TheThinkingLineIsShownWhilePendingAndRemovedWhenTheReplyComes)
@@ -2701,12 +2891,14 @@ TEST(SuggestionCore, ANewRequestReplacesTheSuggestions)
 class AskSession
 {
 public:
-    // `history`: requests already in AI History, oldest first.
+    // `history`: requests already in AI History, oldest first. `history_fails`: the
+    // database loses its tables once they are added, so its next use fails.
     explicit AskSession(
         const ai::Provider& provider,
         const std::optional<std::string>& bashrc = std::nullopt,
         AiShortcut shortcut = AiShortcut::CtrlSpace,
-        const std::vector<std::string>& history = {})
+        const std::vector<std::string>& history = {},
+        bool history_fails = false)
         : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(support::make_home(dir_, bashrc))
     {
         enlarge(screen_);
@@ -2723,7 +2915,7 @@ public:
         session_.emplace(ShellSession::spawn(WindowSize{.rows = 24, .columns = 80}, command).value());
         output_ = start_output_reader(session_->master(), events_, stop_.descriptor());
         core_ = std::jthread(
-            [this, &provider, shortcut, history, token = std::move(token),
+            [this, &provider, shortcut, history, history_fails, token = std::move(token),
              pty = PtyWriter::start(session_->master()).value()]() mutable
             {
                 {
@@ -2735,6 +2927,15 @@ public:
                         const std::optional<std::int64_t> id =
                             requests.request_submitted(request, ai::reply_source::LocalStandIn{});
                         requests.request_ended(id.value(), RequestEnd{.status = RequestEnd::Status::Unable});
+                    }
+                    if (history_fails)
+                    {
+                        EXPECT_TRUE(requests.database()
+                                        .connection()
+                                        .execute_batch(
+                                            "DROP TABLE ai_suggestion; DROP TABLE ai_response; "
+                                            "DROP TABLE message;")
+                                        .has_value());
                     }
                     core.set_session_history(std::move(requests));
                     core.set_ai_shortcut(shortcut);
@@ -3993,6 +4194,28 @@ TEST(RecallWithBash, BrowsingWorksAfterAResize)
     browse_in(session, kNext, kNewest, "emacs");
     session.finish();
     EXPECT_TRUE(provider.requests().empty());
+}
+
+TEST(RecallWithBash, AFailedHistoryIsUnavailableAndRequestsStillWork)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, "set -o emacs\n", AiShortcut::CtrlSpace, recall_history(), true);
+    // Recall fails, and says so, rather than offering part of the session (HIST-21).
+    session.type("\0"s);
+    ASSERT_TRUE(session.wait_for("Session history is unavailable.")) << session.shown();
+    EXPECT_EQ(session.shown().find(kNewest), std::string::npos) << "nothing recalled";
+    // Command assistance goes on (SH-9).
+    session.type(std::string(kAskedLine) + "\0"s);
+    ASSERT_TRUE(provider.wait_for_requests(1)) << session.shown();
+    ASSERT_TRUE(session.wait_for(kSuggested)) << session.shown();
+    // And the history stays unavailable for the rest of the session.
+    session.type("\x15\0"s);
+    session.watch(kRunWait);
+    const std::size_t first = session.shown().find("Session history is unavailable.");
+    EXPECT_NE(session.shown().find("Session history is unavailable.", first + 1), std::string::npos) << session.shown();
+    session.finish();
+    EXPECT_EQ(provider.requests().size(), 1U);
+    EXPECT_TRUE(session.recalled_after().empty());
 }
 
 } // namespace

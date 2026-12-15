@@ -9,8 +9,9 @@
 // AI text is untrusted: what is stored is valid UTF-8 with every character `CommandLine`
 // prohibits replaced by U+FFFD, so nothing stored can move the cursor when shown later.
 //
-// Normal shell use never depends on the history: when a write fails, the history stops
-// recording for the session, and the shell goes on as before (SH-9).
+// Normal shell use never depends on the history: when a read or write fails, the history is
+// unavailable for the rest of the session (`stopped`, HIST-21), and the shell and command
+// assistance go on as before (SH-9).
 
 #pragma once
 
@@ -66,6 +67,8 @@ public:
         std::string_view request,
         const ai::ReplySource& source);
 
+    // Records request `id`'s classification (AIH-1, CLS-8).
+    void request_classified(std::int64_t id, ai::RequestKind kind);
     // Records how request `id` ended, with its response.
     void request_ended(std::int64_t id, const RequestEnd& end);
 

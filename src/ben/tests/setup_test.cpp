@@ -1027,11 +1027,11 @@ const std::string kModelPage = R"({"data": [)"
                                R"( "capabilities": {"structured_outputs": {"supported": true}}}],)"
                                R"( "has_more": false})";
 
-// A streamed reply that Ben reads as an answer.
+// A streamed reply that Ben reads as a classification.
 const std::string kReplyStream =
     "event: content_block_delta\n"
     R"(data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": )"
-    R"("{\"explanation\": \"Hello!\", \"choices\": []}"}})"
+    R"("{\"classification\": \"command_assistance\"}"}})"
     "\n\n"
     "event: message_delta\n"
     R"(data: {"type": "message_delta", "delta": {"stop_reason": "end_turn"}})"
@@ -1145,7 +1145,8 @@ TEST(SessionModelEditing, SavingChangesOnlyTheModelAndAFailureLeavesTheFileAsItW
     EXPECT_EQ(read(dir.settings()), before);
 }
 
-TEST(SetupWrappers, TheTestAsksTheChosenModelOneSmallQuestion)
+// D-53: the model is tested with a classification of a fixed text, and nothing else is sent.
+TEST(SetupWrappers, TheTestClassifiesAFixedRequestWithTheChosenModel)
 {
     std::vector<ben::ai::HttpRequest> requests;
     ben::ai::AnthropicProvider provider(
@@ -1160,7 +1161,36 @@ TEST(SetupWrappers, TheTestAsksTheChosenModelOneSmallQuestion)
     EXPECT_EQ(requests[0].url, "https://api.anthropic.com/v1/messages");
     EXPECT_TRUE(has_header(requests[0], "x-api-key", kNewKey)) << requests[0];
     EXPECT_NE(requests[0].body.find(R"("model":"claude-haiku-5-5")"), std::string::npos) << requests[0];
-    EXPECT_NE(requests[0].body.find(kTestQuestion), std::string::npos) << requests[0];
+    // Keys in byte order, no spaces: the exact bytes sent.
+    EXPECT_NE(requests[0].body.find(R"("max_tokens":64,)"), std::string::npos) << requests[0];
+    EXPECT_NE(
+        requests[0].body.find(
+            R"("messages":[{"content":[{"text":"list the files in this directory","type":"text"}],"role":"user"}])"),
+        std::string::npos)
+        << requests[0];
+    EXPECT_EQ(kTestRequest, "list the files in this directory");
+    // No fingerprint (FP-6).
+    EXPECT_EQ(requests[0].body.find("Architecture: "), std::string::npos) << requests[0];
+    EXPECT_EQ(requests[0].body.find("Kernel: "), std::string::npos) << requests[0];
+}
+
+TEST(SetupWrappers, ATestReplyThatIsNotAClassificationFails)
+{
+    std::vector<ben::ai::HttpRequest> requests;
+    const std::string chat_reply = std::string(kReplyStream)
+                                       .replace(
+                                           kReplyStream.find(R"({\"classification\": \"command_assistance\"})"),
+                                           std::string_view(R"({\"classification\": \"command_assistance\"})").size(),
+                                           R"({\"explanation\": \"Hello!\", \"choices\": []})");
+    ben::ai::AnthropicProvider provider(
+        key(kNewKey), "claude-haiku-5-5", ben::ai::kDefaultMaxTokens,
+        std::make_unique<FakeTransport>(requests, CannedResponse{.status = 200, .body = chat_reply}), kTimeout);
+
+    const Verification verification = verify_until_cancelled(provider);
+
+    const auto* error = std::get_if<ProviderError>(&verification);
+    ASSERT_NE(error, nullptr);
+    EXPECT_EQ(error->message, "Anthropic's reply was not in the expected form: an unknown field");
 }
 
 TEST(SetupWrappers, ATestThatFailsGivesTheReason)

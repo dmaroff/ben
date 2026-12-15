@@ -332,6 +332,10 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                     handled = handle_payload(payload);
                 }
             }
+            else if (auto* classified = std::get_if<event::Classified>(&event))
+            {
+                handled = handle_classified(std::move(*classified));
+            }
             else if (auto* command_reply = std::get_if<event::CommandReply>(&event))
             {
                 handled = handle_command_reply(std::move(*command_reply));
@@ -664,16 +668,98 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
         return show_status("The request failed: no provider is configured.");
     }
     const std::uint64_t id = ++last_ask_;
-    // As for a question: the provider object, which outlives the session, and a new worker
-    // only once the previous reply has arrived, so assigning it joins a finished thread.
+    // The provider object, which outlives the session, and a new worker only once the previous
+    // one has sent its result, so assigning it joins a finished thread.
     const ai::Provider& provider = *assistant_->provider;
     EventQueue& replies = assistant_->replies;
     // Recorded exactly as submitted, before it is sent (AIH-1, AIH-3).
     pending_message_ = history_ ? history_->request_submitted(line, provider.source()) : std::nullopt;
     try
     {
+        // Classified first, with only the line (CLS-1, CLS-2); the core then decides the next
+        // step, so the worker never needs more than it is given.
         ask_worker_ = std::jthread(
-            [&provider, &replies, id, request = ai::CommandRequest(line, fingerprint_)](std::stop_token stop) mutable
+            [&provider, &replies, id, line](std::stop_token stop) mutable
+            {
+                ai::ClassificationResult result =
+                    std::unexpected(ai::ProviderError{.message = "the request ended unexpectedly"});
+                try
+                {
+                    // `stop` is the worker's own, requested when the request is cancelled.
+                    result = ai::RequestClassifier(provider).classify(std::move(line), std::move(stop));
+                }
+                catch (...)
+                {
+                    // An exception must not leave the thread, which would end the program.
+                    // A result is still sent, or keys would be discarded for good.
+                }
+                // Fails if the queue was closed: the core has ended meanwhile.
+                replies.push(event::Classified{.id = id, .result = std::move(result)});
+            });
+    }
+    catch (const std::system_error& error)
+    {
+        ask_outcome_ = ask_outcome::Failed{.message = error.what()};
+        record_request_end(
+            {.status = RequestEnd::Status::Failed, .error_message = "The request failed: it could not be started."});
+        return show_status("The request failed: it could not be started.");
+    }
+    pending_ask_ = id;
+    ask_line_ = line;
+    ask_shell_messages_ = shell_messages_;
+    // Bash's handler has moved the cursor to the end of the line, and readline's redraw of
+    // the line, if not yet displayed, is followed by the thinking line again (`display`).
+    return write_screen(thinking_.show(kThinkingText, screen_size()));
+}
+
+std::expected<void, IoError> Core::handle_classified(event::Classified classified)
+{
+    if (pending_ask_ != classified.id)
+    {
+        // A cancelled request's classification, ignored. Its worker sent it last, so joining it
+        // here waits only for it to return.
+        std::erase_if(
+            stopping_asks_,
+            [&classified](const StoppingAsk& stopping)
+            {
+                return stopping.id == classified.id;
+            });
+        return {};
+    }
+    if (!classified.result)
+    {
+        // The line stays as the user typed it, nothing more is sent, and nothing is retried:
+        // the AI shortcut asks again (CLS-5). The message is Ben's own, or the provider's error.
+        pending_ask_.reset();
+        std::string message = std::move(classified.result.error().message);
+        std::string status = "The request could not be classified: " + message;
+        ask_outcome_ = ask_outcome::Failed{.message = std::move(message)};
+        record_request_end({.status = RequestEnd::Status::Failed, .error_message = status});
+        if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
+        {
+            return hidden;
+        }
+        return show_status(status);
+    }
+    classification_ = *classified.result;
+    if (history_ && pending_message_)
+    {
+        history_->request_classified(*pending_message_, *classified.result);
+    }
+    // Every classification is answered with commands until troubleshooting is built (P7).
+    return start_answer();
+}
+
+std::expected<void, IoError> Core::start_answer()
+{
+    const std::uint64_t id = *pending_ask_;
+    const ai::Provider& provider = *assistant_->provider;
+    EventQueue& replies = assistant_->replies;
+    try
+    {
+        ask_worker_ = std::jthread(
+            [&provider, &replies, id,
+             request = ai::CommandRequest(ask_line_, fingerprint_)](std::stop_token stop) mutable
             {
                 ai::CommandReplyResult result =
                     std::unexpected(ai::ProviderError{.message = "the request ended unexpectedly"});
@@ -694,17 +780,17 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
     }
     catch (const std::system_error& error)
     {
+        pending_ask_.reset();
         ask_outcome_ = ask_outcome::Failed{.message = error.what()};
         record_request_end(
             {.status = RequestEnd::Status::Failed, .error_message = "The request failed: it could not be started."});
+        if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
+        {
+            return hidden;
+        }
         return show_status("The request failed: it could not be started.");
     }
-    pending_ask_ = id;
-    ask_line_ = line;
-    ask_shell_messages_ = shell_messages_;
-    // Bash's handler has moved the cursor to the end of the line, and readline's redraw of
-    // the line, if not yet displayed, is followed by the thinking line again (`display`).
-    return write_screen(thinking_.show(kThinkingText, screen_size()));
+    return {};
 }
 
 std::expected<void, IoError> Core::cancel_ask()
@@ -875,16 +961,24 @@ std::expected<void, IoError> Core::cycle(CycleDirection direction)
 
 std::expected<void, IoError> Core::start_recall()
 {
-    std::vector<CommandLine> requests;
+    std::vector<std::string> recalled;
     if (history_)
     {
-        for (const std::string& text : history_->recall())
+        recalled = history_->recall();
+    }
+    // A history that could not open, or that a failure stopped, holds only part of the
+    // session, so recall offers none of it (HIST-21).
+    if (!history_ || history_->stopped())
+    {
+        return show_status("Session history is unavailable.");
+    }
+    std::vector<CommandLine> requests;
+    for (const std::string& text : recalled)
+    {
+        // Placed only as a `CommandLine`: one that is not is skipped (AIH-12).
+        if (std::expected<CommandLine, CommandLineError> request = CommandLine::create(text))
         {
-            // Placed only as a `CommandLine`: one that is not is skipped (AIH-12).
-            if (std::expected<CommandLine, CommandLineError> request = CommandLine::create(text))
-            {
-                requests.push_back(std::move(*request));
-            }
+            requests.push_back(std::move(*request));
         }
     }
     if (requests.empty())
