@@ -1603,14 +1603,15 @@ bool open_shelf(const TmuxBen& ben)
         });
 }
 
-// Closes the shelf from bash's prompt: the focus key, then the dismiss key.
-bool close_shelf(const TmuxBen& ben, std::size_t bash_rows = 14)
+// Closes the shelf from bash's prompt: the focus key, then `key` in the shelf, which is the
+// dismiss key or the focus key again.
+bool close_shelf(const TmuxBen& ben, std::size_t bash_rows = 14, const std::string& key = "q")
 {
     if (!focus_shelf(ben, bash_rows))
     {
         return false;
     }
-    ben.press("q");
+    ben.press(key);
     return ben.wait_until(no_shelf);
 }
 
@@ -2077,13 +2078,13 @@ bool print_more(const TmuxBen& ben, int& last)
 }
 
 // Closes the shelf and waits until the prompt is back on the last row.
-bool close_to_the_bottom(const TmuxBen& ben)
+bool close_to_the_bottom(const TmuxBen& ben, const std::string& key = "q")
 {
     if (!focus_shelf(ben))
     {
         return false;
     }
-    ben.press("q");
+    ben.press(key);
     return ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
@@ -2106,12 +2107,13 @@ TEST(ShelfInTmux, CyclesWithCommandsBetweenThemLoseRepeatAndReorderNothing)
     ASSERT_TRUE(print_more(ben, last));
     for (int cycle = 0; cycle < 4; ++cycle)
     {
+        const std::string close = cycle % 2 == 0 ? "F7" : "q";
         ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
-        ASSERT_TRUE(close_to_the_bottom(ben)) << cycle << ::testing::PrintToString(ben.rows());
+        ASSERT_TRUE(close_to_the_bottom(ben, close)) << cycle << ::testing::PrintToString(ben.rows());
         EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << cycle;
         ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
         ASSERT_TRUE(print_more(ben, last)) << cycle;
-        ASSERT_TRUE(close_to_the_bottom(ben)) << cycle << ::testing::PrintToString(ben.rows());
+        ASSERT_TRUE(close_to_the_bottom(ben, close)) << cycle << ::testing::PrintToString(ben.rows());
         EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << cycle;
         ASSERT_TRUE(print_more(ben, last)) << cycle;
         EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << cycle << ::testing::PrintToString(ben.history());

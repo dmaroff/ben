@@ -5140,16 +5140,74 @@ TEST(ShelfWithBash, TheDismissKeyClosesTheShelfAndTheFocusKeyOpensItAgain)
     EXPECT_EQ(recorded_commands(session), std::vector<std::string>(3, "echo ke''pt"));
 }
 
-TEST(ShelfWithBash, TheFocusKeyMovesTheFocusBackWithoutClosing)
+TEST(ShelfWithBash, TheFocusKeyInTheShelfClosesItAndKeepsThePendingLine)
+{
+    for (const ShelfKeymap& keymap : kShelfKeymaps)
+    {
+        SCOPED_TRACE(keymap.name);
+        ShelfSession shelf(with_line_report(keymap.bashrc));
+        AskSession& session = shelf.session;
+        type_in(session, keymap, "echo ke''pt");
+        for (int round = 0; round < 3; ++round)
+        {
+            SCOPED_TRACE(round);
+            open_shelf(session);
+            dismiss(session, kFocusKey);
+            ASSERT_TRUE(wait_for_pty_rows(session, 24));
+            session.watch(200ms);
+        }
+        EXPECT_TRUE(session.executions_after().empty());
+        expect_line(session, "echo ke''pt", std::nullopt);
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+    }
+}
+
+TEST(ShelfWithBash, EscLeavesTheShelfOpenAndTheFocusKeyFocusesItAgain)
 {
     ShelfSession shelf;
     AskSession& session = shelf.session;
     open_shelf(session);
-    const std::string drawn = drawn_by(session, kFocusKey);
-    EXPECT_NE(drawn.find("Bash focus"), std::string::npos) << ::testing::PrintToString(drawn);
+    press(session, "\x1b");
     EXPECT_EQ(session.pty_rows(), 14);
+    const std::string drawn = drawn_by(session, kFocusKey);
+    EXPECT_NE(drawn.find("Shelf focus"), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_EQ(session.pty_rows(), 14);
+    press(session, "\x1b");
     run_line(session, "echo st''ill\r", "still\r\n");
     session.finish();
+}
+
+TEST(ShelfWithBash, ReopeningKeepsTheScrollPositionAndTheSelection)
+{
+    for (const std::string_view close : {kFocusKey, std::string_view("q")})
+    {
+        SCOPED_TRACE(::testing::PrintToString(close));
+        ShelfSession shelf(with_line_report("PS1='$ '\n"));
+        AskSession& session = shelf.session;
+        open_shelf(session);
+        // Back to the oldest message, whose second command is selected, and round all three
+        // commands to it again: not what a shelf opened for the first time shows.
+        press(session, "\x1b[H");
+        press(session, "\t");
+        press(session, "\t");
+        press(session, "\t");
+        dismiss(session, close);
+        ASSERT_TRUE(wait_for_pty_rows(session, 24));
+        session.watch(200ms);
+        const std::size_t before = session.shown().size();
+        open_shelf(session);
+        session.watch(100ms);
+        const std::string drawn = session.shown().substr(before);
+        EXPECT_NE(drawn.find(std::format("\x1b[1;7m\u203a {}", kFindCommand)), std::string::npos)
+            << ::testing::PrintToString(drawn);
+        press(session, "\r");
+        session.watch(800ms);
+        expect_line(session, kFindCommand, kFindCommand.size());
+        clear_line(session);
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+    }
 }
 
 TEST(ShelfWithBash, TheConfiguredKeysAndHeightAreUsed)

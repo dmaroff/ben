@@ -971,7 +971,7 @@ The worker does one step at a time and the core decides the next one, because on
  main.c:3: error: 'x' undeclared                              │ scroll region; the PTY has N rows
  ~/projects $ why did the build fail?▌                        ┘
  ──────────────────────────────────────────────────────────── ← separator: grey, or #C5A344
-             Ben AI shelf · Bash focus · F7 switches             ← header, centred, same colour
+             Ben AI shelf · Bash focus · F7 focuses              ← header, centred, same colour
                                      why did the build fail?     
  The compiler reports that `x` is used in main.c line 3
  without being declared. Declare it, or check the spelling.
@@ -1013,7 +1013,7 @@ The worker does one step at a time and the core decides the next one, because on
 - The terminal's cursor stays in Bash's area in both focuses, so Bash's display is never disturbed. The selection in the shelf is shown by highlighting.
 - **Placement (D-61).** Enter on a command sends Bash's acknowledged `place` with the `CommandLine`, conditional on the line being the request the command answers, exactly empty, or an unedited command of the same request placed from the shelf. `place` today takes one expected line, so S3 extends it to accept either. Bash compares, places, and answers `placed` or `changed`; on `changed`, the shelf says that the line was edited and leaves it alone. The typing effect (SUG-12) applies to placement from the shelf.
 - **The cursor (ASK-8).** Today the ask handler moves readline's point to the end of the line, to free the row below for the thinking line. With the shelf nothing is drawn below the prompt, so that step is dropped and the point stays. In inline mode, Ben restores the point after a cancellation or a failure.
-- **Keys taken by Ben in shelf focus:** Up, Down, Page Up, Page Down, Home, End, Tab, Shift+Tab, Enter, Esc, the dismiss key and the focus shortcut. Every other key does nothing.
+- **Keys taken by Ben in shelf focus:** Up, Down, Page Up, Page Down, Home, End, Tab, Shift+Tab, Enter, Esc, the dismiss key and the focus shortcut. Every other key does nothing. Esc leaves the shelf visible; the dismiss key and the focus shortcut close it. The transcript, the scroll position and the selection outlive a close (S3 refinement, 2026-12-15).
 
 ### The transcript
 
@@ -1317,7 +1317,7 @@ This section describes the Chat Component's presentations. Since D-23 they serve
 
 | Key | Action |
 |---|---|
-| Focus shortcut (`focus-shortcut`, F7 by default) | In Bash focus at the prompt: open the shelf if closed, and focus it. In shelf focus: back to Bash. While a program runs: passed to it. |
+| Focus shortcut (`focus-shortcut`, F7 by default) | In Bash focus at the prompt: open the shelf if closed, and focus it. In shelf focus: close the shelf and return to Bash. While a program runs: passed to it. |
 | `Up` / `Down` | Scroll a line. |
 | `PageUp` / `PageDown` | Scroll a page. |
 | `Home` / `End` | The oldest and the newest message. |

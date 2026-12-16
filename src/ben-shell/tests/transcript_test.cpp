@@ -252,8 +252,8 @@ TEST(ShelfRendering, TheHeaderNamesTheFocusAndItsKeysCentred)
     using ben::shell::header_row;
     const ben::shell::SeparatorColors colors{.bash = "38;5;244", .shelf = "38;5;179"};
     EXPECT_EQ(
-        header_row(45, true, ShelfFocus::Bash, "F7 switches", false, colors),
-        "   \x1b[38;5;244mBen AI shelf · Bash focus · F7 switches\x1b[0m");
+        header_row(45, true, ShelfFocus::Bash, "F7 focuses", false, colors),
+        "   \x1b[38;5;244mBen AI shelf · Bash focus · F7 focuses\x1b[0m");
     const std::string shelf = header_row(80, true, ShelfFocus::Shelf, "Enter places · Esc Bash", true, colors);
     EXPECT_NE(
         shelf.find("\x1b[38;5;179mBen AI shelf · Shelf focus · Enter places · Esc Bash · ↓ newer messages"),
@@ -267,15 +267,15 @@ TEST(ShelfRendering, TheHeaderNamesTheFocusAndItsKeysCentred)
 TEST(ShelfRendering, ANarrowHeaderIsAbbreviatedAndNeverOverflows)
 {
     using ben::shell::header_row;
-    const std::string_view keys = "Enter places · Esc Bash · q closes · Tab next";
+    const std::string_view keys = "Enter places · Esc Bash · q/F7 close · Tab next";
     const auto at = [keys](std::size_t width, bool newer)
     {
         const std::string row = header_row(width, true, ShelfFocus::Shelf, keys, newer, {});
         return row.substr(std::min(row.find_first_not_of(' '), row.size()));
     };
-    EXPECT_EQ(at(80, false), "Ben AI shelf · Shelf focus · Enter places · Esc Bash · q closes · Tab next");
+    EXPECT_EQ(at(80, false), "Ben AI shelf · Shelf focus · Enter places · Esc Bash · q/F7 close · Tab next");
     // The note is shortened first, then keys are left out from the end.
-    EXPECT_EQ(at(80, true), "Ben AI shelf · Shelf focus · Enter places · Esc Bash · q closes · ↓ newer");
+    EXPECT_EQ(at(80, true), "Ben AI shelf · Shelf focus · Enter places · Esc Bash · q/F7 close · ↓ newer");
     EXPECT_EQ(at(60, false), "Ben AI shelf · Shelf focus · Enter places · Esc Bash");
     // Then the title, and then the rest is cut, keeping the note.
     EXPECT_EQ(at(30, false), "Shelf focus · Enter places");

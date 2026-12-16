@@ -328,11 +328,13 @@ std::string Core::shelf_hint() const
     }
     if (shelf_appearance_.focus == ShelfFocus::Bash)
     {
-        return std::format("{} switches", ai_shortcut_key(shelf_options_.focus_shortcut).name);
+        return std::format("{} focuses", ai_shortcut_key(shelf_options_.focus_shortcut).name);
     }
     // The most needed first: a narrow terminal cuts the end.
     const std::string_view between = shelf_appearance_.utf8 ? " · " : " - ";
-    return std::format("Enter places{0}Esc Bash{0}{1} closes{0}Tab next", between, shelf_options_.dismiss_key);
+    return std::format(
+        "Enter places{0}Esc Bash{0}{1}/{2} close{0}Tab next", between, shelf_options_.dismiss_key,
+        ai_shortcut_key(shelf_options_.focus_shortcut).name);
 }
 
 std::optional<Core::ShelfView> Core::shelf_view() const
@@ -427,11 +429,14 @@ std::expected<void, IoError> Core::shelf_key_input(std::string_view bytes)
 std::expected<void, IoError> Core::shelf_key(ShelfKey key)
 {
     shelf_notice_.clear();
-    if (key == ShelfKey::Escape || key == ShelfKey::Focus)
+    if (key == ShelfKey::Escape)
     {
+        // The shelf stays where it is.
         return focus_bash();
     }
-    if (key == ShelfKey::Dismiss)
+    // The focus key closes the shelf from inside it, as the dismiss key does. The conversation,
+    // the scroll position and the selection are kept for the next time.
+    if (key == ShelfKey::Dismiss || key == ShelfKey::Focus)
     {
         shelf_appearance_.focus = ShelfFocus::Bash;
         shelf_keys_->reset();
