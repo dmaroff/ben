@@ -17,6 +17,8 @@ namespace
 using ben::shell::AssistantReply;
 using ben::shell::Cancelled;
 using ben::shell::CommandLine;
+using ben::shell::CommandRef;
+using ben::shell::CommandSelection;
 using ben::shell::Failed;
 using ben::shell::layout_transcript;
 using ben::shell::render_shelf;
@@ -302,6 +304,109 @@ TEST(ShelfRendering, ShowsTheSeparatorAndTheNewestRowsThatFit)
     ASSERT_EQ(shelf.size(), 6U);
     EXPECT_EQ(shelf[2], " reply 1");
     EXPECT_EQ(shelf[3], "");
+}
+
+// Three exchanges with commands, among rows of text: ids 1 (two commands), 8 and 9.
+Transcript with_commands()
+{
+    const auto suggestion = [](std::string_view command)
+    {
+        return Suggestion{.command = CommandLine::create(command).value(), .description = "what it does"};
+    };
+    Transcript transcript;
+    transcript.resolve(transcript.submit("first"), AssistantReply{.commands = {suggestion("one"), suggestion("two")}});
+    for (int number = 0; number < 6; ++number)
+    {
+        transcript.resolve(transcript.submit("filler"), AssistantReply{.text = "text"});
+    }
+    transcript.resolve(transcript.submit("second"), AssistantReply{.commands = {suggestion("three")}});
+    transcript.resolve(transcript.submit("third"), AssistantReply{.commands = {suggestion("four")}});
+    return transcript;
+}
+
+constexpr std::size_t kView = 8;
+
+TEST(CommandSelection, StartsAtTheFirstCommandOfTheNewestExchangeInView)
+{
+    const std::vector<TranscriptRow> rows = layout_transcript(with_commands(), 40, true);
+    TranscriptScroll scroll;
+    CommandSelection selection;
+    selection.show(rows, scroll, kView);
+    EXPECT_EQ(selection.selected(), (CommandRef{.exchange = 9, .index = 0}));
+    // Kept while it is in view, and nothing where no command is.
+    scroll.home(rows, kView);
+    selection.show(rows, scroll, kView);
+    EXPECT_EQ(selection.selected(), (CommandRef{.exchange = 1, .index = 0}));
+    CommandSelection none;
+    none.show(layout_transcript(numbered(3), 40, true), scroll, kView);
+    EXPECT_EQ(none.selected(), std::nullopt);
+}
+
+TEST(CommandSelection, TabGoesRoundTheCommandsAndScrollsToEach)
+{
+    const std::vector<TranscriptRow> rows = layout_transcript(with_commands(), 40, true);
+    TranscriptScroll scroll;
+    CommandSelection selection;
+    selection.show(rows, scroll, kView);
+    const std::vector<CommandRef> forward = {
+        {.exchange = 1, .index = 0},
+        {.exchange = 1, .index = 1},
+        {.exchange = 8, .index = 0},
+        {.exchange = 9, .index = 0}};
+    for (const CommandRef& expected : forward)
+    {
+        selection.step(rows, scroll, kView, true);
+        EXPECT_EQ(selection.selected(), expected);
+        EXPECT_TRUE(selection.visible(rows, scroll, kView));
+    }
+    selection.step(rows, scroll, kView, false);
+    EXPECT_EQ(selection.selected(), (CommandRef{.exchange = 8, .index = 0}));
+    EXPECT_TRUE(selection.visible(rows, scroll, kView));
+}
+
+TEST(CommandSelection, ScrollingNeverLeavesASelectionOutOfView)
+{
+    const std::vector<TranscriptRow> rows = layout_transcript(with_commands(), 40, true);
+    TranscriptScroll scroll;
+    CommandSelection selection;
+    selection.show(rows, scroll, kView);
+    for (std::size_t step = 0; step < 2 * rows.size(); ++step)
+    {
+        const bool down = step >= rows.size();
+        if (down)
+        {
+            scroll.down(rows, kView, 1);
+        }
+        else
+        {
+            scroll.up(rows, kView, 1);
+        }
+        selection.follow(rows, scroll, kView, down);
+        if (selection.selected())
+        {
+            EXPECT_TRUE(selection.visible(rows, scroll, kView)) << "step " << step;
+        }
+    }
+    EXPECT_TRUE(selection.selected().has_value());
+}
+
+TEST(CommandSelection, IsHighlightedOnlyWhileTheShelfHasFocus)
+{
+    Transcript transcript = with_commands();
+    TranscriptScroll scroll;
+    ShelfAppearance appearance{.selected = CommandRef{.exchange = 9, .index = 0}};
+    const auto highlighted = [&]
+    {
+        std::size_t count = 0;
+        for (const std::string& row : render_shelf(transcript, scroll, appearance, 9, 40))
+        {
+            count += row.find("\x1b[1;7m") != std::string::npos ? 1 : 0;
+        }
+        return count;
+    };
+    EXPECT_EQ(highlighted(), 0U);
+    appearance.focus = ShelfFocus::Shelf;
+    EXPECT_EQ(highlighted(), 1U);
 }
 
 } // namespace

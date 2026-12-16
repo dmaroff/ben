@@ -122,11 +122,14 @@ ChildCommand bash_command(
     command.environment.insert_or_assign(std::string(kAiShortcutNameEnvVar), std::string(shortcut.name));
     if (shelf)
     {
-        command.environment.insert_or_assign(std::string(kFocusKeyEnvVar), "\\e[18~");
+        const AiShortcutKey& focus = ai_shortcut_key(settings.focus_shortcut);
+        command.environment.insert_or_assign(std::string(kFocusKeyEnvVar), std::string(focus.readline));
+        command.environment.insert_or_assign(std::string(kFocusKeyNameEnvVar), std::string(focus.name));
     }
     else
     {
         command.environment.erase(std::string(kFocusKeyEnvVar));
+        command.environment.erase(std::string(kFocusKeyNameEnvVar));
     }
     command.environment.insert_or_assign(std::string(kTokenFileEnvVar), token_file.string());
     // Bash and every program it runs inherit the marker, so a `ben` started there refuses to

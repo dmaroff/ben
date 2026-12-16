@@ -136,6 +136,9 @@ public:
         ai_shortcut_ = shortcut ? *ai_shortcut_from(*shortcut) : ben::shell::kDefaultAiShortcut;
         hint_color_ = file->hint_color().value_or(ben::shell::kDefaultHintColor);
         shelf_focus_color_ = file->shelf_focus_color().value_or(ben::shell::kDefaultShelfFocusColor);
+        focus_shortcut_ = file->focus_shortcut().value_or(ben::shell::kDefaultFocusShortcut);
+        shelf_dismiss_key_ = file->shelf_dismiss_key().value_or(ben::shell::kDefaultShelfDismissKey);
+        shelf_height_ = file->shelf_height().value_or(ben::shell::kDefaultShelfRows);
         if (const std::optional<std::string_view> provider = file->get(Property::Provider))
         {
             saved_provider_ = std::string(*provider);
@@ -398,6 +401,9 @@ private:
                     .hint_color = hint_color_,
                     .ai_shortcut = ai_shortcut_,
                     .shelf_focus_color = shelf_focus_color_,
+                    .focus_shortcut = focus_shortcut_,
+                    .shelf_dismiss_key = shelf_dismiss_key_,
+                    .shelf_height = shelf_height_,
                 }});
     }
 
@@ -448,6 +454,9 @@ private:
     // From the file, which setup does not change.
     ben::shell::Rgb hint_color_ = ben::shell::kDefaultHintColor;
     ben::shell::Rgb shelf_focus_color_ = ben::shell::kDefaultShelfFocusColor;
+    ben::shell::AiShortcut focus_shortcut_ = ben::shell::kDefaultFocusShortcut;
+    char shelf_dismiss_key_ = ben::shell::kDefaultShelfDismissKey;
+    std::uint16_t shelf_height_ = ben::shell::kDefaultShelfRows;
     ben::shell::AiShortcut ai_shortcut_ = ben::shell::kDefaultAiShortcut;
 
     std::optional<ben::ai::ApiKey> key_;

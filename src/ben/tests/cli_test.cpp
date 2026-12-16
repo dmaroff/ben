@@ -1569,15 +1569,47 @@ bool no_shelf(const std::vector<std::string>& rows)
         });
 }
 
-// Opens the shelf with F7 on an 80-by-24 terminal and waits until it is drawn.
-bool open_shelf(const TmuxBen& ben)
+// Whether the separator below `bash_rows` rows names `focus`.
+bool focus_is(const std::vector<std::string>& rows, std::string_view focus, std::size_t bash_rows = 15)
+{
+    return shelf_below(rows, bash_rows) && rows[bash_rows].contains(focus);
+}
+
+// Presses F7 on an 80-by-24 terminal and waits until the shelf is drawn with the focus.
+bool focus_shelf(const TmuxBen& ben, std::size_t bash_rows = 15)
 {
     ben.press("F7");
     return ben.wait_until(
+        [bash_rows](const std::vector<std::string>& rows)
+        {
+            return focus_is(rows, "Shelf focus", bash_rows);
+        });
+}
+
+// Opens the shelf, which takes the focus, and gives the focus back to bash with Esc.
+bool open_shelf(const TmuxBen& ben)
+{
+    if (!focus_shelf(ben))
+    {
+        return false;
+    }
+    ben.press("Escape");
+    return ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
-            return shelf_below(rows, 15);
+            return focus_is(rows, "Bash focus");
         });
+}
+
+// Closes the shelf from bash's prompt: the focus key, then the dismiss key.
+bool close_shelf(const TmuxBen& ben, std::size_t bash_rows = 15)
+{
+    if (!focus_shelf(ben, bash_rows))
+    {
+        return false;
+    }
+    ben.press("q");
+    return ben.wait_until(no_shelf);
 }
 
 TEST(ShelfInTmux, APartlyTypedLineAndTheCursorSurviveOpeningAndClosing)
@@ -1604,8 +1636,7 @@ TEST(ShelfInTmux, APartlyTypedLineAndTheCursorSurviveOpeningAndClosing)
     EXPECT_EQ(ben.cursor(), before);
     ben.type("tial");
     ASSERT_TRUE(ben.wait_for("echo partial"));
-    ben.press("F7");
-    ASSERT_TRUE(ben.wait_until(no_shelf)) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(close_shelf(ben)) << ::testing::PrintToString(ben.rows());
     ben.press("Enter");
     EXPECT_TRUE(ben.wait_until(
         [](const std::vector<std::string>& rows)
@@ -1793,8 +1824,7 @@ TEST(ShelfInTmux, AProgramsSavedCursorIsNeverUsedByBen)
             return shelf_below(rows, 21);
         }))
         << ::testing::PrintToString(ben.rows());
-    ben.press("F7");
-    ASSERT_TRUE(ben.wait_until(no_shelf));
+    ASSERT_TRUE(close_shelf(ben, 21)) << ::testing::PrintToString(ben.rows());
     ASSERT_TRUE(ben.run_line("printf '\\e8Z\\n'", "MARKZ", false)) << ::testing::PrintToString(ben.rows());
 }
 
@@ -1833,9 +1863,64 @@ TEST(ShelfInTmux, ResizingRedrawsTheShelfAndTooFewRowsGiveThemAllToBash)
         }))
         << ::testing::PrintToString(ben.rows());
     ASSERT_TRUE(ben.run_line("stty size", "15 80"));
-    ben.press("F7");
-    ASSERT_TRUE(ben.wait_until(no_shelf)) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(close_shelf(ben)) << ::testing::PrintToString(ben.rows());
     ASSERT_TRUE(ben.run_line("stty size", "24 80"));
+}
+
+TEST(ShelfInTmux, TheShelfTakesItsKeysAndPlacesACommandWithoutRunningIt)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-keys");
+    TmuxBen ben(*tmux, dir, true);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    ben.type("clear");
+    ben.press("Enter");
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return !rows.empty() && rows.front().ends_with(" $");
+        }));
+    ASSERT_TRUE(focus_shelf(ben)) << ::testing::PrintToString(ben.rows());
+    const std::pair<int, int> cursor = ben.cursor();
+    const std::string prompt = ben.rows().front();
+    ben.type("abc");
+    ben.press("C-c");
+    ben.press("Home");
+    ASSERT_TRUE(ben.wait_for("how do I find")) << ::testing::PrintToString(ben.rows());
+    ben.press("NPage");
+    ben.press("PPage");
+    ben.press("End");
+    ASSERT_TRUE(ben.wait_for("compress the logs folder")) << ::testing::PrintToString(ben.rows());
+    EXPECT_EQ(ben.rows().front(), prompt) << "no key reached bash";
+    EXPECT_EQ(ben.cursor(), cursor);
+    // The focus stays in the shelf across a new size.
+    ben.resize(80, 30);
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return focus_is(rows, "Shelf focus", 21);
+        }))
+        << ::testing::PrintToString(ben.rows());
+    ben.press("Enter");
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return focus_is(rows, "Bash focus", 21) && rows.front().ends_with("$ ls -la");
+        }))
+        << ::testing::PrintToString(ben.rows());
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    EXPECT_FALSE(ben.rows()[1].starts_with("total")) << "placed, not run";
+    ben.press("Enter");
+    EXPECT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return rows.size() > 1 && rows[1].starts_with("total");
+        }))
+        << ::testing::PrintToString(ben.rows());
 }
 
 TEST(ShelfInTmux, WithoutTheVariableNothingChanges)
@@ -1895,7 +1980,8 @@ TEST(ShelfInTmux, RepeatedCyclesPutThePromptBackAndAddNothingToTheScrollback)
     for (int cycle = 0; cycle < 5; ++cycle)
     {
         ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
-        ben.press("F7");
+        ASSERT_TRUE(focus_shelf(ben)) << cycle;
+        ben.press("q");
         EXPECT_TRUE(ben.wait_until(
             [&expected](const std::vector<std::string>& rows)
             {
@@ -1934,7 +2020,8 @@ TEST(ShelfInTmux, ClosingAfterCommandsRanWithTheShelfOpenPutsThePromptAtTheBotto
     // A screen that is not yet full: the commands fill it while the shelf is open.
     ASSERT_TRUE(open_shelf(ben));
     ASSERT_TRUE(ben.run_line("seq 1 40; echo fil''led", "filled"));
-    ben.press("F7");
+    ASSERT_TRUE(focus_shelf(ben));
+    ben.press("q");
     EXPECT_TRUE(ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
@@ -1951,8 +2038,7 @@ TEST(ShelfInTmux, ClosingAfterCommandsRanWithTheShelfOpenPutsThePromptAtTheBotto
             return !rows.empty() && rows.front().ends_with(" $");
         }));
     ASSERT_TRUE(open_shelf(ben));
-    ben.press("F7");
-    ASSERT_TRUE(ben.wait_until(no_shelf));
+    ASSERT_TRUE(close_shelf(ben));
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     EXPECT_EQ(ben.cursor().first, 0) << ::testing::PrintToString(ben.rows());
 }
@@ -1991,7 +2077,11 @@ bool print_more(const TmuxBen& ben, int& last)
 // Closes the shelf and waits until the prompt is back on the last row.
 bool close_to_the_bottom(const TmuxBen& ben)
 {
-    ben.press("F7");
+    if (!focus_shelf(ben))
+    {
+        return false;
+    }
+    ben.press("q");
     return ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
@@ -2048,8 +2138,7 @@ TEST(ShelfInTmux, BensOwnLinesBelowThePromptNeverCostALineOfOutput)
     ben.press("C-]");
     ASSERT_TRUE(ben.wait_for("No requests to recall")) << ::testing::PrintToString(ben.rows());
     ASSERT_TRUE(open_shelf(ben)) << ::testing::PrintToString(ben.rows());
-    ben.press("F7");
-    ASSERT_TRUE(ben.wait_until(no_shelf));
+    ASSERT_TRUE(close_shelf(ben));
     EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << ::testing::PrintToString(ben.history());
 }
 
@@ -2070,8 +2159,7 @@ TEST(ShelfInTmux, TheConversationIsAlignedAndDrawnAgainAtEachWidth)
         // The newest exchange is at the bottom: its request on the right, its state on the left.
         EXPECT_TRUE(rows[22].ends_with(std::string(20, ' ') + "compress the logs folder")) << rows[22];
         EXPECT_EQ(rows[23], " Thinking, please wait...");
-        ben.press("F7");
-        ASSERT_TRUE(ben.wait_until(no_shelf)) << ::testing::PrintToString(ben.rows());
+        ASSERT_TRUE(close_shelf(ben)) << ::testing::PrintToString(ben.rows());
     }
     ASSERT_TRUE(open_shelf(ben));
     ben.resize(50, 24);

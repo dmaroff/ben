@@ -235,7 +235,11 @@ std::expected<bool, std::string> relay(
         });
     if (shelf)
     {
-        core.enable_shelf(*shelf);
+        core.enable_shelf(
+            *shelf, ShelfOptions{
+                        .focus_shortcut = settings.focus_shortcut,
+                        .dismiss_key = settings.shelf_dismiss_key,
+                        .rows = settings.shelf_height});
     }
     const ProviderShutdown provider_shutdown(provider);
 
@@ -316,7 +320,7 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
     const char* terminal = std::getenv("TERM");
     // `focus` previews the shelf as it looks with focus.
     const std::string_view mode = preview != nullptr ? preview : "";
-    const bool shelf = (mode == "1" || mode == "focus") && terminal != nullptr && !std::string_view(terminal).empty() &&
+    const bool shelf = mode == "1" && terminal != nullptr && !std::string_view(terminal).empty() &&
                        std::string_view(terminal) != "dumb";
     const ChildCommand command = bash_command(*script, *pipe, *token_file, settings, shelf);
     // Declared after the session directory, so bash is stopped before the directory is
@@ -360,10 +364,7 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
 
     std::expected<bool, std::string> at_line_start = relay(
         *session, std::move(*token), *pipe, settings, editing, events,
-        shelf ? std::optional(
-                    ShelfAppearance{
-                        .focus = mode == "focus" ? ShelfFocus::Shelf : ShelfFocus::Bash,
-                        .colors = separator_colors(settings.shelf_focus_color, command)})
+        shelf ? std::optional(ShelfAppearance{.colors = separator_colors(settings.shelf_focus_color, command)})
               : std::nullopt);
     if (!at_line_start)
     {

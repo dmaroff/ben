@@ -21,6 +21,8 @@
 // the key. Bash always replies with what it did (`PlacementMessage`). The expiry, in
 // microseconds since the epoch, is the request's deadline, so a key that reaches bash late
 // changes nothing. See ARCHITECTURE.md, "Placement: Bash performs and acknowledges it".
+// A command chosen in the AI shelf is `shelf <n> <expiry> <expected> <command>`, which also
+// accepts an empty line (D-61).
 // Recall uses the same request as `recall <n> <expiry> <expected> <request>`, where `-`
 // stands for an empty line.
 //
@@ -125,6 +127,17 @@ public:
     // validated `CommandLine` can be placed (SH-7). The reply arrives through
     // `handle_placement`, or the request times out as a line request does.
     [[nodiscard]] std::expected<void, LineError> start_place(
+        const SessionToken& token,
+        std::string_view expected,
+        const CommandLine& command,
+        const KeySender& keys,
+        Clock::time_point now,
+        Clock::duration timeout);
+
+    // As `start_place`, for a command chosen in the AI shelf (D-61): bash places it over
+    // `expected`, the request it answers, or over an exactly empty line, and forgets the
+    // question and the suggestion it held, as for recall.
+    [[nodiscard]] std::expected<void, LineError> start_shelf_place(
         const SessionToken& token,
         std::string_view expected,
         const CommandLine& command,

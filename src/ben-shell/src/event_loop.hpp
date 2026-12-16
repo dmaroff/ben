@@ -433,10 +433,10 @@ public:
         resize_pty_ = std::move(resize_pty);
     }
 
-    // Turns on the AI shelf, which in S1 shows placeholder text: the focus key at the prompt
-    // opens and closes it. Call after `set_charset`, `set_screen_size` and `set_pty_resize`,
-    // and before `run`.
-    void enable_shelf(ShelfAppearance appearance = {});
+    // Turns on the AI shelf, which shows a made-up conversation until requests are answered in
+    // it (S4): the focus shortcut at the prompt moves the focus to it, opening it, and back.
+    // Call after `set_charset`, `set_screen_size` and `set_pty_resize`, and before `run`.
+    void enable_shelf(ShelfAppearance appearance = {}, ShelfOptions options = {});
 
     // Whether the shelf is drawn, for tests.
     [[nodiscard]] bool shelf_drawn() const
@@ -612,7 +612,7 @@ private:
     // cycle or a recall.
     [[nodiscard]] bool thinking() const
     {
-        return pending_ask_ || (placing_ && !cycling_to_ && !recalling_);
+        return pending_ask_ || (placing_ && !cycling_to_ && !recalling_ && !shelf_placing_);
     }
     // The terminal's size, as `set_screen_size` decides.
     [[nodiscard]] WindowSize screen_size() const;
@@ -648,6 +648,29 @@ private:
     [[nodiscard]] ShelfContext shelf_context() const;
     // Does what the shelf decided, in the order `ShelfStep` gives.
     [[nodiscard]] std::expected<void, IoError> apply(ShelfStep step);
+    // The rows of the transcript as the shelf draws them, and how many the view has. Nothing
+    // while the shelf is not to be shown.
+    struct ShelfView
+    {
+        std::vector<TranscriptRow> rows;
+        std::size_t height = 0;
+    };
+    [[nodiscard]] std::optional<ShelfView> shelf_view() const;
+    // What the separator says the keys do now, or why nothing was placed.
+    [[nodiscard]] std::string shelf_hint() const;
+    // Moves the focus to the shelf, opening it if it is closed, at bash's prompt.
+    [[nodiscard]] std::expected<void, IoError> focus_shelf();
+    // Gives bash the focus back, and draws the shelf so.
+    [[nodiscard]] std::expected<void, IoError> focus_bash();
+    // Acts on keys typed while the shelf has focus. None reaches bash.
+    [[nodiscard]] std::expected<void, IoError> shelf_key_input(std::string_view bytes);
+    [[nodiscard]] std::expected<void, IoError> shelf_key(ShelfKey key);
+    // Asks bash to place the selected command, over the request it answers or an empty line.
+    [[nodiscard]] std::expected<void, IoError> place_from_shelf();
+    // Ends that placement with bash's reply.
+    [[nodiscard]] std::expected<void, IoError> handle_shelf_placement(const readline::PlacementMessage& reply);
+    // Takes the focus back from a shelf that is no longer shown, or a prompt that is gone.
+    [[nodiscard]] std::expected<void, IoError> check_shelf_focus();
     // Takes the keys read: the shelf's cursor reply and the focus key are Ben's, the rest go on.
     [[nodiscard]] std::expected<void, IoError> shelf_input(std::string keys);
     std::function<void(WindowSize)> resize_pty_;
@@ -659,6 +682,22 @@ private:
     std::optional<Shelf> shelf_;
     // Bash has bound the focus key, so Ben may take it.
     bool focus_available_ = false;
+    ShelfOptions shelf_options_;
+    // Reads the keys while the shelf has focus, which `shelf_appearance_.focus` says.
+    std::optional<ShelfKeyDecoder> shelf_keys_;
+    CommandSelection shelf_selection_;
+    // Why nothing was placed, until the next key in the shelf or change of focus.
+    std::string shelf_notice_;
+    // The pending placement is the shelf's.
+    bool shelf_placing_ = false;
+    // After a placement from the shelf, a key that runs the line is discarded for a moment, so
+    // a repeated Enter cannot run the command before it has been seen (SHF-9).
+    struct EnterGuard
+    {
+        readline::Clock::time_point until;
+        readline::EditingMode mode = readline::EditingMode::Emacs;
+    };
+    std::optional<EnterGuard> enter_guard_;
     // Gives the execution capture bash's output between two messages.
     void capture_output(std::string_view output);
     // Records an execution the capture closed, if any.

@@ -126,6 +126,21 @@ inline constexpr Rgb kDefaultHintColor{.red = 0x78, .green = 0x8A, .blue = 0x9B}
 // `#C5A344`, a muted amber.
 inline constexpr Rgb kDefaultShelfFocusColor{.red = 0xC5, .green = 0xA3, .blue = 0x44};
 
+// The AI shelf's settings (CFG-11 to CFG-13): the key that moves the focus, the key that
+// closes the shelf while it has focus, and the shelf's height in rows, its separator included.
+inline constexpr AiShortcut kDefaultFocusShortcut = AiShortcut::F7;
+inline constexpr char kDefaultShelfDismissKey = 'q';
+inline constexpr std::uint16_t kDefaultShelfRows = 9;
+inline constexpr std::uint16_t kMinShelfRows = 3;
+
+// Whether `shortcut` may be the focus shortcut (D-60).
+[[nodiscard]] constexpr bool is_focus_shortcut(AiShortcut shortcut)
+{
+    return shortcut == AiShortcut::F2 || shortcut == AiShortcut::F3 || shortcut == AiShortcut::F4 ||
+           shortcut == AiShortcut::F7 || shortcut == AiShortcut::F8 || shortcut == AiShortcut::F9 ||
+           shortcut == AiShortcut::CtrlCaret;
+}
+
 struct ChatSettings
 {
     ChatProvider provider;
@@ -140,6 +155,10 @@ struct ChatSettings
     // The colour of the AI shelf's separator while the shelf has focus
     // (`[appearance] shelf_focus_color`).
     Rgb shelf_focus_color = kDefaultShelfFocusColor;
+    // `focus-shortcut`, `shelf-dismiss-key` and `shelf-height`.
+    AiShortcut focus_shortcut = kDefaultFocusShortcut;
+    char shelf_dismiss_key = kDefaultShelfDismissKey;
+    std::uint16_t shelf_height = kDefaultShelfRows;
 };
 
 // `Anthropic` or `Local`.

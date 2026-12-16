@@ -7,7 +7,9 @@
 // `ai-shortcut = "Ctrl+]"`. Whether a setting is required is the launch's concern
 // (cli.hpp, D-39); here every one may be missing. The optional `[appearance]` table holds
 // `hint_color = "#788A9B"`, the colour of Ben's prompt mark, as `#` and six hexadecimal
-// digits (CFG-9). A file that is not valid TOML, or holds an unknown key, a value of the wrong type or an invalid
+// digits (CFG-9). The optional top-level `focus-shortcut`, `shelf-dismiss-key` and
+// `shelf-height`, the AI shelf's (CFG-11 to CFG-13), are read but not set by `ben set`. A file
+// that is not valid TOML, or holds an unknown key, a value of the wrong type or an invalid
 // value, is reported as an error, and `set` then leaves it untouched (CFG-8). The one
 // exception is the value `set` is asked to replace: it may be invalid, such as a shortcut
 // that is no longer supported, so the setting can be repaired with `ben set` without
@@ -36,6 +38,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <optional>
@@ -212,6 +215,20 @@ public:
         return shelf_focus_color_;
     }
 
+    // `focus-shortcut`, `shelf-dismiss-key` and `shelf-height`, if the file sets them.
+    [[nodiscard]] std::optional<ben::shell::AiShortcut> focus_shortcut() const
+    {
+        return focus_shortcut_;
+    }
+    [[nodiscard]] std::optional<char> shelf_dismiss_key() const
+    {
+        return shelf_dismiss_key_;
+    }
+    [[nodiscard]] std::optional<std::uint16_t> shelf_height() const
+    {
+        return shelf_height_;
+    }
+
     // Saves `value`, normalized, for `property`, keeping the rest of the file. A file that
     // does not exist yet also gets `ai-shortcut = "Ctrl+]"`.
     [[nodiscard]] std::expected<void, ConfigError> set(Property property, std::string_view value);
@@ -249,6 +266,11 @@ private:
     std::array<std::optional<Setting>, kAllProperties.size()> settings_;
     std::optional<ben::shell::Rgb> hint_color_;
     std::optional<ben::shell::Rgb> shelf_focus_color_;
+    std::optional<ben::shell::AiShortcut> focus_shortcut_;
+    std::optional<char> shelf_dismiss_key_;
+    std::optional<std::uint16_t> shelf_height_;
+    // Where the last of the shelf's settings ends, so a new setting is not put before it.
+    std::size_t shelf_settings_end_ = 0;
     bool exists_ = false;
 };
 

@@ -41,6 +41,7 @@ inline constexpr std::string_view kAiShortcutNameEnvVar = "BEN_AI_SHORTCUT_NAME"
 // The environment variable that tells bash to bind the AI shelf's focus key to nothing, in
 // readline's notation. Set only while the shelf is on; bash keeps a binding of the user's own.
 inline constexpr std::string_view kFocusKeyEnvVar = "BEN_FOCUS_KEY";
+inline constexpr std::string_view kFocusKeyNameEnvVar = "BEN_FOCUS_KEY_NAME";
 
 // The SGR parameters for `color` on the terminal of `command`, judged from its environment:
 //   - none if `NO_COLOR` is set and not empty, or `TERM` is unset, empty or `dumb`;

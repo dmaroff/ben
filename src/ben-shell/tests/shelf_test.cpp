@@ -13,11 +13,14 @@
 namespace
 {
 
+using namespace std::chrono_literals;
 using ben::shell::CursorPosition;
 using ben::shell::CursorReply;
 using ben::shell::ReplyForm;
 using ben::shell::Shelf;
 using ben::shell::ShelfContext;
+using ben::shell::ShelfKey;
+using ben::shell::ShelfKeyDecoder;
 using ben::shell::ShelfLayout;
 using ben::shell::ShelfOutputFilter;
 using ben::shell::ShelfRefusal;
@@ -576,6 +579,85 @@ TEST(ShelfDrawing, AProgramThatTurnedAutowrapOffGetsItBackOff)
     EXPECT_TRUE(filter.restore_state().ends_with("\x1b[?7l"));
     std::ignore = filter.filter("\x1b[?7h");
     EXPECT_EQ(filter.restore_state().find("\x1b[?7"), std::string::npos);
+}
+
+constexpr std::string_view kF7 = "\x1b[18~";
+
+std::vector<ShelfKey> keys_of(std::string_view bytes)
+{
+    ShelfKeyDecoder decoder(kF7, 'q');
+    return decoder.decode(bytes, {});
+}
+
+TEST(ShelfKeys, EveryKeyOfTheShelfIsReadInItsForms)
+{
+    using enum ShelfKey;
+    EXPECT_EQ(keys_of("\x1b[A\x1bOA\x1b[B\x1bOB"), (std::vector{Up, Up, Down, Down}));
+    EXPECT_EQ(keys_of("\x1b[5~\x1b[6~"), (std::vector{PageUp, PageDown}));
+    EXPECT_EQ(keys_of("\x1b[H\x1bOH\x1b[1~\x1b[7~"), (std::vector{Home, Home, Home, Home}));
+    EXPECT_EQ(keys_of("\x1b[F\x1bOF\x1b[4~\x1b[8~"), (std::vector{End, End, End, End}));
+    EXPECT_EQ(keys_of("\t\x1b[Z\r\n\x1bOM"), (std::vector{Tab, BackTab, Enter, Enter, Enter}));
+    EXPECT_EQ(keys_of("q\x1b[18~"), (std::vector{Dismiss, Focus}));
+    EXPECT_EQ(keys_of("\x1b\x1b"), (std::vector{Escape}));
+}
+
+TEST(ShelfKeys, TheConfiguredKeysAreTheOnlyOnesThatAct)
+{
+    ShelfKeyDecoder decoder("\x1e", 'x');
+    EXPECT_EQ(decoder.decode("q\x1b[18~\x1ex", {}), (std::vector{ShelfKey::Focus, ShelfKey::Dismiss}));
+}
+
+TEST(ShelfKeys, KeysWithNoMeaningGiveNothing)
+{
+    // Text, control keys, Alt with a key or an arrow, modified arrows and other function keys.
+    EXPECT_TRUE(keys_of("abc Q\x03\x04\x15\x7f\x1bq\x1bz").empty());
+    EXPECT_TRUE(keys_of("\x1b\x1b[A\x1b[1;5A\x1b[1;2H\x1b[24~\x1bOP\x1b[15~\x1b[?1;2R").empty());
+}
+
+TEST(ShelfKeys, ABracketedPasteGivesNothingHoweverItIsSplit)
+{
+    const std::string paste = "\x1b[200~q\r\t\x1b[Aq\r\x1b[201~\t";
+    for (std::size_t cut = 0; cut <= paste.size(); ++cut)
+    {
+        ShelfKeyDecoder decoder(kF7, 'q');
+        std::vector<ShelfKey> keys = decoder.decode(std::string_view(paste).substr(0, cut), {});
+        const std::vector<ShelfKey> rest = decoder.decode(std::string_view(paste).substr(cut), {});
+        keys.insert(keys.end(), rest.begin(), rest.end());
+        EXPECT_EQ(keys, std::vector{ShelfKey::Tab}) << "cut at " << cut;
+        EXPECT_FALSE(decoder.in_paste());
+    }
+}
+
+TEST(ShelfKeys, ASplitSequenceIsOneKeyAndALoneEscapeWaits)
+{
+    const std::string_view up = "\x1b[A";
+    const auto start = ben::shell::readline::Clock::time_point{};
+    for (std::size_t cut = 1; cut < up.size(); ++cut)
+    {
+        ShelfKeyDecoder decoder(kF7, 'q');
+        EXPECT_TRUE(decoder.decode(up.substr(0, cut), start).empty());
+        EXPECT_TRUE(decoder.deadline().has_value());
+        EXPECT_EQ(decoder.decode(up.substr(cut), start), std::vector{ShelfKey::Up}) << "cut at " << cut;
+        EXPECT_FALSE(decoder.deadline().has_value());
+    }
+    ShelfKeyDecoder decoder(kF7, 'q');
+    EXPECT_TRUE(decoder.decode("\x1b", start).empty());
+    EXPECT_EQ(decoder.timeout(start + 1ms), std::nullopt);
+    EXPECT_EQ(decoder.timeout(start + 100ms), ShelfKey::Escape);
+    EXPECT_EQ(decoder.timeout(start + 200ms), std::nullopt);
+    // Any other unfinished sequence is dropped, not taken for Esc.
+    EXPECT_TRUE(decoder.decode("\x1b[1;", start).empty());
+    EXPECT_EQ(decoder.timeout(start + 100ms), std::nullopt);
+    EXPECT_EQ(decoder.decode("\t", start), std::vector{ShelfKey::Tab});
+}
+
+TEST(ShelfLayouts, TheConfiguredHeightShrinksToLeaveBashItsRows)
+{
+    using ben::shell::shelf_layout;
+    EXPECT_EQ(shelf_layout({.rows = 40, .columns = 80}, 15), (ShelfLayout{.shelf_rows = 15, .bash_rows = 25}));
+    EXPECT_EQ(shelf_layout({.rows = 13, .columns = 80}, 15), (ShelfLayout{.shelf_rows = 5, .bash_rows = 8}));
+    EXPECT_EQ(shelf_layout({.rows = 24, .columns = 80}, 3), (ShelfLayout{.shelf_rows = 3, .bash_rows = 21}));
+    EXPECT_EQ(shelf_layout({.rows = 10, .columns = 80}, 15), std::nullopt);
 }
 
 } // namespace

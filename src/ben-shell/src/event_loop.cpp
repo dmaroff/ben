@@ -42,6 +42,9 @@ constexpr WindowSize kFallbackSize{.rows = 24, .columns = 80};
 // thread learns of a resize, and it does not write to the screen, so the core checks.
 constexpr std::chrono::milliseconds kResizeCheck{100};
 
+// How long after a placement from the shelf a key that runs the line is discarded.
+constexpr std::chrono::milliseconds kShelfEnterGuard{500};
+
 // How long bash has to acknowledge a placement. Past it, the placement is not confirmed, line
 // requests are suspended, and bash refuses the request if it comes to it later.
 constexpr std::chrono::milliseconds kPlacementTimeout{2000};
@@ -287,26 +290,270 @@ void Core::set_session_history(SessionHistory history)
     capture_.emplace(std::string(token_.as_hex()));
 }
 
-void Core::enable_shelf(ShelfAppearance appearance)
+void Core::enable_shelf(ShelfAppearance appearance, ShelfOptions options)
 {
     shelf_appearance_ = std::move(appearance);
     shelf_appearance_.utf8 = charset_ == Charset::Utf8;
-    shelf_appearance_.keys = "F7 closes";
+    shelf_appearance_.focus = ShelfFocus::Bash;
+    shelf_options_ = options;
+    shelf_keys_.emplace(ai_shortcut_key(options.focus_shortcut).bytes, options.dismiss_key);
     add_sample_conversation(transcript_);
-    // The preview of shelf focus starts at the oldest message, to show the note about newer
-    // ones: the keys that scroll come with focus (S3).
-    if (shelf_appearance_.focus == ShelfFocus::Shelf)
-    {
-        const std::vector<TranscriptRow> rows =
-            layout_transcript(transcript_, screen_size().columns - 1U, shelf_appearance_.utf8);
-        transcript_scroll_.home(rows, kShelfRows - 1);
-    }
     shelf_.emplace(
         screen_size(),
         [this](ShelfLayout layout, std::uint16_t columns)
         {
-            return render_shelf(transcript_, transcript_scroll_, shelf_appearance_, layout.shelf_rows, columns);
-        });
+            ShelfAppearance drawn = shelf_appearance_;
+            drawn.keys = shelf_hint();
+            if (drawn.focus == ShelfFocus::Shelf)
+            {
+                // A new size can leave the selected command out of view.
+                shelf_selection_.show(
+                    layout_transcript(transcript_, columns - 1U, drawn.utf8), transcript_scroll_,
+                    layout.shelf_rows - 1U);
+                drawn.selected = shelf_selection_.selected();
+            }
+            return render_shelf(transcript_, transcript_scroll_, drawn, layout.shelf_rows, columns);
+        },
+        options.rows);
+}
+
+std::string Core::shelf_hint() const
+{
+    if (!shelf_notice_.empty())
+    {
+        return shelf_notice_;
+    }
+    if (shelf_appearance_.focus == ShelfFocus::Bash)
+    {
+        return std::format("{} switches", ai_shortcut_key(shelf_options_.focus_shortcut).name);
+    }
+    // The most needed first: a narrow terminal cuts the end.
+    const std::string_view between = shelf_appearance_.utf8 ? " · " : " - ";
+    return std::format("Enter places{0}Esc Bash{0}{1} closes{0}Tab next", between, shelf_options_.dismiss_key);
+}
+
+std::optional<Core::ShelfView> Core::shelf_view() const
+{
+    const std::optional<ShelfLayout> layout = shelf_->layout();
+    const WindowSize size = screen_size();
+    if (!layout || size.columns == 0)
+    {
+        return std::nullopt;
+    }
+    return ShelfView{
+        .rows = layout_transcript(transcript_, size.columns - 1U, shelf_appearance_.utf8),
+        .height = layout->shelf_rows - 1U,
+    };
+}
+
+std::expected<void, IoError> Core::focus_shelf()
+{
+    // The lines below the prompt are where the shelf may be drawn.
+    if (std::expected<void, IoError> removed = write_screen(toast_.dismiss() + thinking_.hide() + indicator_.hide());
+        !removed)
+    {
+        return removed;
+    }
+    shelf_notice_.clear();
+    shelf_keys_->reset();
+    ShelfStep step;
+    if (!shelf_->wanted())
+    {
+        step = shelf_->toggle(shelf_context());
+        if (step.refused)
+        {
+            return apply(std::move(step));
+        }
+    }
+    const std::optional<ShelfView> view = shelf_view();
+    if (!view)
+    {
+        // Opened before, and the terminal has become too small since.
+        step.refused = ShelfRefusal::TooSmall;
+        return apply(std::move(step));
+    }
+    shelf_appearance_.focus = ShelfFocus::Shelf;
+    shelf_selection_.show(view->rows, transcript_scroll_, view->height);
+    if (std::expected<void, IoError> applied = apply(std::move(step)); !applied)
+    {
+        return applied;
+    }
+    return apply(shelf_->refresh(shelf_context()));
+}
+
+std::expected<void, IoError> Core::focus_bash()
+{
+    shelf_appearance_.focus = ShelfFocus::Bash;
+    // A paste still going on is still taken here (`ShelfKeyDecoder::in_paste`).
+    if (!shelf_keys_->in_paste())
+    {
+        shelf_keys_->reset();
+    }
+    return apply(shelf_->refresh(shelf_context()));
+}
+
+std::expected<void, IoError> Core::shelf_key_input(std::string_view bytes)
+{
+    paste_.observe(bytes);
+    const bool focused = shelf_appearance_.focus == ShelfFocus::Shelf;
+    const std::vector<ShelfKey> keys = shelf_keys_->decode(bytes, readline::Clock::now());
+    if (!focused)
+    {
+        // The end of a paste that began in the shelf.
+        return {};
+    }
+    for (const ShelfKey key : keys)
+    {
+        if (std::expected<void, IoError> handled = shelf_key(key); !handled)
+        {
+            return handled;
+        }
+        // Whatever follows the key that left the shelf, or asked bash for a placement, in the
+        // same read is discarded.
+        if (shelf_appearance_.focus != ShelfFocus::Shelf || waiting())
+        {
+            shelf_keys_->reset();
+            break;
+        }
+    }
+    return {};
+}
+
+std::expected<void, IoError> Core::shelf_key(ShelfKey key)
+{
+    shelf_notice_.clear();
+    if (key == ShelfKey::Escape || key == ShelfKey::Focus)
+    {
+        return focus_bash();
+    }
+    if (key == ShelfKey::Dismiss)
+    {
+        shelf_appearance_.focus = ShelfFocus::Bash;
+        shelf_keys_->reset();
+        return apply(shelf_->toggle(shelf_context()));
+    }
+    const std::optional<ShelfView> view = shelf_view();
+    if (!view)
+    {
+        return {};
+    }
+    const std::size_t page = std::max<std::size_t>(view->height - 1, 1);
+    switch (key)
+    {
+        case ShelfKey::Up:
+        case ShelfKey::PageUp:
+            transcript_scroll_.up(view->rows, view->height, key == ShelfKey::Up ? 1 : page);
+            shelf_selection_.follow(view->rows, transcript_scroll_, view->height, false);
+            break;
+        case ShelfKey::Down:
+        case ShelfKey::PageDown:
+            transcript_scroll_.down(view->rows, view->height, key == ShelfKey::Down ? 1 : page);
+            shelf_selection_.follow(view->rows, transcript_scroll_, view->height, true);
+            break;
+        case ShelfKey::Home:
+            transcript_scroll_.home(view->rows, view->height);
+            shelf_selection_.follow(view->rows, transcript_scroll_, view->height, false);
+            break;
+        case ShelfKey::End:
+            transcript_scroll_.end();
+            shelf_selection_.follow(view->rows, transcript_scroll_, view->height, true);
+            break;
+        case ShelfKey::Tab:
+        case ShelfKey::BackTab:
+            shelf_selection_.step(view->rows, transcript_scroll_, view->height, key == ShelfKey::Tab);
+            break;
+        case ShelfKey::Enter:
+            return place_from_shelf();
+        case ShelfKey::Escape:
+        case ShelfKey::Dismiss:
+        case ShelfKey::Focus:
+            break;
+    }
+    return apply(shelf_->refresh(shelf_context()));
+}
+
+std::expected<void, IoError> Core::place_from_shelf()
+{
+    // Only a command the user can see is placed.
+    const std::optional<ShelfView> view = shelf_view();
+    if (!view || !shelf_->drawn() || !shelf_selection_.visible(view->rows, transcript_scroll_, view->height) ||
+        prompt_state_ != readline::PromptState::AtPrompt)
+    {
+        return apply(shelf_->refresh(shelf_context()));
+    }
+    const CommandRef selected = *shelf_selection_.selected();
+    const auto exchange = std::ranges::find(transcript_.exchanges(), selected.exchange, &Exchange::id);
+    const auto* reply =
+        exchange == transcript_.exchanges().end() ? nullptr : std::get_if<AssistantReply>(&exchange->outcome);
+    if (reply == nullptr || selected.index >= reply->commands.size())
+    {
+        return {};
+    }
+    const CommandLine& command = reply->commands[selected.index].command;
+    if (std::expected<void, readline::LineError> started = line_access_.start_shelf_place(
+            token_, exchange->request, command,
+            [this](std::string_view keys)
+            {
+                return pty_.send(keys);
+            },
+            readline::Clock::now(), kPlacementTimeout);
+        !started)
+    {
+        std::string reason = readline::to_string(started.error());
+        shelf_notice_ = "Not placed: " + reason;
+        placement_outcome_ = placement_outcome::NotSent{.reason = std::move(reason)};
+        if (std::expected<void, IoError> rung = write_screen(kBell); !rung)
+        {
+            return rung;
+        }
+        return apply(shelf_->refresh(shelf_context()));
+    }
+    placing_ = true;
+    shelf_placing_ = true;
+    // Bash's redraw of the line with the command, once placed, is typed out (SUG-12).
+    awaited_redraw_ = AwaitedRedraw{
+        .command = command.text(),
+        .until = readline::Clock::now() + kPlacementTimeout + kRedrawWait,
+    };
+    return {};
+}
+
+std::expected<void, IoError> Core::handle_shelf_placement(const readline::PlacementMessage& reply)
+{
+    if (reply.result != readline::PlacementResult::Placed)
+    {
+        // The line is the user's: bash replaced nothing, and the focus stays in the shelf.
+        awaited_redraw_.reset();
+        placement_outcome_ = placement_outcome::Refused{.result = reply.result};
+        shelf_notice_ = reply.result == readline::PlacementResult::Changed
+                            ? "The line was edited: nothing placed"
+                            : std::string(refusal_text(reply.result, false));
+        if (std::expected<void, IoError> rung = write_screen(kBell); !rung)
+        {
+            return rung;
+        }
+        return apply(shelf_->refresh(shelf_context()));
+    }
+    placement_outcome_ = placement_outcome::Placed{.command = reply.line};
+    if (awaited_redraw_)
+    {
+        awaited_redraw_->until = readline::Clock::now() + kRedrawWait;
+    }
+    // The line no longer holds what inline assistance or recall put there.
+    suggestions_.reset();
+    recall_.reset();
+    enter_guard_ = EnterGuard{.until = readline::Clock::now() + kShelfEnterGuard, .mode = reply.mode};
+    return focus_bash();
+}
+
+std::expected<void, IoError> Core::check_shelf_focus()
+{
+    if (shelf_appearance_.focus == ShelfFocus::Shelf && !shelf_placing_ &&
+        (prompt_state_ != readline::PromptState::AtPrompt || !shelf_->showable()))
+    {
+        return focus_bash();
+    }
+    return {};
 }
 
 ShelfContext Core::shelf_context() const
@@ -376,19 +623,14 @@ std::expected<void, IoError> Core::shelf_input(std::string keys)
         return applied;
     }
     // The focus key, alone in its read, at bash's own prompt, with nothing of Ben's in
-    // progress. Otherwise it goes on, to bash or the running program, like any key.
-    if (keys == kFocusKey && focus_available_ && prompt_state_ == readline::PromptState::AtPrompt &&
-        !handoff_.after_enter() && !handoff_.deadline() && !waiting() && !model_dialog_ && !typing_.active() &&
-        !paste_.in_paste())
+    // progress. Otherwise it goes on, to bash or the running program, like any key. While the
+    // shelf has focus, it is one of the shelf's keys.
+    if (shelf_appearance_.focus == ShelfFocus::Bash && keys == ai_shortcut_key(shelf_options_.focus_shortcut).bytes &&
+        focus_available_ && prompt_state_ == readline::PromptState::AtPrompt && !handoff_.after_enter() &&
+        !handoff_.deadline() && !waiting() && !model_dialog_ && !typing_.active() && !paste_.in_paste() &&
+        !shelf_keys_->in_paste())
     {
-        // The lines below the prompt are where the shelf may be drawn.
-        if (std::expected<void, IoError> removed =
-                write_screen(toast_.dismiss() + thinking_.hide() + indicator_.hide());
-            !removed)
-        {
-            return removed;
-        }
-        return apply(shelf_->toggle(shelf_context()));
+        return focus_shelf();
     }
     if (keys.empty())
     {
@@ -456,13 +698,15 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 : std::nullopt;
         const std::optional<readline::Clock::time_point> shelf_wait =
             shelf_ ? shelf_->deadline(readline::Clock::now()) : std::nullopt;
+        const std::optional<readline::Clock::time_point> shelf_escape =
+            shelf_keys_ ? shelf_keys_->deadline() : std::nullopt;
         Event event;
         const std::optional<readline::Clock::time_point> redraw_wait =
             awaited_redraw_ ? std::optional(awaited_redraw_->until) : std::nullopt;
         const PopStatus status = events.pop(
             event, earliest(
                        {line_access_.deadline(), handoff_.deadline(), model_escape, resize_check, toast_.deadline(),
-                        typing_.deadline(), redraw_wait, escape_toggle_until_, shelf_wait}));
+                        typing_.deadline(), redraw_wait, escape_toggle_until_, shelf_wait, shelf_escape}));
         if (status == PopStatus::Closed)
         {
             break;
@@ -622,9 +866,21 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         }
         if (shelf_)
         {
+            const std::optional<ShelfKey> escape = shelf_keys_->timeout(readline::Clock::now());
+            if (escape && shelf_appearance_.focus == ShelfFocus::Shelf && !waiting())
+            {
+                if (std::expected<void, IoError> handled = shelf_key(*escape); !handled)
+                {
+                    return handled;
+                }
+            }
             if (std::expected<void, IoError> checked = apply(shelf_->check(shelf_context())); !checked)
             {
                 return checked;
+            }
+            if (std::expected<void, IoError> focused = check_shelf_focus(); !focused)
+            {
+                return focused;
             }
         }
     }
@@ -637,6 +893,10 @@ std::expected<void, IoError> Core::handle_input(std::string_view bytes)
     {
         paste_.observe(bytes);
         return model_input(bytes);
+    }
+    if (shelf_ && !waiting() && (shelf_appearance_.focus == ShelfFocus::Shelf || shelf_keys_->in_paste()))
+    {
+        return shelf_key_input(bytes);
     }
     return shell_input(bytes);
 }
@@ -681,6 +941,11 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
             paste_.observe(bytes);
             return write_screen(kBell);
         }
+    }
+    if (enter_guard_ && readline::Clock::now() < enter_guard_->until && has_execution_key(bytes, enter_guard_->mode))
+    {
+        paste_.observe(bytes);
+        return write_screen(kBell);
     }
     const bool at_prompt = prompt_state_ == readline::PromptState::AtPrompt;
     if (recall_ && !bytes.empty())
@@ -1271,6 +1536,10 @@ std::expected<void, IoError> Core::handle_recall_placement(
 std::expected<void, IoError> Core::handle_placement(const readline::PlacementMessage& reply)
 {
     placing_ = false;
+    if (std::exchange(shelf_placing_, false))
+    {
+        return handle_shelf_placement(reply);
+    }
     if (const std::optional<RecallPlacement> recalled = std::exchange(recalling_, std::nullopt))
     {
         return handle_recall_placement(reply, recalled->target);
@@ -1326,6 +1595,14 @@ std::expected<void, IoError> Core::placement_timed_out()
     if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
     {
         return hidden;
+    }
+    if (std::exchange(shelf_placing_, false))
+    {
+        // Bash may have placed it: the user is shown the line.
+        if (std::expected<void, IoError> focused = focus_bash(); !focused)
+        {
+            return focused;
+        }
     }
     return show_status("Placement not confirmed.");
 }

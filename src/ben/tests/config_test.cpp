@@ -822,4 +822,84 @@ TEST(ConfigFile, ReadsTheShelfFocusColorBesideTheHintColor)
     EXPECT_NE(load_error(path).find("`appearance.shelf_focus_color` must be a quoted colour"), std::string::npos);
 }
 
+TEST(ConfigFile, ReadsTheShelfSettings)
+{
+    const TestDir dir("shelf-settings");
+    const auto path = dir.path() / "settings.toml";
+    write(path, "focus-shortcut = \"ctrl+^\"\nshelf-dismiss-key = \"x\"\nshelf-height = 12\n");
+    const auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value()) << to_string(file.error());
+    EXPECT_EQ(file->focus_shortcut(), ben::shell::AiShortcut::CtrlCaret);
+    EXPECT_EQ(file->shelf_dismiss_key(), 'x');
+    EXPECT_EQ(file->shelf_height(), 12);
+    write(path, "");
+    EXPECT_EQ(ConfigFile::load(path)->focus_shortcut(), std::nullopt);
+    EXPECT_EQ(ConfigFile::load(path)->shelf_dismiss_key(), std::nullopt);
+    EXPECT_EQ(ConfigFile::load(path)->shelf_height(), std::nullopt);
+}
+
+TEST(ConfigFile, RefusesInvalidShelfSettings)
+{
+    const TestDir dir("shelf-settings-invalid");
+    const auto path = dir.path() / "settings.toml";
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        {"focus-shortcut = \"F5\"", "`focus-shortcut` must be one of"},
+        {"focus-shortcut = \"F6\"", "`focus-shortcut` must be one of"},
+        {"focus-shortcut = \"Ctrl+]\"", "`focus-shortcut` must be one of"},
+        {"focus-shortcut = 7", "`focus-shortcut` must be one of"},
+        {"shelf-dismiss-key = \"Q\"", "`shelf-dismiss-key` must be one lowercase letter"},
+        {"shelf-dismiss-key = \"qq\"", "`shelf-dismiss-key` must be one lowercase letter"},
+        {"shelf-dismiss-key = \"\"", "`shelf-dismiss-key` must be one lowercase letter"},
+        {"shelf-dismiss-key = \"Esc\"", "`shelf-dismiss-key` must be one lowercase letter"},
+        {"shelf-height = 2", "`shelf-height` must be a whole number of rows, at least 3"},
+        {"shelf-height = -9", "`shelf-height` must be"},
+        {"shelf-height = 70000", "`shelf-height` must be"},
+        {"shelf-height = 9.5", "`shelf-height` must be"},
+        {"shelf-height = \"9\"", "`shelf-height` must be"},
+        {"ai-shortcut = \"F8\"\nfocus-shortcut = \"F8\"", "are both F8, and must differ"},
+    };
+    for (const auto& [contents, expected] : cases)
+    {
+        write(path, contents);
+        const std::string message = load_error(path);
+        EXPECT_NE(message.find(expected), std::string::npos) << contents << ": " << message;
+    }
+}
+
+TEST(ConfigFile, TheDefaultFocusShortcutMayMeetTheAiShortcutButAWrittenOneMayNot)
+{
+    const TestDir dir("shelf-conflict");
+    const auto path = dir.path() / "settings.toml";
+    // The shelf is then unavailable, which Bash's setup says.
+    write(path, "ai-shortcut = \"F7\"\n");
+    EXPECT_TRUE(ConfigFile::load(path).has_value());
+
+    const std::string written = "ai-shortcut = \"Ctrl+]\"\nfocus-shortcut = \"F8\"\n";
+    write(path, written);
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    EXPECT_FALSE(file->set(Property::AiShortcut, "F8").has_value());
+    EXPECT_EQ(read(path), written);
+
+    // `ben set ai-shortcut` repairs a file that has the conflict.
+    write(path, "ai-shortcut = \"F8\"\nfocus-shortcut = \"F8\"\n");
+    EXPECT_FALSE(ConfigFile::load(path).has_value());
+    auto repaired = ConfigFile::load_to_replace(path, Property::AiShortcut);
+    ASSERT_TRUE(repaired.has_value());
+    EXPECT_TRUE(repaired->set(Property::AiShortcut, "F2").has_value());
+    EXPECT_TRUE(ConfigFile::load(path).has_value());
+}
+
+TEST(ConfigFile, ANewSettingGoesAfterTheShelfSettings)
+{
+    const TestDir dir("shelf-order");
+    const auto path = dir.path() / "settings.toml";
+    write(path, "provider = \"local\"\nshelf-height = 6\n\n[appearance]\nhint_color = \"#112233\"\n");
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file->set(Property::DefaultModel, "claude-haiku-5-5").has_value());
+    EXPECT_EQ(
+        read(path), "provider = \"local\"\nshelf-height = 6\ndefault-model = \"claude-haiku-5-5\"\n\n[appearance]\n"
+                    "hint_color = \"#112233\"\n");
+}
+
 } // namespace

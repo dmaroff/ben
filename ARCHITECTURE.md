@@ -1023,7 +1023,15 @@ The worker does one step at a time and the core decides the next one, because on
 
 **As built in S2 (2026-12-15).** `transcript_view.hpp` lays the transcript out as rows and keeps the scroll position, with no I/O. Requests wrap to three quarters of the width and stand against the right; replies start a column in; commands keep their spaces. Widths are the C library's `wcwidth` under a `C.UTF-8` locale of its own, an unknown character counting as two columns. A scrolled view is anchored to an exchange and row, so it holds its place when messages arrive or the text rewraps. The newer-messages note is on the separator, which costs no row. Ben turns autowrap off while it draws, so a width it underestimates cuts a row and never scrolls the screen.
 
-Until S4, `BEN_SHELF_PREVIEW=1` shows a made-up conversation, and `BEN_SHELF_PREVIEW=focus` shows it as with shelf focus, at its oldest message. The keys that move the focus and scroll arrive in S3.
+Until S4, `BEN_SHELF_PREVIEW=1` shows a made-up conversation.
+
+**As built in S3 (2026-12-15).** The focus is the `ShelfFocus` the separator is drawn from, so its colour and words cannot disagree with where the keys go. `ShelfKeyDecoder` (`shelf.hpp`) reads the keys in shelf focus: an Escape at the end of a read waits 100 ms for the rest of a sequence, and a bracketed paste is swallowed to its end, even if the shelf loses the focus meanwhile, because bash never saw it start. The focus returns to Bash by itself when the shelf is hidden (too few rows, a full-screen program) or the prompt is gone, so no key is taken by a shelf that is not shown.
+
+- **Selection.** Tab and Shift+Tab go round the commands and scroll to each. The selected command is always one in view: scrolling moves the selection with the view, and Enter places nothing that is not shown.
+- **Placement** uses a third request, `shelf <n> <expiry> <request> <command>`, which bash accepts over the request or an exactly empty line. Bash forgets the inline question and suggestion, so the AI shortcut over the placed command is a new request, not a toggle. On a refusal the focus **stays in the shelf**, which says why.
+- **A repeated Enter.** Keys typed while bash places are discarded, the typing effect discards Enter, and for 500 ms after the acknowledgement a key that runs the line is discarded, which covers a command shown at once.
+- **The default focus key may meet the AI shortcut.** A `focus-shortcut` written in the file must differ from `ai-shortcut`; with the setting left out and `ai-shortcut = "F7"`, the file stays valid, the shelf is unavailable and Bash's setup says so.
+- A terminal that sends nothing, or something else, for the focus key cannot reach the shelf; Ben cannot detect this, and `focus-shortcut` chooses another key.
 
 **Known limit, VS Code.** The narrowing limit described under S1 is more visible with a conversation: right-aligned rows are long, so more of them wrap, and pieces of the old shelf can stay above the new prompt and reach scrollback. Ben does not erase them, as it cannot tell them from Bash's own lines that rewrapped. No output is lost.
 

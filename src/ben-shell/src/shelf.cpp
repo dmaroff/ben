@@ -51,13 +51,162 @@ std::string cursor_to(unsigned row, unsigned column)
 
 } // namespace
 
-std::optional<ShelfLayout> shelf_layout(WindowSize size)
+std::vector<ShelfKey> ShelfKeyDecoder::decode(std::string_view bytes, readline::Clock::time_point now)
+{
+    constexpr std::string_view kPasteStart = "\x1b[200~";
+    constexpr std::string_view kPasteEnd = "\x1b[201~";
+    // Longer than any key's sequence.
+    constexpr std::size_t kLongest = 32;
+    std::string text = std::move(pending_) + std::string(bytes);
+    reset();
+    std::vector<ShelfKey> keys;
+    // Keeps the rest of the read until more of it comes, or the deadline passes.
+    const auto hold = [&](std::size_t from)
+    {
+        pending_ = text.substr(from);
+        deadline_ = now + kEscapeTimeout;
+    };
+    std::size_t at = 0;
+    while (at < text.size())
+    {
+        const std::string_view rest = std::string_view(text).substr(at);
+        if (in_paste_)
+        {
+            const std::size_t end = rest.find(kPasteEnd);
+            if (end == std::string_view::npos)
+            {
+                // The marker may be split: its possible start is kept, without a deadline.
+                const std::size_t escape = rest.rfind(kEscape);
+                if (escape != std::string_view::npos && kPasteEnd.starts_with(rest.substr(escape)))
+                {
+                    pending_ = rest.substr(escape);
+                }
+                break;
+            }
+            in_paste_ = false;
+            at += end + kPasteEnd.size();
+            continue;
+        }
+        if (rest.starts_with(focus_))
+        {
+            keys.push_back(ShelfKey::Focus);
+            at += focus_.size();
+            continue;
+        }
+        const char first = rest.front();
+        if (first != kEscape)
+        {
+            if (first == '\r' || first == '\n')
+            {
+                keys.push_back(ShelfKey::Enter);
+            }
+            else if (first == '\t')
+            {
+                keys.push_back(ShelfKey::Tab);
+            }
+            else if (first == dismiss_)
+            {
+                keys.push_back(ShelfKey::Dismiss);
+            }
+            ++at;
+            continue;
+        }
+        if (rest.size() == 1)
+        {
+            hold(at);
+            break;
+        }
+        if (rest[1] == kEscape)
+        {
+            // Alt with an arrow, on some terminals, is Escape before the arrow's sequence; two
+            // presses of Esc are two Escapes.
+            if (rest.size() > 2 && (rest[2] == '[' || rest[2] == 'O'))
+            {
+                const std::size_t end = rest.find_first_not_of("0123456789;", 3);
+                at += end == std::string_view::npos ? rest.size() : end + 1;
+                continue;
+            }
+            keys.push_back(ShelfKey::Escape);
+            ++at;
+            continue;
+        }
+        if (rest[1] != '[' && rest[1] != 'O')
+        {
+            // Alt with a key: it has no meaning here.
+            at += 2;
+            continue;
+        }
+        // `ESC [ parameters final` or `ESC O final`.
+        const std::size_t end = rest.find_first_not_of("0123456789;?<=>", 2);
+        if (end == std::string_view::npos)
+        {
+            if (rest.size() < kLongest)
+            {
+                hold(at);
+            }
+            break;
+        }
+        const std::string_view sequence = rest.substr(0, end + 1);
+        at += sequence.size();
+        if (sequence == kPasteStart)
+        {
+            in_paste_ = true;
+        }
+        else if (sequence == "\x1b[A" || sequence == "\x1bOA")
+        {
+            keys.push_back(ShelfKey::Up);
+        }
+        else if (sequence == "\x1b[B" || sequence == "\x1bOB")
+        {
+            keys.push_back(ShelfKey::Down);
+        }
+        else if (sequence == "\x1b[5~")
+        {
+            keys.push_back(ShelfKey::PageUp);
+        }
+        else if (sequence == "\x1b[6~")
+        {
+            keys.push_back(ShelfKey::PageDown);
+        }
+        else if (sequence == "\x1b[H" || sequence == "\x1bOH" || sequence == "\x1b[1~" || sequence == "\x1b[7~")
+        {
+            keys.push_back(ShelfKey::Home);
+        }
+        else if (sequence == "\x1b[F" || sequence == "\x1bOF" || sequence == "\x1b[4~" || sequence == "\x1b[8~")
+        {
+            keys.push_back(ShelfKey::End);
+        }
+        else if (sequence == "\x1b[Z")
+        {
+            keys.push_back(ShelfKey::BackTab);
+        }
+        else if (sequence == "\x1bOM")
+        {
+            // The keypad's Enter.
+            keys.push_back(ShelfKey::Enter);
+        }
+    }
+    return keys;
+}
+
+std::optional<ShelfKey> ShelfKeyDecoder::timeout(readline::Clock::time_point now)
+{
+    if (!deadline_ || now < *deadline_)
+    {
+        return std::nullopt;
+    }
+    const bool escape = pending_ == "\x1b";
+    reset();
+    return escape ? std::optional(ShelfKey::Escape) : std::nullopt;
+}
+
+std::optional<ShelfLayout> shelf_layout(WindowSize size, std::uint16_t rows)
 {
     if (size.columns < kMinShelfColumns || size.rows < kMinBashRows + kMinShelfRows)
     {
         return std::nullopt;
     }
-    const auto shelf = static_cast<std::uint16_t>(std::min<int>(kShelfRows, size.rows - kMinBashRows));
+    const auto shelf = static_cast<std::uint16_t>(std::min<int>(rows, size.rows - kMinBashRows));
     return ShelfLayout{.shelf_rows = shelf, .bash_rows = static_cast<std::uint16_t>(size.rows - shelf)};
 }
 
@@ -649,7 +798,7 @@ std::optional<ShelfLayout> Shelf::target() const
     {
         return std::nullopt;
     }
-    return shelf_layout(size_);
+    return shelf_layout(size_, rows_);
 }
 
 void Shelf::resize(ShelfStep& step, WindowSize bash_size)
@@ -682,10 +831,6 @@ void Shelf::begin_query(ShelfStep& step, readline::Clock::time_point now)
 ShelfStep Shelf::toggle(const ShelfContext& context)
 {
     ShelfStep step;
-    if (query_deadline_)
-    {
-        return step;
-    }
     if (wanted_)
     {
         wanted_ = false;
@@ -699,7 +844,7 @@ ShelfStep Shelf::toggle(const ShelfContext& context)
             step.refused = ShelfRefusal::NoCursorReport;
             return step;
         }
-        if (!shelf_layout(size_))
+        if (!shelf_layout(size_, rows_))
         {
             step.refused = ShelfRefusal::TooSmall;
             return step;
@@ -707,7 +852,23 @@ ShelfStep Shelf::toggle(const ShelfContext& context)
         wanted_ = true;
         filter_.set_hold_after_alternate_screen(true);
     }
-    if (open_ || target())
+    // A drawing under way takes the new state when its reply comes.
+    if (!query_deadline_ && (open_ || target()))
+    {
+        begin_query(step, context.now);
+    }
+    return step;
+}
+
+ShelfStep Shelf::refresh(const ShelfContext& context)
+{
+    ShelfStep step;
+    if (query_deadline_ || (!open_ && !target()))
+    {
+        return step;
+    }
+    redraw_wanted_ = true;
+    if (context.can_draw && filter_.idle() && !filter_.alternate_screen() && !filter_.origin_mode())
     {
         begin_query(step, context.now);
     }

@@ -266,6 +266,9 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
         // Checked when the file was read.
         .ai_shortcut = *ai_shortcut_from(*shortcut),
         .shelf_focus_color = file->shelf_focus_color().value_or(ben::shell::kDefaultShelfFocusColor),
+        .focus_shortcut = file->focus_shortcut().value_or(ben::shell::kDefaultFocusShortcut),
+        .shelf_dismiss_key = file->shelf_dismiss_key().value_or(ben::shell::kDefaultShelfDismissKey),
+        .shelf_height = file->shelf_height().value_or(ben::shell::kDefaultShelfRows),
     };
 }
 

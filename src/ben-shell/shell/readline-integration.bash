@@ -22,6 +22,7 @@
 #   <token> read <request>
 #   <token> replace <request> <hex>
 #   <token> place <request> <expiry> <expected hex> <command hex>
+#   <token> shelf <request> <expiry> <expected hex> <command hex>
 #   <token> recall <request> <expiry> <expected hex or -> <request hex or ->
 # Each key takes the most recent command in the pipe, and acts only if it carries the
 # session token and matches the key. Replies are bash line messages that start with the
@@ -37,7 +38,8 @@
 # is not read; Ben removes it with the session directory.
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
     printf 'ben: shell integration disabled: bash %s is older than 4.4\n' "$BASH_VERSION" >&2
-    unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_HINT_SGR BEN_AI_SHORTCUT BEN_AI_SHORTCUT_NAME BEN_FOCUS_KEY
+    unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_HINT_SGR BEN_AI_SHORTCUT BEN_AI_SHORTCUT_NAME BEN_FOCUS_KEY \
+        BEN_FOCUS_KEY_NAME
     if [ -r "$HOME/.bashrc" ]; then
         . "$HOME/.bashrc"
     fi
@@ -89,10 +91,15 @@ __ben_pattern='^(\\C-[]@^]|\\eO[QRS]|\\e\[1[5789]~|\\e\[20~)$'
 __ben_pattern='^[]^+[:alnum:]]{1,16}$'
 [[ $__ben_ai_shortcut_name =~ $__ben_pattern ]] || __ben_ai_shortcut=
 unset __ben_pattern
-# The AI shelf's key, only in the one form Ben gives.
+# The AI shelf's focus key, only in the forms of the keys `focus-shortcut` accepts.
 __ben_focus_key=${BEN_FOCUS_KEY-}
-[[ $__ben_focus_key == '\e[18~' ]] || __ben_focus_key=
-export -n __ben_focus_key
+__ben_focus_key_name=${BEN_FOCUS_KEY_NAME-}
+__ben_pattern='^(\\C-\^|\\eO[QRS]|\\e\[1[89]~|\\e\[20~)$'
+[[ $__ben_focus_key =~ $__ben_pattern ]] || __ben_focus_key=
+__ben_pattern='^(F[234789]|Ctrl\+\^)$'
+[[ $__ben_focus_key_name =~ $__ben_pattern ]] || __ben_focus_key=
+unset __ben_pattern
+export -n __ben_focus_key __ben_focus_key_name
 # Not exported, even if automatic export (set -a) is on.
 export -n __ben_session_token __ben_command_fifo __ben_mark_wanted __ben_mark_style \
     __ben_ai_shortcut __ben_ai_shortcut_name
@@ -102,7 +109,7 @@ fi
 # Read-only, so ~/.bashrc cannot change or unset it. Empty if setup failed.
 readonly __ben_session_token
 unset BEN_SESSION_TOKEN_FILE BEN_COMMAND_FIFO BEN_HINT_SGR BEN_AI_SHORTCUT BEN_AI_SHORTCUT_NAME \
-    BEN_FOCUS_KEY __ben_setup_error
+    BEN_FOCUS_KEY BEN_FOCUS_KEY_NAME __ben_setup_error
 unset -f __ben_take_token
 
 # Reports this bash's version to Ben, once, for the machine fingerprint (FP-1). Sent before
@@ -208,7 +215,7 @@ __ben_replace_line() {
     local token kind request hex line
     __ben_read_latest_command
     __ben_is_authentic "$token" || return
-    if [ "$kind" = place ] || [ "$kind" = recall ]; then
+    if [ "$kind" = place ] || [ "$kind" = shelf ] || [ "$kind" = recall ]; then
         __ben_place "$request" "$hex" "$kind"
         return
     fi
@@ -266,6 +273,9 @@ __ben_now_microseconds() {
 # empty line, and `-` stands for an empty expected line or an empty result. A recalled
 # request is the user's own text, not a suggestion: the question and the suggestion are
 # forgotten, so the AI shortcut over it is a new request, never a toggle.
+#
+# With $3 `shelf` (D-61), a command chosen in the AI shelf also replaces an exactly empty line,
+# and no other line than that and the expected one. Its question and suggestion are forgotten.
 __ben_place() {
     local request=$1 kind=${3-place} expiry expected command decoded now outcome=placed mode=emacs hex point
     local field='[0-9a-f]+'
@@ -286,10 +296,10 @@ __ben_place() {
                 outcome=expired
             elif read -t 0; then
                 outcome=typing
-            elif [[ $READLINE_LINE != "$expected" ]]; then
+            elif [[ $READLINE_LINE != "$expected" && ( $kind != shelf || -n $READLINE_LINE ) ]]; then
                 outcome=changed
             else
-                if [[ $kind == recall ]]; then
+                if [[ $kind != place ]]; then
                     __ben_question= __ben_suggestion= __ben_shown=
                 else
                     if [[ -z $__ben_suggestion || $expected != "$__ben_suggestion" ]]; then
@@ -642,25 +652,32 @@ __ben_install_model_key() {
 }
 
 # Binds the AI shelf's focus key to nothing, in every keymap, but only if no keymap has a
-# binding of the user's own for it; readline has none by default. Ben acts on the key itself at
-# the prompt and does not forward it then. The binding covers a key that reaches bash anyway,
-# such as one typed right after Enter, which readline would otherwise insert as `~`. `$_` is
-# passed so that it is kept. Once bound, tells Ben, which takes the key only when told.
+# binding of the user's own for it; readline's defaults for it are not the user's. Ben acts on
+# the key itself at the prompt and does not forward it then. The binding covers a key that
+# reaches bash anyway, such as one typed right after Enter, which readline would otherwise
+# insert. `$_` is passed so that it is kept. Once bound, tells Ben, which takes the key only
+# when told.
 __ben_install_focus_key() {
-    local keymap bound key=$__ben_focus_key
+    local keymap bound line key=$__ben_focus_key name=$__ben_focus_key_name
     [[ -n $key ]] || return 0
     if [[ $key == "$__ben_ai_shortcut" ]]; then
-        printf '%s\n' 'ben: the AI shelf is unavailable: its key, F7, is the AI shortcut.' >&2
+        printf '%s\n' "ben: the AI shelf is unavailable: its key, $name, is the AI shortcut. The" \
+            'focus-shortcut setting can choose another key.' >&2
         return 0
     fi
     for keymap in emacs vi-insert vi-command; do
         bound=$( { bind -m "$keymap" -p; bind -m "$keymap" -s
             bind -m "$keymap" -X; } 2>/dev/null | grep -F "\"$key\"")
-        if [[ -n $bound ]]; then
-            printf '%s\n' 'ben: the AI shelf is unavailable: your Bash configuration binds F7.' \
-                'Your binding is kept.' >&2
-            return 0
-        fi
+        while IFS= read -r line; do
+            case $line in
+                '' | "\"$key\": set-mark" | "\"$key\": character-search" | "\"$key\": self-insert") ;;
+                *)
+                    printf '%s\n' "ben: the AI shelf is unavailable: your Bash configuration binds $name." \
+                        'Your binding is kept. The focus-shortcut setting can choose another key.' >&2
+                    return 0
+                    ;;
+            esac
+        done <<< "$bound"
     done
     for keymap in emacs vi-insert vi-command; do
         bind -m "$keymap" -x "\"$key\": : \"\$_\""
@@ -777,4 +794,4 @@ if [ -n "${__ben_command_fd-}" ]; then
 fi
 unset -f __ben_install_hooks __ben_install_execution_keys __ben_install_model_key __ben_install_ask \
     __ben_install_focus_key
-unset __ben_ai_shortcut __ben_ai_shortcut_name __ben_focus_key
+unset __ben_ai_shortcut __ben_ai_shortcut_name __ben_focus_key __ben_focus_key_name

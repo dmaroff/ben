@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <limits>
 #include <sstream>
 #include <utility>
 #include <vector>
@@ -171,6 +172,11 @@ std::size_t byte_offset(std::string_view text, const std::vector<std::size_t>& s
 constexpr std::string_view kAppearanceTable = "appearance";
 constexpr std::string_view kHintColorKey = "hint_color";
 constexpr std::string_view kShelfFocusColorKey = "shelf_focus_color";
+
+// The AI shelf's settings, which `ben set` does not write.
+constexpr std::string_view kFocusShortcutKey = "focus-shortcut";
+constexpr std::string_view kShelfDismissKey = "shelf-dismiss-key";
+constexpr std::string_view kShelfHeightKey = "shelf-height";
 
 // The value of a hexadecimal digit, if it is one.
 std::optional<std::uint8_t> hex_digit(char digit)
@@ -486,6 +492,10 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(
     };
     ConfigFile file;
     const std::vector<std::size_t> starts = line_starts(text);
+    const auto end_of = [&text, &starts](const toml::node& node)
+    {
+        return byte_offset(text, starts, node.source().end);
+    };
     for (const Entry& entry : entries)
     {
         if (entry.key == "api-key")
@@ -503,6 +513,45 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(
             }
             file.hint_color_ = appearance->hint_color;
             file.shelf_focus_color_ = appearance->shelf_focus_color;
+            continue;
+        }
+        if (entry.key == kFocusShortcutKey)
+        {
+            const toml::value<std::string>* value = entry.node->as_string();
+            const std::optional<ben::shell::AiShortcut> shortcut =
+                value == nullptr ? std::nullopt : ben::shell::ai_shortcut_from_name(value->get());
+            if (!shortcut || !ben::shell::is_focus_shortcut(*shortcut))
+            {
+                return invalid(std::format("`{}` must be one of: F2, F3, F4, F7, F8, F9, Ctrl+^", entry.key));
+            }
+            file.focus_shortcut_ = shortcut;
+            file.shelf_settings_end_ = std::max(file.shelf_settings_end_, end_of(*entry.node));
+            continue;
+        }
+        if (entry.key == kShelfDismissKey)
+        {
+            const toml::value<std::string>* value = entry.node->as_string();
+            if (value == nullptr || value->get().size() != 1 || value->get().front() < 'a' ||
+                value->get().front() > 'z')
+            {
+                return invalid(std::format("`{}` must be one lowercase letter, \"a\" to \"z\"", entry.key));
+            }
+            file.shelf_dismiss_key_ = value->get().front();
+            file.shelf_settings_end_ = std::max(file.shelf_settings_end_, end_of(*entry.node));
+            continue;
+        }
+        if (entry.key == kShelfHeightKey)
+        {
+            const toml::value<std::int64_t>* value = entry.node->as_integer();
+            if (value == nullptr || value->get() < ben::shell::kMinShelfRows ||
+                value->get() > std::numeric_limits<std::uint16_t>::max())
+            {
+                return invalid(
+                    std::format(
+                        "`{}` must be a whole number of rows, at least {}", entry.key, ben::shell::kMinShelfRows));
+            }
+            file.shelf_height_ = static_cast<std::uint16_t>(value->get());
+            file.shelf_settings_end_ = std::max(file.shelf_settings_end_, end_of(*entry.node));
             continue;
         }
         const std::optional<Property> property = property_from_name(entry.key);
@@ -535,6 +584,18 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(
             .begin = begin,
             .end = end,
         };
+    }
+    // A focus shortcut the file names must not be the AI shortcut. The default may meet it:
+    // the shelf is then unavailable, and Bash's setup says so.
+    const std::optional<Setting>& ai = file.settings_.at(std::to_underlying(Property::AiShortcut));
+    if (file.focus_shortcut_ && replacing != Property::AiShortcut && ai && ai->valid &&
+        ben::shell::ai_shortcut_from_name(ai->value) == file.focus_shortcut_)
+    {
+        return invalid(
+            std::format(
+                "`{}` and `ai-shortcut` are both {}, and must differ. Change `{}` in the file, or run `ben set "
+                "ai-shortcut`",
+                kFocusShortcutKey, ai->value, kFocusShortcutKey));
     }
     file.path_ = path;
     file.text_ = std::move(text);
@@ -602,14 +663,22 @@ std::string ConfigFile::edited(Property property, std::string_view value) const
     // A save ends that line with a newline if the file did not.
     std::string text = text_;
     std::size_t after_last = text.starts_with(kByteOrderMark) ? kByteOrderMark.size() : 0;
-    for (const std::optional<Setting>& setting : settings_)
+    const auto after_line_of = [&text, &after_last](std::size_t end)
     {
-        if (setting && setting->end > after_last)
+        if (end > after_last)
         {
-            const std::size_t newline = text.find('\n', setting->end);
+            const std::size_t newline = text.find('\n', end);
             after_last = newline == std::string::npos ? text.size() : newline + 1;
         }
+    };
+    for (const std::optional<Setting>& setting : settings_)
+    {
+        if (setting)
+        {
+            after_line_of(setting->end);
+        }
     }
+    after_line_of(shelf_settings_end_);
     if (after_last == text.size() && after_last > 0 && !text.ends_with('\n') && !text.ends_with(kByteOrderMark))
     {
         text += line_ending;

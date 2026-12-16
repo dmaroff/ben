@@ -34,6 +34,8 @@
 
 #pragma once
 
+#include "ben/shell/chat_settings.hpp"
+#include "model_dialog.hpp"
 #include "readline/activation.hpp"
 #include "terminal.hpp"
 
@@ -50,17 +52,77 @@
 namespace ben::shell
 {
 
-// The shelf's height when the terminal is tall enough, its separator included, and the least it
-// may have.
-inline constexpr std::uint16_t kShelfRows = 9;
-inline constexpr std::uint16_t kMinShelfRows = 3;
 // Bash keeps at least this many rows; a shorter terminal has no shelf.
 inline constexpr std::uint16_t kMinBashRows = 8;
 inline constexpr std::uint16_t kMinShelfColumns = 20;
 
-// The focus shortcut, F7 (D-60). In S1 it opens and closes the placeholder shelf. Bash binds
-// it to nothing, only if the user has no binding of their own for it.
-inline constexpr std::string_view kFocusKey = "\x1b[18~";
+// The keys of the shelf as the settings name them (CFG-11 to CFG-13). The focus shortcut is
+// recognized by the bytes `ai_shortcut_key` gives; bash binds it to nothing, only if the user
+// has no binding of their own for it.
+struct ShelfOptions
+{
+    AiShortcut focus_shortcut = kDefaultFocusShortcut;
+    char dismiss_key = kDefaultShelfDismissKey;
+    // The separator included. A terminal that cannot spare them gives the shelf fewer.
+    std::uint16_t rows = kDefaultShelfRows;
+};
+
+// What a key does while the shelf has focus (SHF-5).
+enum class ShelfKey
+{
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Tab,
+    BackTab,
+    Enter,
+    Escape,
+    Dismiss,
+    Focus,
+};
+
+// Reads the keys typed while the shelf has focus. None of the bytes go anywhere else: a key
+// with no meaning, and everything inside a bracketed paste, gives nothing. An Escape, or the
+// start of a sequence, at the end of a read is held until the rest comes or
+// `kEscapeTimeout` passes, so a sequence split between reads is not taken for Esc.
+class ShelfKeyDecoder
+{
+public:
+    ShelfKeyDecoder(std::string_view focus_bytes, char dismiss_key) : focus_(focus_bytes), dismiss_(dismiss_key)
+    {
+    }
+
+    // The keys that `bytes` complete, in order.
+    [[nodiscard]] std::vector<ShelfKey> decode(std::string_view bytes, readline::Clock::time_point now);
+    // Esc, once a lone Escape has waited long enough. Any other unfinished sequence is dropped.
+    [[nodiscard]] std::optional<ShelfKey> timeout(readline::Clock::time_point now);
+    [[nodiscard]] std::optional<readline::Clock::time_point> deadline() const
+    {
+        return deadline_;
+    }
+    // Whether a paste has started and not ended. Its bytes are still to be taken here, even
+    // if the shelf has lost the focus: bash did not see it start, and would run its lines.
+    [[nodiscard]] bool in_paste() const
+    {
+        return in_paste_;
+    }
+    // Forgets an unfinished sequence.
+    void reset()
+    {
+        pending_.clear();
+        deadline_.reset();
+    }
+
+private:
+    std::string focus_;
+    char dismiss_;
+    std::string pending_;
+    std::optional<readline::Clock::time_point> deadline_;
+    bool in_paste_ = false;
+};
 
 // Asks the terminal for the cursor's position (DSR 6). `kCursorQueryExtended` (DECXCPR) is
 // answered `ESC [ ? row ; column R`, which no key can send; not every terminal answers it.
@@ -75,8 +137,9 @@ struct ShelfLayout
     bool operator==(const ShelfLayout&) const = default;
 };
 
-// The layout for a terminal of `size`, or nothing when it is too small for a shelf.
-[[nodiscard]] std::optional<ShelfLayout> shelf_layout(WindowSize size);
+// The layout for a terminal of `size` with a shelf of `rows`, or of fewer where bash needs
+// them, or nothing when it is too small for a shelf.
+[[nodiscard]] std::optional<ShelfLayout> shelf_layout(WindowSize size, std::uint16_t rows = kDefaultShelfRows);
 
 // 1-based, as the terminal counts.
 struct CursorPosition
@@ -315,7 +378,8 @@ class Shelf
 public:
     // For a terminal of `size`, which bash's terminal has now. `content` is asked for the rows
     // at each drawing.
-    Shelf(WindowSize size, ShelfContent content) : size_(size), pty_size_(size), content_(std::move(content))
+    Shelf(WindowSize size, ShelfContent content, std::uint16_t rows = kDefaultShelfRows)
+        : size_(size), pty_size_(size), content_(std::move(content)), rows_(rows)
     {
     }
 
@@ -331,8 +395,22 @@ public:
         return wanted_;
     }
 
+    // Whether the shelf is on the screen or about to be: wanted, and nothing hides it.
+    [[nodiscard]] bool showable() const
+    {
+        return target().has_value();
+    }
+    // The layout the shelf is drawn with, or will be.
+    [[nodiscard]] std::optional<ShelfLayout> layout() const
+    {
+        return target();
+    }
+
     // Opens or closes the shelf, at bash's prompt.
     [[nodiscard]] ShelfStep toggle(const ShelfContext& context);
+
+    // Draws the shelf again now, for what a key changed, or as soon as it can be.
+    [[nodiscard]] ShelfStep refresh(const ShelfContext& context);
 
     // Takes the terminal's cursor replies out of the keys read; `keys` keeps the rest. A reply
     // to Ben's query completes the drawing.
@@ -387,6 +465,7 @@ private:
     WindowSize size_;
     WindowSize pty_size_;
     ShelfContent content_;
+    std::uint16_t rows_;
     bool wanted_ = false;
     // The layout on the screen.
     std::optional<ShelfLayout> open_;
