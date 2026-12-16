@@ -28,7 +28,9 @@ The AI helps you build commands. It is an advisor, not an operator. Ben's own sc
 - **One request at a time.** Each request stands on its own: Ben does not hold a conversation.
 - **The AI shelf.** Where your terminal allows, the request and Ben's commands appear in rows below Bash instead, and your line is left as you typed it. Press `F7` to move to the shelf, `Tab` to choose a command and Enter to place it on your line, where nothing runs until you press Enter again. `Esc` returns to Bash and `q` or `F7` closes the shelf. `Ctrl+]` in the shelf returns to Bash and sends your line again. If Claude's answer is not in the expected form, Ben asks once more before showing an error.
 
-In progress, in the Session History milestone: `Ctrl+]` on an empty line brings back your earlier requests (available now), and next you will be able to ask why a command failed, with Ben offering your recent commands and their output only once you have seen exactly what would be sent and chosen to send it. Planned next, in the AI shelf milestone: Ben's answers and troubleshooting will appear in a few rows at the bottom of the terminal, below Bash, which Bash never writes into. You press a key to move to them, choose a command, and it is placed on your Bash line, never run. A troubleshooting question can have follow-ups, until you end the conversation. Terminals where the shelf cannot work keep the command-line suggestions described above. Scripts for bigger jobs are deferred. Each has to fit the same principle: Bash comes first.
+**Changing next.** Commands will go back onto your command line, one best command at a time, in every terminal, with no list to cycle through; if it is not what you meant, you will add a correction after it and press `Ctrl+]` again. The rows below Bash will be used only for troubleshooting, where Claude explains, proposes one step at a time, and places its command on your line when you approve it. Nothing will run until you press Enter. The descriptions above are of what Ben does today.
+
+In progress, in the Session History milestone: `Ctrl+]` on an empty line brings back your earlier requests (available now), and next you will be able to ask why a command failed, with Ben offering your recent commands and their output only once you have seen exactly what would be sent and chosen to send it. Planned next, in the AI shelf milestone: troubleshooting in a few rows at the bottom of the terminal, below Bash, which Bash never writes into. A troubleshooting question can have follow-ups until you end the session, and closing the rows does not end it. Terminals where those rows cannot work have commands from plain words but no troubleshooting. Scripts for bigger jobs are deferred. Each has to fit the same principle: Bash comes first.
 
 ## Your Data Stays Yours
 
@@ -81,6 +83,7 @@ Cancelling before sending sends nothing. If sending has started, the provider ma
 | AI integration | Implemented: Anthropic, used by Ben Setup and the AI shortcut |
 | Chat preview | Removed. See [The Chat preview (removed)](#the-chat-preview-removed) |
 | The AI shelf: answers, commands and troubleshooting in rows below Bash, reached with a key | In progress: `Ctrl+]` shows your request and Ben's commands in the shelf; `F7` moves to it, Enter there places the chosen command on your line without running it, and `q` or `F7` closes it. Where your terminal cannot have the shelf, commands are placed on the line as described above. Troubleshooting is not built yet |
+| One command on the line, refined by adding a correction | Planned next |
 | Troubleshooting with your session history, with Send, Review and Cancel, and follow-up questions | Planned, in the AI shelf |
 | Scripts | Deferred |
 | Windows and macOS support | Planned |

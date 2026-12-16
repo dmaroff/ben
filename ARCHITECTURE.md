@@ -355,6 +355,8 @@ A toast is a brief message on the row below the Bash prompt. It fades and then g
 
 ### Inline assistance (D-23)
 
+**Revised 2026-12-16 (D-64):** one command in place of three, no cycling, and refinement, built in R1 and R2 ([AI interaction model](#ai-interaction-model-d-64)). This section describes the code until then.
+
 **Revised 2026-12-15 (D-58).** With the [AI shelf](#ai-shelf), answers appear in the shelf and nothing is placed automatically. This section then describes inline mode, the fallback where the shelf cannot work, which keeps every behaviour below unchanged. Recall (D-47) and placement through `place` are used in both.
 
 **Status.** Decided 2026-12-13, refined the same day. Implemented: the machine fingerprint (row 33), command generation in `ben-ai` (row 34), the AI shortcut with its request (row 29), the thinking line (row 30), placement with the status (row 31), the shortcut list (row 36, D-42), the toggle between the question and its command with the typing effect (row 37, D-43, approved 2026-12-14), the indicator with cycling (row 32, approved 2026-12-14), and the reason when no command can be placed (row 38, CMD-6, approved 2026-12-14). The suggestion keys are D-40; the toggle, which replaced D-40's return to the question with Up and Down, is D-43. Ben is an intelligent Bash shell (D-32): the AI shortcut, Ctrl+] by default (D-42), turns a plain-language request typed at the Bash prompt into a recommended Bash command, placed on that same line. It is command generation, not a conversation. Each request stands alone. It replaces the separate Chat Component, which is deferred. The keys passed the key verification below (D-24) on 2026-12-13. Requirements: ASK, FP, AIR and SUG in REQUIREMENTS.md.
@@ -407,7 +409,7 @@ Every path out of `Asking`, `Thinking` and `Placing` ends in `Shell` or `Suggest
 
 It holds nothing else: no earlier requests or replies, no history, output, working directory, environment, or text from any other line. Pressing the AI shortcut on a line the user can see is the explicit authorization to send exactly that line and the documented fingerprint, for that one request. This is the one exception to SEC-6. It revises CHAT-10 and D-10, which made the current command line captured context that only the Context Editor could send. The request type is built only from those three parts, so no other text can be added to it. Conversation memory (D-7) is not used.
 
-**The reply (AIR-1 to AIR-7, AIR-9, D-34; revised 2026-12-16).** A structured-output schema, required through `output_config.format`. `result` is one of two objects, told apart by `status`, so neither can carry the other's field:
+**The reply (AIR-1 to AIR-7, AIR-9, D-34; revised 2026-12-16).** D-64 reduces it to one command in R1 ([AI interaction model](#ai-interaction-model-d-64)); the text here is the built form. A structured-output schema, required through `output_config.format`. `result` is one of two objects, told apart by `status`, so neither can carry the other's field:
 
 ```json
 { "result": { "status": "success", "commands": [ { "command": "ls -lt", "description": "List files newest first" } ] } }
@@ -809,7 +811,7 @@ The worker does one step at a time and the core decides the next one, because on
 
 - Selection is deterministic, bounded and relevance-aware (D-56), with no AI call: executions related to the question first, relevant failures before successes, useful surrounding executions where appropriate, recent executions when relevance cannot be established, at most 64 KiB. An unrelated failure is not included automatically. User and host names are never in the prepared context. With too little history, Ben says so and sends none.
 - What is shown is exactly what is sent. Review works on a copy; the stored history never changes.
-- The reply is `{ explanation, commands: [{ command, description }] }` with zero to three commands (AIR-8). Commands go through `CommandLine` and are offered as suggestions; none is executed.
+- The reply is an explanation and at most one proposed step, a command with its description (AIR-8, revised by D-64). Commands go through `CommandLine` and are offered as suggestions; none is executed.
 - No automatic retries; one Send, one request.
 
 ### Security (D-52)
@@ -965,7 +967,36 @@ The worker does one step at a time and the core decides the next one, because on
 - **Decided (D-49):** A `HistoryLimits` value (100 executions, 1 MiB of output per execution, 16 MiB in all) with built-in defaults. After each execution, the oldest executions beyond the limits are deleted. If total output is still too large, the oldest outputs are deleted while the execution records are kept, with `output_evicted` set. `bash_output` was already separated from `bash_execution` so that output can be removed without losing the execution record.
 - **Decided (D-46):** `ON DELETE CASCADE` on the foreign keys that point at executions, requests and responses. Embeddings have no foreign key (`entity_id` is polymorphic), so the eviction code must delete them explicitly.
 
+## AI interaction model (D-64)
+
+**Decided 2026-12-16; not built yet.** R1 brings one command on the command line, R2 refinement, S5 and S6 troubleshooting. The sections after this one that describe command requests in the shelf, three commands and cycling describe the code as it is until then.
+
+Every request goes through the same start: the thinking line beneath the prompt and the classifier (CLS). The classification then chooses the workflow, so **the choice between the command line and the shelf is made after classification**, not when bash confirms the request as in S4. Bash's ask handler is therefore always answered `focus`, which moves readline's point to the end of the line for the thinking line.
+
+| | Command assistance | Refinement | Troubleshooting |
+|---|---|---|---|
+| Recognized by | `command_assistance` | Ben's record of its placed command, and text appended to it (SUG-13); no classification | A troubleshooting classification, or a follow-up of an active session |
+| Where | The command line | The command line | The AI shelf |
+| Sent | ASK-3 | SUG-14 | TRB-14; history only through Send |
+| Reply | One command, or `unable` | One command, or `unable` | An explanation and at most one step |
+| Placement | Automatic, over the request | Automatic, over the command and correction | Only on the user's approval (TRB-21) |
+
+- **One command (R1).** The reply schema becomes `result` as either `{ status: success, command, description }` or `{ status: unable, reason }`, with the same strict validation and single correction attempt (AIR-5, AIR-9). Cycling and its indicator counts go. An `unable` reason wraps over at most three lines beneath the prompt. Placement, the acknowledgement, the typing speed setting and the toggle stay.
+- **Refinement (R2).** The core holds the chain: the original request, the corrections, the placed command. The record is what makes a line a refinement, and Bash confirms the line. Bash keeps the original request as the toggle's question when a refinement is placed, where today it would take the line it replaced. A separate request type in `ben-ai` has exactly the fields of SUG-14 and none for output or history.
+- **Troubleshooting session state.** A value owned by the core, apart from the shelf's `wanted` and `open` state and from `ShelfFocus`:
+
+  | State | Holds | Becomes |
+  |---|---|---|
+  | `none` | Nothing | `active` with a troubleshooting request |
+  | `active` | The conversation's turns | `none` only on `End conversation` or when Ben exits |
+
+  Nothing about the screen, the keyboard, a failure, a cancellation or a command request changes it (TRB-20). What sends a request to an active session, when exactly it starts, and whether it can be ended from the command line are open (D-65).
+- **Reuse.** The classifier, transport, cancellation, `CommandLine`, acknowledged placement, execution capture, the database and the shelf's drawing, keys and focus are used as they are.
+- **Known limitation, accepted for now.** The cursor is left at the end of the line after a cancellation or a failure (ASK-8). Restoring it needs another exchange with bash; to be refined later.
+
 ## AI shelf
+
+**Revised 2026-12-16 (D-64): the shelf is for troubleshooting only** ([AI interaction model](#ai-interaction-model-d-64)).
 
 **Decided 2026-12-15 (D-58 to D-63); S0 to S4 done, S5 to S7 planned** ([ROADMAP.md](ROADMAP.md#ai-shelf--answers-below-bash-in-the-same-terminal-decided-2026-12-15)). Requirements SHF, TRB-13 to TRB-19 and CFG-11 to CFG-13. The terminal technique was validated by a proof of concept on `dmaroff/master/feature/ai-shelf-poc`, kept as a reference; production code ports it rather than merging that branch. The focus shortcut is F7 by default (D-60), measured in Konsole, VS Code and tmux. It toggles in both directions, and Esc also returns to Bash.
 
@@ -1042,6 +1073,8 @@ The worker does one step at a time and the core decides the next one, because on
 
 ### Command assistance in the shelf
 
+**Superseded by D-64; removed in R1.** It is what the code does until then. The errors, cancellation, keys and view behaviour carry over to troubleshooting.
+
 1. The user types a request and presses the AI shortcut. The shelf opens if it is closed, Bash keeps the focus, and the request appears with the thinking line below it.
 2. Classification and the answer run as today (ASK-3, CLS). The reply replaces the thinking line: the reason when no command could be made, or up to three commands, each shown with its description (D-25 revised for the shelf).
 3. Nothing is placed automatically. The user presses the focus shortcut, chooses a command, and presses Enter, which places it under D-61 and returns the focus to Bash. Only the user's Enter in Bash runs it.
@@ -1058,7 +1091,8 @@ The worker does one step at a time and the core decides the next one, because on
 
 ### The troubleshooting conversation (D-59)
 
-- A troubleshooting classification starts the conversation if none is active. Each later request is a follow-up: the core skips the classifier and starts a follow-up request directly.
+- A troubleshooting classification starts the session if none is active (TRB-20, [session state](#ai-interaction-model-d-64)). A follow-up continues it. Which submissions are follow-ups, and whether they are classified, is open (D-65).
+- A reply proposes at most one step. The shelf shows what it is for and its command; Enter on it in shelf focus places it on the line, and only the user's Enter in Bash runs it (TRB-21). Its output reaches the AI only through Send (TRB-22).
 - **The request type, in `ben-ai`.** The fixed troubleshooting instructions, the `MachineFingerprint`, the earlier turns and the new request. An earlier turn holds the request text, the explanation and the commands with their descriptions, and nothing else. Like D-7's `Turn`, it has no field for context, and a `static_assert` on its size stops the build if a field is added (enforcement point 11). The context the user sent with a turn is not part of the turn: it is attached only to the request it was sent with (TRB-8).
 - The earlier turns are sent as alternating user and assistant messages, oldest first, as the D-7 design did. They go as they are, including any excerpts of history the user approved earlier: that is expected and needs no new approval (TRB-15).
 - **Limits (TRB-19).** At most `conversation-limit` exchanges, 100 by default; at the limit, the shelf says so and the user ends the conversation. Separately, an internal size limit, set in S5, keeps each request to the provider within bounds: the oldest turns are then left out of that request, and the shelf says so. The transcript keeps every message.
@@ -1072,7 +1106,7 @@ Review writes the prepared copy to a new `0600` file in the private session dire
 
 ### Inline mode
 
-At startup and after each resize, the core decides whether the shelf can work. It cannot when the terminal is `dumb`, when the terminal is too small for Bash's 8 rows and the shelf's 3, or when the first cursor query is not answered within its timeout. In inline mode everything on the command line works exactly as today: the thinking line, placement, the indicator, cycling, the toggle and Esc (ASK, SUG). Ben says once that the shelf is unavailable, and why. Troubleshooting needs the shelf (D-63): in inline mode a troubleshooting request stays on the line and Ben says so. With session history unavailable, a request that needs history is answered without it, and the shelf says so.
+At startup and after each resize, the core decides whether the shelf can work. It cannot when the terminal is `dumb`, when the terminal is too small for Bash's 8 rows and the shelf's 3, or when the first cursor query is not answered within its timeout. Command assistance is the same with or without the shelf (D-64). Until R1, inline mode also keeps cycling and Ben says once that the shelf is unavailable, and why; after it, Ben says so when a troubleshooting request needs it. Troubleshooting needs the shelf (D-63): in inline mode a troubleshooting request stays on the line and Ben says so. With session history unavailable, a request that needs history is answered without it, and the shelf says so.
 
 ### Settings
 
