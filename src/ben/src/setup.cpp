@@ -139,6 +139,7 @@ public:
         focus_shortcut_ = file->focus_shortcut().value_or(ben::shell::kDefaultFocusShortcut);
         shelf_dismiss_key_ = file->shelf_dismiss_key().value_or(ben::shell::kDefaultShelfDismissKey);
         shelf_height_ = file->shelf_height().value_or(ben::shell::kDefaultShelfRows);
+        command_insert_delay_ = file->command_insert_delay().value_or(ben::shell::kDefaultCommandInsertDelay);
         if (const std::optional<std::string_view> provider = file->get(Property::Provider))
         {
             saved_provider_ = std::string(*provider);
@@ -404,6 +405,7 @@ private:
                     .focus_shortcut = focus_shortcut_,
                     .shelf_dismiss_key = shelf_dismiss_key_,
                     .shelf_height = shelf_height_,
+                    .command_insert_delay = command_insert_delay_,
                 }});
     }
 
@@ -457,6 +459,7 @@ private:
     ben::shell::AiShortcut focus_shortcut_ = ben::shell::kDefaultFocusShortcut;
     char shelf_dismiss_key_ = ben::shell::kDefaultShelfDismissKey;
     std::uint16_t shelf_height_ = ben::shell::kDefaultShelfRows;
+    std::chrono::milliseconds command_insert_delay_ = ben::shell::kDefaultCommandInsertDelay;
     ben::shell::AiShortcut ai_shortcut_ = ben::shell::kDefaultAiShortcut;
 
     std::optional<ben::ai::ApiKey> key_;

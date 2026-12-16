@@ -79,6 +79,8 @@ inline constexpr std::string_view kHelp =
     "                            Default q.\n"
     "  shelf-height              The shelf's rows, its separator and header included:\n"
     "                            at least 3, by default 10.\n"
+    "  command-insert-delay-ms   Milliseconds for each character of a command Ben puts on\n"
+    "                            the line, 0 to 1000; 0 shows it at once. Default 15.\n"
     "\n"
     "The first time you run `ben` in a terminal, Ben Setup asks you to choose a provider,\n"
     "enter your API key and choose a model, tests them with one short request, and saves\n"

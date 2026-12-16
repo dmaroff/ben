@@ -153,10 +153,6 @@ private:
     bool drawn_ = false;
 };
 
-// How long a placed command takes to appear: this pace for each character, but no longer
-// than the duration in all.
-inline constexpr std::chrono::milliseconds kTypingPerCharacter{25};
-inline constexpr std::chrono::milliseconds kTypingDuration{500};
 // How often more of the command is written.
 inline constexpr std::chrono::milliseconds kTypingFrame{16};
 // A command with more characters than this appears at once: typing it would be slow to
@@ -166,14 +162,22 @@ inline constexpr std::size_t kMaxTypedCharacters = 160;
 class TypingEffect
 {
 public:
-    // Starts typing the last copy of `command` within `output`, bash's output, from `now`.
+    // Starts typing the last copy of `command` within `output`, bash's output, from `now`, a
+    // character each `per_character`.
     // Returns what to write at once: the output before the command. Nothing, and no effect,
-    // when the command is empty, too long, or not in the output; a new start finishes nothing
-    // and must follow `finish`.
+    // when the command is empty, too long, or not in the output, or `per_character` is zero; a new start finishes
+    // nothing and must follow `finish`.
     [[nodiscard]] std::optional<std::string> start(
         std::string_view output,
         std::string_view command,
-        readline::Clock::time_point now);
+        readline::Clock::time_point now,
+        std::chrono::milliseconds per_character);
+
+    // How much output is waiting for the command to be written.
+    [[nodiscard]] std::size_t waiting_bytes() const
+    {
+        return typing_ ? typing_->tail.size() : 0;
+    }
 
     // Adds `output`, which bash wrote after, to what is written once the command is: readline
     // may finish its redraw in a second write, such as a move of the cursor. Only while active.
@@ -212,7 +216,7 @@ private:
         // How many characters are written.
         std::size_t written = 0;
         readline::Clock::time_point start;
-        readline::Clock::duration duration;
+        readline::Clock::duration per_character;
         readline::Clock::time_point next;
     };
 

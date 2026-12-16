@@ -269,6 +269,7 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
         .focus_shortcut = file->focus_shortcut().value_or(ben::shell::kDefaultFocusShortcut),
         .shelf_dismiss_key = file->shelf_dismiss_key().value_or(ben::shell::kDefaultShelfDismissKey),
         .shelf_height = file->shelf_height().value_or(ben::shell::kDefaultShelfRows),
+        .command_insert_delay = file->command_insert_delay().value_or(ben::shell::kDefaultCommandInsertDelay),
     };
 }
 

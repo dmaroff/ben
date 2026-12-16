@@ -134,6 +134,12 @@ hint_color = "#788A9B"
 
 The colour is `#` and six hexadecimal digits; `#788A9B`, a muted blue-gray, is the default. Ben uses 24-bit colour where your terminal supports it, and the nearest available colour otherwise. Your own prompt and `~/.bashrc` are left as they are.
 
+How fast a suggested command is typed onto the line can be changed too. The value is in milliseconds per character, from `0`, which shows it at once, to `1000`; the default is `15`. Enter is ignored until the whole command is shown.
+
+```toml
+command-insert-delay-ms = 15
+```
+
 ## Changing the model
 
 At the Bash prompt, press `Alt+M` to see which provider and model Ben uses, in a small box in the middle of the terminal. Press `Esc` to close it, or `E` to choose another model:

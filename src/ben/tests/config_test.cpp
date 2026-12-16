@@ -1,5 +1,6 @@
 #include "config.hpp"
 
+#include <chrono>
 #include <gtest/gtest.h>
 
 #include <pwd.h>
@@ -863,6 +864,29 @@ TEST(ConfigFile, RefusesInvalidShelfSettings)
         write(path, contents);
         const std::string message = load_error(path);
         EXPECT_NE(message.find(expected), std::string::npos) << contents << ": " << message;
+    }
+}
+
+TEST(ConfigFile, ReadsAndRangeChecksTheCommandInsertDelay)
+{
+    const TestDir dir("insert-delay");
+    const auto path = dir.path() / "settings.toml";
+    write(path, "");
+    EXPECT_EQ(ConfigFile::load(path)->command_insert_delay(), std::nullopt);
+    for (const int delay : {0, 15, 1000})
+    {
+        write(path, std::format("command-insert-delay-ms = {}\n", delay));
+        const auto file = ConfigFile::load(path);
+        ASSERT_TRUE(file.has_value()) << to_string(file.error());
+        EXPECT_EQ(file->command_insert_delay(), std::chrono::milliseconds(delay));
+    }
+    for (const std::string_view value : {"-1", "1001", "1.5", "\"15\"", "true", "9223372036854775807"})
+    {
+        write(path, std::format("command-insert-delay-ms = {}\n", value));
+        EXPECT_NE(
+            load_error(path).find("`command-insert-delay-ms` must be a whole number of milliseconds from 0 to 1000"),
+            std::string::npos)
+            << value;
     }
 }
 

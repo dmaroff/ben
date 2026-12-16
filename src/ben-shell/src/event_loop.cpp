@@ -42,6 +42,9 @@ constexpr WindowSize kFallbackSize{.rows = 24, .columns = 80};
 // thread learns of a resize, and it does not write to the screen, so the core checks.
 constexpr std::chrono::milliseconds kResizeCheck{100};
 
+// Output that may wait for a command being typed before the rest of it is written at once.
+constexpr std::size_t kMaxOutputWhileTyping = 4096;
+
 // How long after a placement from the shelf a key that runs the line is discarded.
 constexpr std::chrono::milliseconds kShelfEnterGuard{500};
 
@@ -348,8 +351,10 @@ std::optional<Core::ShelfView> Core::shelf_view() const
 
 std::expected<void, IoError> Core::focus_shelf()
 {
-    // The lines below the prompt are where the shelf may be drawn.
-    if (std::expected<void, IoError> removed = write_screen(toast_.dismiss() + thinking_.hide() + indicator_.hide());
+    // A command still being typed appears at once. The lines below the prompt are where the
+    // shelf may be drawn.
+    if (std::expected<void, IoError> removed =
+            write_screen(typing_.finish() + toast_.dismiss() + thinking_.hide() + indicator_.hide());
         !removed)
     {
         return removed;
@@ -490,8 +495,10 @@ std::expected<void, IoError> Core::place_from_shelf()
         return {};
     }
     const CommandLine& command = reply->commands[selected.index].command;
+    const bool replaces = shelf_placed_ && shelf_placed_->exchange == selected.exchange;
     if (std::expected<void, readline::LineError> started = line_access_.start_shelf_place(
             token_, exchange->request, command,
+            replaces ? std::string_view(shelf_placed_->command) : std::string_view(),
             [this](std::string_view keys)
             {
                 return pty_.send(keys);
@@ -510,24 +517,30 @@ std::expected<void, IoError> Core::place_from_shelf()
     }
     placing_ = true;
     shelf_placing_ = true;
+    shelf_pending_ = ShelfPlaced{.exchange = selected.exchange, .command = command.text()};
     // Bash's redraw of the line with the command, once placed, is typed out (SUG-12).
     awaited_redraw_ = AwaitedRedraw{
         .command = command.text(),
         .until = readline::Clock::now() + kPlacementTimeout + kRedrawWait,
     };
-    return {};
+    // The focus is bash's from here, and drawn so now: not while the command is being typed.
+    // Keys are discarded until bash answers, and a refusal gives the focus back to the shelf.
+    return focus_bash();
 }
 
 std::expected<void, IoError> Core::handle_shelf_placement(const readline::PlacementMessage& reply)
 {
     if (reply.result != readline::PlacementResult::Placed)
     {
-        // The line is the user's: bash replaced nothing, and the focus stays in the shelf.
+        // The line is the user's: bash replaced nothing, and the focus goes back to the shelf.
         awaited_redraw_.reset();
         placement_outcome_ = placement_outcome::Refused{.result = reply.result};
-        shelf_notice_ = reply.result == readline::PlacementResult::Changed
-                            ? "The line was edited: nothing placed"
-                            : std::string(refusal_text(reply.result, false));
+        const bool other = shelf_placed_ && shelf_placed_->exchange != shelf_pending_.exchange;
+        shelf_notice_ = reply.result != readline::PlacementResult::Changed
+                            ? std::string(refusal_text(reply.result, false))
+                        : other ? "The line holds another request's command"
+                                : "The line was edited: nothing placed";
+        shelf_appearance_.focus = ShelfFocus::Shelf;
         if (std::expected<void, IoError> rung = write_screen(kBell); !rung)
         {
             return rung;
@@ -543,7 +556,9 @@ std::expected<void, IoError> Core::handle_shelf_placement(const readline::Placem
     suggestions_.reset();
     recall_.reset();
     enter_guard_ = EnterGuard{.until = readline::Clock::now() + kShelfEnterGuard, .mode = reply.mode};
-    return focus_bash();
+    shelf_placed_ = shelf_pending_;
+    shelf_placed_->mode = reply.mode;
+    return {};
 }
 
 std::expected<void, IoError> Core::check_shelf_focus()
@@ -627,8 +642,7 @@ std::expected<void, IoError> Core::shelf_input(std::string keys)
     // shelf has focus, it is one of the shelf's keys.
     if (shelf_appearance_.focus == ShelfFocus::Bash && keys == ai_shortcut_key(shelf_options_.focus_shortcut).bytes &&
         focus_available_ && prompt_state_ == readline::PromptState::AtPrompt && !handoff_.after_enter() &&
-        !handoff_.deadline() && !waiting() && !model_dialog_ && !typing_.active() && !paste_.in_paste() &&
-        !shelf_keys_->in_paste())
+        !handoff_.deadline() && !waiting() && !model_dialog_ && !paste_.in_paste() && !shelf_keys_->in_paste())
     {
         return focus_shelf();
     }
@@ -831,7 +845,10 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         }
         if (typing_.active())
         {
-            if (std::expected<void, IoError> typed = write_screen(typing_.update(readline::Clock::now())); !typed)
+            // A new size ends the effect, so readline's redraw for it is not held back.
+            const std::string due =
+                screen_size() == typing_size_ ? typing_.update(readline::Clock::now()) : typing_.finish();
+            if (std::expected<void, IoError> typed = write_screen(due); !typed)
             {
                 return typed;
             }
@@ -946,6 +963,13 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
     {
         paste_.observe(bytes);
         return write_screen(kBell);
+    }
+    // Any key but one that only moves the cursor, or Esc in vi modes, takes the line over from
+    // the shelf, even if it leaves the text as it was.
+    if (shelf_placed_ && !bytes.empty() && !only_cursor_movement(bytes, shelf_placed_->mode) &&
+        !(shelf_placed_->mode == readline::EditingMode::Vi && bytes == "\x1b"))
+    {
+        shelf_placed_.reset();
     }
     const bool at_prompt = prompt_state_ == readline::PromptState::AtPrompt;
     if (recall_ && !bytes.empty())
@@ -1592,6 +1616,7 @@ std::expected<void, IoError> Core::placement_timed_out()
     cycling_to_.reset();
     recall_.reset();
     recalling_.reset();
+    shelf_placed_.reset();
     if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
     {
         return hidden;
@@ -1840,10 +1865,14 @@ std::expected<void, IoError> Core::present(std::string_view output)
     if (typing_.active())
     {
         // Output after a command being typed comes after all of it, in order: readline may
-        // finish its redraw in a second write, and the rest of the command is due within half
-        // a second.
+        // finish its redraw in a second write.
         last_displayed_ = output.back();
         typing_.append(output);
+        // A command typed slowly never holds back much of a noisy program's output.
+        if (typing_.waiting_bytes() > kMaxOutputWhileTyping)
+        {
+            return write_screen(typing_.finish());
+        }
         return {};
     }
     // The toast, the thinking line and the indicator are drawn relative to the cursor, which
@@ -1862,10 +1891,12 @@ std::expected<void, IoError> Core::present(std::string_view output)
         // start, which clears the old line and draws the prompt, is written at once. The
         // thinking line is not drawn again: bash's acknowledgement came first, or comes in
         // this same output.
-        if (std::optional<std::string> now = typing_.start(output, awaited_redraw_->command, readline::Clock::now()))
+        if (std::optional<std::string> now =
+                typing_.start(output, awaited_redraw_->command, readline::Clock::now(), insert_delay_))
         {
             awaited_redraw_.reset();
             status_follows_output_ = false;
+            typing_size_ = screen_size();
             return write_screen(*now);
         }
     }
@@ -1965,6 +1996,7 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         // forgotten the question.
         ++shell_messages_;
         awaited_redraw_.reset();
+        shelf_placed_.reset();
         suggestions_.reset();
         recall_.reset();
         escape_toggle_until_.reset();

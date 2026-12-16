@@ -8,7 +8,8 @@
 // (cli.hpp, D-39); here every one may be missing. The optional `[appearance]` table holds
 // `hint_color = "#788A9B"`, the colour of Ben's prompt mark, as `#` and six hexadecimal
 // digits (CFG-9). The optional top-level `focus-shortcut`, `shelf-dismiss-key` and
-// `shelf-height`, the AI shelf's (CFG-11 to CFG-13), are read but not set by `ben set`. A file
+// `shelf-height`, the AI shelf's (CFG-11 to CFG-13), and `command-insert-delay-ms` (CFG-15) are
+// read but not set by `ben set`. A file
 // that is not valid TOML, or holds an unknown key, a value of the wrong type or an invalid
 // value, is reported as an error, and `set` then leaves it untouched (CFG-8). The one
 // exception is the value `set` is asked to replace: it may be invalid, such as a shortcut
@@ -37,6 +38,7 @@
 #include "ben/shell/chat_settings.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -229,6 +231,12 @@ public:
         return shelf_height_;
     }
 
+    // `command-insert-delay-ms`, if the file sets it.
+    [[nodiscard]] std::optional<std::chrono::milliseconds> command_insert_delay() const
+    {
+        return command_insert_delay_;
+    }
+
     // Saves `value`, normalized, for `property`, keeping the rest of the file. A file that
     // does not exist yet also gets `ai-shortcut = "Ctrl+]"`.
     [[nodiscard]] std::expected<void, ConfigError> set(Property property, std::string_view value);
@@ -269,8 +277,9 @@ private:
     std::optional<ben::shell::AiShortcut> focus_shortcut_;
     std::optional<char> shelf_dismiss_key_;
     std::optional<std::uint16_t> shelf_height_;
-    // Where the last of the shelf's settings ends, so a new setting is not put before it.
-    std::size_t shelf_settings_end_ = 0;
+    std::optional<std::chrono::milliseconds> command_insert_delay_;
+    // Where the last of the settings `set` does not write ends, so a new setting is not put before it.
+    std::size_t unsettable_end_ = 0;
     bool exists_ = false;
 };
 

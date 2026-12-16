@@ -507,12 +507,13 @@ public:
         const ai::Provider* provider = nullptr,
         const ai::Provider* switched_to = nullptr,
         std::string save_error = {},
-        AiShortcut shortcut = AiShortcut::CtrlSpace)
+        AiShortcut shortcut = AiShortcut::CtrlSpace,
+        std::chrono::milliseconds insert_delay = kDefaultCommandInsertDelay)
         : save_error_(std::move(save_error))
     {
         enlarge(harness_.screen);
         thread_ = std::jthread(
-            [this, provider, switched_to, shortcut]
+            [this, provider, switched_to, shortcut, insert_delay]
             {
                 {
                     Core core = harness_.core();
@@ -525,6 +526,7 @@ public:
                         core.set_model_session(model_session(switched_to));
                     }
                     core.set_ai_shortcut(shortcut);
+                    core.set_command_insert_delay(insert_delay);
                     core.set_screen_size(
                         [this]
                         {
@@ -2254,6 +2256,54 @@ TEST(AskCore, ThePlacedCommandsRedrawIsTypedOutWithReadlinesOwnBytes)
     EXPECT_NE(shown.find(std::string(kThinkingRemoved) + redraw(kLongCommand) + "\x1b[K"), std::string::npos)
         << ::testing::PrintToString(shown);
     EXPECT_EQ(core.shown().find(kBell), std::string::npos);
+}
+
+TEST(AskCore, TheInsertDelayPacesTheTypingAndZeroShowsTheCommandAtOnce)
+{
+    for (const auto delay : {0ms, 100ms})
+    {
+        SCOPED_TRACE(delay.count());
+        const CommandProvider provider(commands_reply({{.command = "ls -la", .description = "List"}}));
+        LiveCore core(&provider, nullptr, {}, AiShortcut::CtrlSpace, delay);
+        ask(core, 1, "list files\0"s, "list files");
+        acknowledge_placement(core, "list files", "ls -la");
+        const std::size_t before = core.shown().size();
+        core.push(output(redraw("ls -la")));
+        const std::chrono::milliseconds elapsed = snapshots_until(core, "ls -la", before).elapsed;
+        if (delay == 0ms)
+        {
+            EXPECT_LT(elapsed, 100ms);
+        }
+        else
+        {
+            // Six characters.
+            EXPECT_GE(elapsed, 550ms);
+            EXPECT_LE(elapsed, 2000ms);
+        }
+        core.push(event::OutputClosed{});
+        core.finish();
+    }
+}
+
+TEST(AskCore, AResizeShowsTheRestOfASlowlyTypedCommandAtOnce)
+{
+    const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+    LiveCore core(&provider, nullptr, {}, AiShortcut::CtrlSpace, kMaxCommandInsertDelay);
+    ask(core, 1, "list big files\0"s, "list big files");
+    acknowledge_placement(core, "list big files", kLongCommand);
+    const std::size_t before = core.shown().size();
+    core.push(output(redraw(kLongCommand)));
+    ASSERT_TRUE(core.wait_for("$ ", before));
+    core.watch(100ms);
+    EXPECT_EQ(core.shown().find(kLongCommand, before), std::string::npos);
+    core.resize(WindowSize{.rows = 24, .columns = 60});
+    // Bash redraws its line for the new size.
+    core.push(output("redrawn"));
+    EXPECT_LT(snapshots_until(core, "redrawn", before).elapsed, 500ms);
+    EXPECT_NE(core.shown().find(std::string(kLongCommand) + "redrawn", before), std::string::npos)
+        << ::testing::PrintToString(core.shown().substr(before));
+    core.push(event::OutputClosed{});
+    core.finish();
 }
 
 TEST(AskCore, AKeyEndsTheTypingAtOnceAndEnterIsDiscarded)
@@ -4547,6 +4597,27 @@ std::string drawn_by(AskSession& session, std::string_view keys)
     return session.shown().substr(before);
 }
 
+// Enter on a command that will be refused. The shelf takes the focus back to say why,
+// which may be a drawing of its own with its own cursor query. All that was drawn.
+std::string enter_refused(AskSession& session, std::string_view notice)
+{
+    const std::size_t before = session.shown().size();
+    press(session, "\r");
+    std::size_t queried = session.shown().find(kCursorQuery, before) + 1;
+    const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+    while (session.shown().find(notice, before) == std::string::npos && std::chrono::steady_clock::now() < deadline)
+    {
+        session.watch(10ms);
+        if (const std::size_t next = session.shown().find(kCursorQuery, queried); next != std::string::npos)
+        {
+            queried = next + 1;
+            session.type("\x1b[5;3R");
+        }
+    }
+    session.watch(100ms);
+    return session.shown().substr(before);
+}
+
 // Opens the shelf at bash's prompt, the cursor at `reply`'s position, on a 24-row screen, which
 // gives it the focus.
 void open_shelf(AskSession& session, std::string_view reply = "\x1b[5;3R")
@@ -4854,7 +4925,7 @@ TEST(ShelfWithBash, AnEditedLineIsKeptAndTheShelfSaysWhy)
         AskSession& session = shelf.session;
         type_in(session, keymap, "echo mine");
         open_shelf(session);
-        const std::string drawn = drawn_by(session, "\r");
+        const std::string drawn = enter_refused(session, "The line was edited");
         EXPECT_NE(drawn.find("The line was edited: nothing placed"), std::string::npos)
             << ::testing::PrintToString(drawn);
         EXPECT_NE(drawn.find("Shelf focus"), std::string::npos);
@@ -4865,6 +4936,141 @@ TEST(ShelfWithBash, AnEditedLineIsKeptAndTheShelfSaysWhy)
         run_line(session, "\r", "mine\r\n");
         session.finish();
         EXPECT_EQ(recorded_commands(session), (std::vector<std::string>{"echo mine"}));
+    }
+}
+
+// Replacing a command the shelf placed. The sample's newest command is `ls -la`; the two
+// before it answer an earlier request.
+constexpr std::string_view kFindCommand = "find . -type f -size +100M";
+constexpr std::string_view kDiskUsageCommand = "du -ah . | sort -h | tail";
+
+// Ctrl+G prints the line and the cursor's position, in every keymap.
+std::string with_line_report(const std::string& bashrc)
+{
+    std::string result = bashrc;
+    for (const std::string_view map : {"emacs", "vi-insert", "vi-command"})
+    {
+        result += std::format(
+            "bind -m {} -x '\"\\C-g\": printf \"<%s|%s>\\n\" \"$READLINE_LINE\" \"$READLINE_POINT\"'\n", map);
+    }
+    return result;
+}
+
+void expect_line(AskSession& session, std::string_view line, std::optional<std::size_t> point)
+{
+    const std::size_t before = session.shown().size();
+    session.type("\x07");
+    const std::string report = point ? std::format("<{}|{}>", line, *point) : std::format("<{}|", line);
+    EXPECT_TRUE(session.wait_for(report, before)) << ::testing::PrintToString(session.shown().substr(before));
+}
+
+// Opens the shelf, chooses `find` and places it on the empty line.
+void place_find(AskSession& session, const ShelfKeymap& keymap)
+{
+    type_in(session, keymap, "");
+    open_shelf(session);
+    press(session, "\x1b[Z");
+    press(session, "\r");
+    session.watch(800ms);
+}
+
+// Back to the shelf, and to the command before the selected one.
+void select_the_one_before(AskSession& session)
+{
+    press(session, kFocusKey);
+    press(session, "\x1b[Z");
+}
+
+TEST(ShelfWithBash, AnUnchangedPlacedCommandIsReplacedByAnotherFromItsRequestAndNeverRun)
+{
+    for (const ShelfKeymap& keymap : kShelfKeymaps)
+    {
+        for (const bool cursor_moved : {false, true})
+        {
+            SCOPED_TRACE(std::format("{}, cursor moved: {}", keymap.name, cursor_moved));
+            ShelfSession shelf(with_line_report(keymap.bashrc));
+            AskSession& session = shelf.session;
+            place_find(session, keymap);
+            if (cursor_moved)
+            {
+                session.type("\x1b[D\x1b[D");
+                session.watch(200ms);
+            }
+            select_the_one_before(session);
+            press(session, "\r");
+            session.watch(800ms);
+            // The whole command; in vi's command mode readline keeps the cursor on a character.
+            expect_line(
+                session, kDiskUsageCommand,
+                keymap.command_mode ? std::nullopt : std::optional(kDiskUsageCommand.size()));
+            clear_line(session);
+            session.finish();
+            EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+        }
+    }
+}
+
+TEST(ShelfWithBash, AnEditedPlacedCommandIsNeverReplacedEvenOnceChangedBack)
+{
+    for (const ShelfKeymap& keymap : kShelfKeymaps)
+    {
+        for (const bool changed_back : {false, true})
+        {
+            SCOPED_TRACE(std::format("{}, changed back: {}", keymap.name, changed_back));
+            ShelfSession shelf(with_line_report(keymap.bashrc));
+            AskSession& session = shelf.session;
+            place_find(session, keymap);
+            // `x` deletes a character in vi's command mode, where `u` undoes it.
+            session.type("x");
+            session.watch(100ms);
+            if (changed_back)
+            {
+                session.type(keymap.command_mode ? "u" : "\x7f");
+                session.watch(100ms);
+            }
+            select_the_one_before(session);
+            const std::string drawn = enter_refused(session, "The line was edited");
+            EXPECT_NE(drawn.find("The line was edited: nothing placed"), std::string::npos)
+                << ::testing::PrintToString(drawn);
+            press(session, "\x1b");
+            if (changed_back)
+            {
+                expect_line(session, kFindCommand, std::nullopt);
+            }
+            else
+            {
+                const std::size_t before = session.shown().size();
+                session.type("\x07");
+                ASSERT_TRUE(session.wait_for("<", before));
+                session.watch(100ms);
+                EXPECT_EQ(session.shown().find(std::format("<{}", kDiskUsageCommand), before), std::string::npos);
+            }
+            clear_line(session);
+            session.finish();
+            EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+        }
+    }
+}
+
+TEST(ShelfWithBash, AnotherRequestsCommandDoesNotReplaceAPlacedOne)
+{
+    for (const ShelfKeymap& keymap : kShelfKeymaps)
+    {
+        SCOPED_TRACE(keymap.name);
+        ShelfSession shelf(with_line_report(keymap.bashrc));
+        AskSession& session = shelf.session;
+        type_in(session, keymap, "");
+        open_shelf(session);
+        press(session, "\r");
+        session.watch(800ms);
+        select_the_one_before(session);
+        const std::string drawn = enter_refused(session, "another request's command");
+        EXPECT_NE(drawn.find("another request's command"), std::string::npos) << ::testing::PrintToString(drawn);
+        press(session, "\x1b");
+        expect_line(session, "ls -la", std::nullopt);
+        clear_line(session);
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
     }
 }
 

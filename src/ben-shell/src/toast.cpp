@@ -194,9 +194,11 @@ std::string Toast::draw() const
 std::optional<std::string> TypingEffect::start(
     std::string_view output,
     std::string_view command,
-    readline::Clock::time_point now)
+    readline::Clock::time_point now,
+    std::chrono::milliseconds per_character)
 {
-    const std::size_t at = command.empty() ? std::string_view::npos : output.rfind(command);
+    const std::size_t at =
+        command.empty() || per_character.count() <= 0 ? std::string_view::npos : output.rfind(command);
     if (at == std::string_view::npos)
     {
         return std::nullopt;
@@ -214,16 +216,14 @@ std::optional<std::string> TypingEffect::start(
     {
         return std::nullopt;
     }
-    const readline::Clock::duration duration =
-        std::min<readline::Clock::duration>(kTypingDuration, kTypingPerCharacter * characters.size());
     typing_ = Typing{
         .command = std::string(command),
         .tail = std::string(output.substr(at + command.size())),
         .characters = std::move(characters),
         .written = 0,
         .start = now,
-        .duration = duration,
-        .next = now + kTypingFrame,
+        .per_character = per_character,
+        .next = now + std::max<readline::Clock::duration>(kTypingFrame, per_character),
     };
     return std::string(output.substr(0, at));
 }
@@ -245,21 +245,21 @@ std::string TypingEffect::update(readline::Clock::time_point now)
     }
     Typing& typing = *typing_;
     const std::size_t total = typing.characters.size();
-    if (now - typing.start >= typing.duration)
+    // The characters whose time has come.
+    const auto due = static_cast<std::size_t>((now - typing.start) / typing.per_character);
+    if (due >= total)
     {
         return finish();
     }
-    // The share of the characters that the time elapsed allows, rounded up.
-    const auto elapsed = static_cast<std::size_t>((now - typing.start).count());
-    const auto duration = static_cast<std::size_t>(typing.duration.count());
-    const std::size_t due = std::min(total, ((total * elapsed) + duration - 1) / duration);
-    typing.next = now + kTypingFrame;
+    // Again when the next character is due, but no sooner than a frame.
+    typing.next =
+        std::max(now + kTypingFrame, typing.start + static_cast<std::int64_t>(due + 1) * typing.per_character);
     if (due <= typing.written)
     {
         return {};
     }
     const std::size_t from = typing.characters.at(typing.written);
-    const std::size_t to = due < total ? typing.characters.at(due) : typing.command.size();
+    const std::size_t to = typing.characters.at(due);
     typing.written = due;
     return typing.command.substr(from, to - from);
 }

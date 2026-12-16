@@ -177,6 +177,8 @@ constexpr std::string_view kShelfFocusColorKey = "shelf_focus_color";
 constexpr std::string_view kFocusShortcutKey = "focus-shortcut";
 constexpr std::string_view kShelfDismissKey = "shelf-dismiss-key";
 constexpr std::string_view kShelfHeightKey = "shelf-height";
+// The other setting `ben set` does not write.
+constexpr std::string_view kCommandInsertDelayKey = "command-insert-delay-ms";
 
 // The value of a hexadecimal digit, if it is one.
 std::optional<std::uint8_t> hex_digit(char digit)
@@ -525,7 +527,7 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(
                 return invalid(std::format("`{}` must be one of: F2, F3, F4, F7, F8, F9, Ctrl+^", entry.key));
             }
             file.focus_shortcut_ = shortcut;
-            file.shelf_settings_end_ = std::max(file.shelf_settings_end_, end_of(*entry.node));
+            file.unsettable_end_ = std::max(file.unsettable_end_, end_of(*entry.node));
             continue;
         }
         if (entry.key == kShelfDismissKey)
@@ -537,7 +539,7 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(
                 return invalid(std::format("`{}` must be one lowercase letter, \"a\" to \"z\"", entry.key));
             }
             file.shelf_dismiss_key_ = value->get().front();
-            file.shelf_settings_end_ = std::max(file.shelf_settings_end_, end_of(*entry.node));
+            file.unsettable_end_ = std::max(file.unsettable_end_, end_of(*entry.node));
             continue;
         }
         if (entry.key == kShelfHeightKey)
@@ -551,7 +553,21 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(
                         "`{}` must be a whole number of rows, at least {}", entry.key, ben::shell::kMinShelfRows));
             }
             file.shelf_height_ = static_cast<std::uint16_t>(value->get());
-            file.shelf_settings_end_ = std::max(file.shelf_settings_end_, end_of(*entry.node));
+            file.unsettable_end_ = std::max(file.unsettable_end_, end_of(*entry.node));
+            continue;
+        }
+        if (entry.key == kCommandInsertDelayKey)
+        {
+            const toml::value<std::int64_t>* value = entry.node->as_integer();
+            if (value == nullptr || value->get() < 0 || value->get() > ben::shell::kMaxCommandInsertDelay.count())
+            {
+                return invalid(
+                    std::format(
+                        "`{}` must be a whole number of milliseconds from 0 to {}", entry.key,
+                        ben::shell::kMaxCommandInsertDelay.count()));
+            }
+            file.command_insert_delay_ = std::chrono::milliseconds(value->get());
+            file.unsettable_end_ = std::max(file.unsettable_end_, end_of(*entry.node));
             continue;
         }
         const std::optional<Property> property = property_from_name(entry.key);
@@ -678,7 +694,7 @@ std::string ConfigFile::edited(Property property, std::string_view value) const
             after_line_of(setting->end);
         }
     }
-    after_line_of(shelf_settings_end_);
+    after_line_of(unsettable_end_);
     if (after_last == text.size() && after_last > 0 && !text.ends_with('\n') && !text.ends_with(kByteOrderMark))
     {
         text += line_ending;

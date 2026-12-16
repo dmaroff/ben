@@ -8,6 +8,7 @@
 #include "ben/ai.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <iosfwd>
 #include <optional>
@@ -142,6 +143,11 @@ inline constexpr std::uint16_t kMinShelfRows = 3;
            shortcut == AiShortcut::CtrlCaret;
 }
 
+// `command-insert-delay-ms`: how long each character of a placed command takes to appear, 0
+// for all of it at once.
+inline constexpr std::chrono::milliseconds kDefaultCommandInsertDelay{15};
+inline constexpr std::chrono::milliseconds kMaxCommandInsertDelay{1000};
+
 struct ChatSettings
 {
     ChatProvider provider;
@@ -160,6 +166,8 @@ struct ChatSettings
     AiShortcut focus_shortcut = kDefaultFocusShortcut;
     char shelf_dismiss_key = kDefaultShelfDismissKey;
     std::uint16_t shelf_height = kDefaultShelfRows;
+    // `command-insert-delay-ms`.
+    std::chrono::milliseconds command_insert_delay = kDefaultCommandInsertDelay;
 };
 
 // `Anthropic` or `Local`.

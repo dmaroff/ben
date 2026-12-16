@@ -405,6 +405,12 @@ public:
     // before `run`.
     void set_ai_shortcut(AiShortcut shortcut);
 
+    // How fast a placed command appears (`command-insert-delay-ms`).
+    void set_command_insert_delay(std::chrono::milliseconds per_character)
+    {
+        insert_delay_ = per_character;
+    }
+
     // Replaces how the core reads the terminal's size, which is otherwise `terminal_size`, or
     // 24 rows of 80 columns when that fails. For tests. Call before `run`.
     void set_screen_size(std::function<WindowSize()> screen_size);
@@ -698,6 +704,20 @@ private:
         readline::EditingMode mode = readline::EditingMode::Emacs;
     };
     std::optional<EnterGuard> enter_guard_;
+    // The command the shelf put on the line, while no key has edited it: another command of the
+    // same request may replace it.
+    struct ShelfPlaced
+    {
+        std::uint64_t exchange = 0;
+        std::string command;
+        readline::EditingMode mode = readline::EditingMode::Emacs;
+    };
+    std::optional<ShelfPlaced> shelf_placed_;
+    // What the pending placement would put there.
+    ShelfPlaced shelf_pending_;
+    std::chrono::milliseconds insert_delay_ = kDefaultCommandInsertDelay;
+    // The terminal's size when the typing effect started: a new size ends it.
+    WindowSize typing_size_;
     // Gives the execution capture bash's output between two messages.
     void capture_output(std::string_view output);
     // Records an execution the capture closed, if any.
