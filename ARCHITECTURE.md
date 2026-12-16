@@ -970,8 +970,9 @@ The worker does one step at a time and the core decides the next one, because on
  cc -o app main.c                                             │ Bash: rows 1 to N, its own
  main.c:3: error: 'x' undeclared                              │ scroll region; the PTY has N rows
  ~/projects $ why did the build fail?▌                        ┘
- ── AI · Bash focus · F7 shelf ─────────────────────────────── ← separator: grey, or #C5A344
-                                     why did the build fail?     with shelf focus
+ ──────────────────────────────────────────────────────────── ← separator: grey, or #C5A344
+             Ben AI shelf · Bash focus · F7 switches             ← header, centred, same colour
+                                     why did the build fail?     
  The compiler reports that `x` is used in main.c line 3
  without being declared. Declare it, or check the spelling.
  › grep -n "x" main.c                            [End conversation]
@@ -1020,6 +1021,7 @@ The worker does one step at a time and the core decides the next one, because on
 - Rendering is a pure function from the transcript, the width, the height and the scroll position to the shelf's rows, so it is tested without a terminal. Requests are right-aligned and replies left-aligned. Wrapping is by display width (`wcwidth`, conservative for unknown characters), reusing the model dialog's `cut_to_width`. All text is sanitized first (SEC-11).
 - Scrolling follows the newest message while the view is at the bottom; otherwise it keeps its position and shows an indicator for newer messages (SHF-8).
 - **Colours.** The separator is neutral grey with Bash focus, and `shelf_focus_color` with shelf focus. The fallback is the prompt mark's, `hint_style`: 24-bit when `COLORTERM` says so, otherwise the nearest of 256 colours (`#C5A344` is colour 179), otherwise a basic colour; with `NO_COLOR` or a dumb terminal, the label alone.
+- **Separator and header (S3 refinement, 2026-12-15).** The shelf's first row is an unbroken rule across every column; the second holds the title, the focus, the keys and the newer-messages note, centred, in the rule's colour. The rest is the conversation: 8 rows at the default height of 10. A header too wide for the terminal shortens the note, then leaves out keys from the end, then the title, and cuts what is left before the note; the first of the keys, which may be the reason nothing was placed, is cut rather than left out. Neither row can wrap, as Ben draws with autowrap off. At the least height, 3, one row of conversation is left.
 
 **As built in S2 (2026-12-15).** `transcript_view.hpp` lays the transcript out as rows and keeps the scroll position, with no I/O. Requests wrap to three quarters of the width and stand against the right; replies start a column in; commands keep their spaces. Widths are the C library's `wcwidth` under a `C.UTF-8` locale of its own, an unknown character counting as two columns. A scrolled view is anchored to an exchange and row, so it holds its place when messages arrive or the text rewraps. The newer-messages note is on the separator, which costs no row. Ben turns autowrap off while it draws, so a width it underestimates cuts a row and never scrolls the screen.
 
@@ -1068,7 +1070,7 @@ All optional (CFG-1), in `settings.toml`:
 |---|---|---|
 | `focus-shortcut` | `F7` (D-60) | `F2`, `F3`, `F4`, `F7`, `F8`, `F9` or `Ctrl+^`, never the same as `ai-shortcut`; a user's own binding is kept (CFG-11). |
 | `shelf-dismiss-key` | `q` | One lowercase letter, `a` to `z` (CFG-12). |
-| `shelf-height` | `9` | At least 3, with Bash keeping 8 rows (CFG-13). |
+| `shelf-height` | `10` | At least 3, with Bash keeping 8 rows (CFG-13). |
 | `conversation-limit` | `100` | 1 to 1,000 exchanges (CFG-14). |
 | `[appearance] shelf_focus_color` | `#C5A344` | `#RRGGBB` (CFG-9). |
 

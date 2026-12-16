@@ -53,22 +53,6 @@ std::vector<std::string> texts(const std::vector<TranscriptRow>& rows)
     return result;
 }
 
-// A drawn row without its SGR sequences.
-std::string plain(const std::string& row)
-{
-    std::string result;
-    for (std::size_t index = 0; index < row.size(); ++index)
-    {
-        if (row[index] == '\x1b')
-        {
-            index = row.find('m', index);
-            continue;
-        }
-        result += row[index];
-    }
-    return result;
-}
-
 TEST(Transcript, APendingRequestGetsOneOutcome)
 {
     Transcript transcript;
@@ -253,57 +237,83 @@ TEST(TranscriptScroll, AResizeThatShowsTheNewestFollowsAgain)
     EXPECT_TRUE(scroll.following());
 }
 
-TEST(ShelfRendering, TheSeparatorNamesTheFocusAndItsKeysInItsColor)
+TEST(ShelfRendering, TheSeparatorIsAnUnbrokenRuleInTheColorOfTheFocus)
 {
     using ben::shell::separator_row;
     const ben::shell::SeparatorColors colors{.bash = "38;5;244", .shelf = "38;5;179"};
-    const std::string bash = separator_row(60, true, ShelfFocus::Bash, "F7 closes", false, colors);
-    EXPECT_TRUE(bash.starts_with("\x1b[38;5;244m── Ben AI shelf · Bash focus · F7 closes ")) << bash;
-    EXPECT_EQ(ben::shell::text_width(plain(bash)), 60U);
-    const std::string shelf = separator_row(60, true, ShelfFocus::Shelf, "F7 closes", true, colors);
-    EXPECT_TRUE(shelf.starts_with("\x1b[38;5;179m")) << shelf;
-    EXPECT_NE(shelf.find("Shelf focus"), std::string::npos);
-    EXPECT_NE(shelf.find("↓ newer messages"), std::string::npos);
-    EXPECT_EQ(ben::shell::text_width(plain(shelf)), 60U);
-    // Without colour the words say it, and ASCII stays ASCII.
-    EXPECT_EQ(
-        separator_row(50, false, ShelfFocus::Shelf, "F7 closes", false, {}),
-        "-- Ben AI shelf - Shelf focus - F7 closes --------");
+    EXPECT_EQ(separator_row(4, true, ShelfFocus::Bash, colors), "\x1b[38;5;244m────\x1b[0m");
+    EXPECT_EQ(separator_row(4, true, ShelfFocus::Shelf, colors), "\x1b[38;5;179m────\x1b[0m");
+    EXPECT_EQ(separator_row(5, false, ShelfFocus::Shelf, {}), "-----");
+    EXPECT_EQ(separator_row(0, true, ShelfFocus::Shelf, colors), "");
 }
 
-TEST(ShelfRendering, ANarrowSeparatorKeepsTheNewerNoteAndNeverOverflows)
+TEST(ShelfRendering, TheHeaderNamesTheFocusAndItsKeysCentred)
 {
-    using ben::shell::separator_row;
+    using ben::shell::header_row;
+    const ben::shell::SeparatorColors colors{.bash = "38;5;244", .shelf = "38;5;179"};
+    EXPECT_EQ(
+        header_row(45, true, ShelfFocus::Bash, "F7 switches", false, colors),
+        "   \x1b[38;5;244mBen AI shelf · Bash focus · F7 switches\x1b[0m");
+    const std::string shelf = header_row(80, true, ShelfFocus::Shelf, "Enter places · Esc Bash", true, colors);
     EXPECT_NE(
-        separator_row(30, true, ShelfFocus::Bash, "F7 closes", true, {}).find("newer messages"), std::string::npos);
-    for (std::size_t width = 0; width <= 80; ++width)
+        shelf.find("\x1b[38;5;179mBen AI shelf · Shelf focus · Enter places · Esc Bash · ↓ newer messages"),
+        std::string::npos)
+        << shelf;
+    // Without colour the words say it, and ASCII stays ASCII.
+    EXPECT_EQ(
+        header_row(41, false, ShelfFocus::Shelf, "F7 closes", false, {}), " Ben AI shelf - Shelf focus - F7 closes");
+}
+
+TEST(ShelfRendering, ANarrowHeaderIsAbbreviatedAndNeverOverflows)
+{
+    using ben::shell::header_row;
+    const std::string_view keys = "Enter places · Esc Bash · q closes · Tab next";
+    const auto at = [keys](std::size_t width, bool newer)
+    {
+        const std::string row = header_row(width, true, ShelfFocus::Shelf, keys, newer, {});
+        return row.substr(std::min(row.find_first_not_of(' '), row.size()));
+    };
+    EXPECT_EQ(at(80, false), "Ben AI shelf · Shelf focus · Enter places · Esc Bash · q closes · Tab next");
+    // The note is shortened first, then keys are left out from the end.
+    EXPECT_EQ(at(80, true), "Ben AI shelf · Shelf focus · Enter places · Esc Bash · q closes · ↓ newer");
+    EXPECT_EQ(at(60, false), "Ben AI shelf · Shelf focus · Enter places · Esc Bash");
+    // Then the title, and then the rest is cut, keeping the note.
+    EXPECT_EQ(at(30, false), "Shelf focus · Enter places");
+    EXPECT_EQ(at(30, true), "Shelf focus · Enter… · ↓ newer");
+    EXPECT_EQ(at(8, false), "Shelf f…");
+    for (std::size_t width = 0; width <= 100; ++width)
     {
         for (const bool newer : {false, true})
         {
-            EXPECT_EQ(
-                ben::shell::text_width(separator_row(width, true, ShelfFocus::Bash, "F7 closes", newer, {})), width);
+            for (const bool utf8 : {false, true})
+            {
+                EXPECT_LE(ben::shell::text_width(header_row(width, utf8, ShelfFocus::Shelf, keys, newer, {})), width)
+                    << width;
+            }
         }
     }
 }
 
-TEST(ShelfRendering, ShowsTheSeparatorAndTheNewestRowsThatFit)
+TEST(ShelfRendering, ShowsTheSeparatorTheHeaderAndTheNewestRowsThatFit)
 {
     const Transcript transcript = numbered(10);
     TranscriptScroll scroll;
     const ShelfAppearance appearance{.keys = "F7 closes"};
-    std::vector<std::string> shelf = render_shelf(transcript, scroll, appearance, 6, 40);
-    ASSERT_EQ(shelf.size(), 6U);
-    EXPECT_NE(shelf[0].find("Ben AI shelf"), std::string::npos);
-    EXPECT_EQ(shelf[5], " reply 10");
-    EXPECT_EQ(shelf[4], std::string(29, ' ') + "request 10");
+    std::vector<std::string> shelf = render_shelf(transcript, scroll, appearance, 7, 40);
+    ASSERT_EQ(shelf.size(), 7U);
+    EXPECT_EQ(ben::shell::text_width(shelf[0]), 40U);
+    EXPECT_EQ(shelf[0].find("Ben AI shelf"), std::string::npos);
+    EXPECT_NE(shelf[1].find("Ben AI shelf"), std::string::npos);
+    EXPECT_EQ(shelf[6], " reply 10");
+    EXPECT_EQ(shelf[5], std::string(29, ' ') + "request 10");
 
-    // A short transcript starts below the separator, the rest blank.
+    // A short transcript starts below the header, the rest blank.
     const Transcript one = numbered(1);
     TranscriptScroll fresh;
-    shelf = render_shelf(one, fresh, appearance, 6, 40);
-    ASSERT_EQ(shelf.size(), 6U);
-    EXPECT_EQ(shelf[2], " reply 1");
-    EXPECT_EQ(shelf[3], "");
+    shelf = render_shelf(one, fresh, appearance, 7, 40);
+    ASSERT_EQ(shelf.size(), 7U);
+    EXPECT_EQ(shelf[3], " reply 1");
+    EXPECT_EQ(shelf[4], "");
 }
 
 // Three exchanges with commands, among rows of text: ids 1 (two commands), 8 and 9.
@@ -398,7 +408,7 @@ TEST(CommandSelection, IsHighlightedOnlyWhileTheShelfHasFocus)
     const auto highlighted = [&]
     {
         std::size_t count = 0;
-        for (const std::string& row : render_shelf(transcript, scroll, appearance, 9, 40))
+        for (const std::string& row : render_shelf(transcript, scroll, appearance, 10, 40))
         {
             count += row.find("\x1b[1;7m") != std::string::npos ? 1 : 0;
         }

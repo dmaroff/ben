@@ -490,7 +490,63 @@ void CommandSelection::follow(
     }
 }
 
-std::string separator_row(
+namespace
+{
+
+std::string in_focus_color(std::string row, ShelfFocus focus, const SeparatorColors& colors)
+{
+    const std::string& color = focus == ShelfFocus::Bash ? colors.bash : colors.shelf;
+    return color.empty() || row.empty() ? row : "\x1b[" + color + "m" + row + "\x1b[0m";
+}
+
+// As much of the start of `text` as fits in `width` columns.
+std::string_view fitting(std::string_view text, std::size_t width)
+{
+    std::size_t used = 0;
+    std::size_t offset = 0;
+    while (offset < text.size())
+    {
+        const DecodedCharacter character = character_at(text, offset);
+        used += display_width(character.character);
+        if (used > width)
+        {
+            break;
+        }
+        offset += character.size;
+    }
+    return text.substr(0, offset);
+}
+
+// `text` in at most `width` columns, ending in a mark where it was cut.
+std::string cut(std::string_view text, std::size_t width, bool utf8)
+{
+    if (text_width(text) <= width)
+    {
+        return std::string(text);
+    }
+    const std::string_view mark = utf8 ? "…" : "...";
+    const std::size_t mark_width = text_width(mark);
+    if (width < mark_width)
+    {
+        return std::string(fitting(text, width));
+    }
+    return std::string(fitting(text, width - mark_width)) + std::string(mark);
+}
+
+} // namespace
+
+std::string separator_row(std::size_t width, bool utf8, ShelfFocus focus, const SeparatorColors& colors)
+{
+    const std::string_view rule = utf8 ? "─" : "-";
+    std::string row;
+    for (std::size_t column = 0; column < width; ++column)
+    {
+        row += rule;
+    }
+    return in_focus_color(std::move(row), focus, colors);
+}
+
+std::string header_row(
     std::size_t width,
     bool utf8,
     ShelfFocus focus,
@@ -498,61 +554,62 @@ std::string separator_row(
     bool newer_below,
     const SeparatorColors& colors)
 {
-    const std::string_view rule = utf8 ? "─" : "-";
     const std::string_view between = utf8 ? " · " : " - ";
-    std::string label = "Ben AI shelf";
-    label += between;
-    label += focus == ShelfFocus::Bash ? "Bash focus" : "Shelf focus";
-    if (!keys.empty())
+    std::vector<std::string_view> hints;
+    while (!keys.empty())
     {
-        label += between;
-        label += keys;
+        const std::size_t end = keys.find(between);
+        hints.push_back(keys.substr(0, end));
+        keys.remove_prefix(end == std::string_view::npos ? keys.size() : end + between.size());
     }
-    const std::string note = newer_below ? std::string(utf8 ? " ↓" : " v") + " newer messages " : std::string();
-
-    std::string row;
-    std::size_t used = 0;
-    const auto add = [&](std::string_view text)
+    std::string_view note = utf8 ? "↓ newer messages" : "v newer messages";
+    if (!newer_below)
     {
-        for (std::size_t offset = 0; offset < text.size();)
-        {
-            const DecodedCharacter character = character_at(text, offset);
-            const std::size_t columns = display_width(character.character);
-            if (used + columns > width)
-            {
-                used = width;
-                return;
-            }
-            row.append(text.substr(offset, character.size));
-            used += columns;
-            offset += character.size;
-        }
-    };
-    const auto rule_up_to = [&](std::size_t end)
-    {
-        while (used < end && used < width)
-        {
-            add(rule);
-        }
-    };
-    // The note about newer messages matters more than the label, which is cut for it.
-    const std::size_t note_width = text_width(note);
-    const std::size_t note_at = note_width > 0 && width > note_width + 2 ? width - note_width - 2 : width;
-    const std::size_t whole = width;
-    width = note_at;
-    rule_up_to(2);
-    add(" ");
-    add(label);
-    add(" ");
-    rule_up_to(note_at);
-    width = whole;
-    if (note_at < whole)
-    {
-        add(note);
-        rule_up_to(whole);
+        note = {};
     }
-    const std::string& color = focus == ShelfFocus::Bash ? colors.bash : colors.shelf;
-    return color.empty() ? row : "\x1b[" + color + "m" + row + "\x1b[0m";
+    bool titled = true;
+    const auto before_note = [&]
+    {
+        std::string text = titled ? "Ben AI shelf" + std::string(between) : std::string();
+        text += focus == ShelfFocus::Bash ? "Bash focus" : "Shelf focus";
+        for (const std::string_view hint : hints)
+        {
+            text += between;
+            text += hint;
+        }
+        return text;
+    };
+    const auto after = [&]
+    {
+        return note.empty() ? std::string() : std::string(between) + std::string(note);
+    };
+    const auto too_wide = [&]
+    {
+        return text_width(before_note() + after()) > width;
+    };
+    if (too_wide() && !note.empty())
+    {
+        note = utf8 ? "↓ newer" : "v newer";
+    }
+    // The first of the keys stays: it may say why nothing was placed.
+    while (too_wide() && hints.size() > 1)
+    {
+        hints.pop_back();
+    }
+    if (too_wide())
+    {
+        titled = false;
+    }
+    // The note about newer messages matters more than the rest, which is cut for it.
+    const std::size_t note_width = text_width(after());
+    std::string text = note_width < width ? cut(before_note(), width - note_width, utf8) + after()
+                                          : cut(before_note() + after(), width, utf8);
+    if (text.empty())
+    {
+        return text;
+    }
+    const std::size_t indent = (width - text_width(text)) / 2;
+    return std::string(indent, ' ') + in_focus_color(std::move(text), focus, colors);
 }
 
 std::vector<std::string> render_shelf(
@@ -563,18 +620,21 @@ std::vector<std::string> render_shelf(
     std::size_t columns)
 {
     std::vector<std::string> lines;
-    if (height == 0)
+    if (height < kShelfHeaderRows)
     {
         return lines;
     }
-    // One column is left free on every row, so the last character never waits to wrap.
+    // One column is left free on every row of the conversation, so the last character never waits
+    // to wrap. The separator and the header may use it: they are drawn with autowrap off.
     const std::size_t width = columns > 1 ? columns - 1 : 0;
     const std::vector<TranscriptRow> rows = layout_transcript(transcript, width, appearance.utf8);
-    const std::size_t view = height - 1;
+    const std::size_t view = height - kShelfHeaderRows;
     scroll.settle(rows, view);
     const std::size_t first = scroll.first_row(rows, view);
-    lines.push_back(separator_row(
-        width, appearance.utf8, appearance.focus, appearance.keys, scroll.newer_below(rows, view), appearance.colors));
+    lines.push_back(separator_row(columns, appearance.utf8, appearance.focus, appearance.colors));
+    lines.push_back(header_row(
+        columns, appearance.utf8, appearance.focus, appearance.keys, scroll.newer_below(rows, view),
+        appearance.colors));
     for (std::size_t index = first; index < rows.size() && lines.size() < height; ++index)
     {
         const TranscriptRow& row = rows[index];

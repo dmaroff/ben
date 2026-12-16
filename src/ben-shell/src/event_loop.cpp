@@ -309,7 +309,7 @@ void Core::enable_shelf(ShelfAppearance appearance, ShelfOptions options)
                 // A new size can leave the selected command out of view.
                 shelf_selection_.show(
                     layout_transcript(transcript_, columns - 1U, drawn.utf8), transcript_scroll_,
-                    layout.shelf_rows - 1U);
+                    layout.shelf_rows - kShelfHeaderRows);
                 drawn.selected = shelf_selection_.selected();
             }
             return render_shelf(transcript_, transcript_scroll_, drawn, layout.shelf_rows, columns);
@@ -342,7 +342,7 @@ std::optional<Core::ShelfView> Core::shelf_view() const
     }
     return ShelfView{
         .rows = layout_transcript(transcript_, size.columns - 1U, shelf_appearance_.utf8),
-        .height = layout->shelf_rows - 1U,
+        .height = layout->shelf_rows - kShelfHeaderRows,
     };
 }
 

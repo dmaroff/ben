@@ -4555,7 +4555,7 @@ void open_shelf(AskSession& session, std::string_view reply = "\x1b[5;3R")
     session.type(kFocusKey);
     answer_cursor_query(session, before, reply);
     ASSERT_TRUE(session.wait_for(kShelfText, before)) << ::testing::PrintToString(session.shown().substr(before));
-    ASSERT_TRUE(wait_for_pty_rows(session, 15));
+    ASSERT_TRUE(wait_for_pty_rows(session, 14));
 }
 
 // An interactive bash with the shelf available, its prompt `$ `.
@@ -4581,7 +4581,7 @@ TEST(ShelfWithBash, APartlyTypedLineSurvivesOpeningAndClosingAndRunsAsTyped)
     std::size_t before = session.shown().size();
     open_shelf(session, "\x1b[5;11R");
     const std::string opened = session.shown().substr(before);
-    EXPECT_NE(opened.find("\x1b[1;15r"), std::string::npos) << ::testing::PrintToString(opened);
+    EXPECT_NE(opened.find("\x1b[1;14r"), std::string::npos) << ::testing::PrintToString(opened);
     EXPECT_NE(opened.find("\x1b[5;11H\x1b[0m"), std::string::npos) << ::testing::PrintToString(opened);
     press(session, "\x1b", "\x1b[5;11R");
     session.watch(200ms);
@@ -4592,7 +4592,7 @@ TEST(ShelfWithBash, APartlyTypedLineSurvivesOpeningAndClosingAndRunsAsTyped)
     press(session, kFocusKey, "\x1b[7;13R");
     before = session.shown().size();
     dismiss(session, "q", "\x1b[7;13R");
-    ASSERT_TRUE(session.wait_for("\x1b[r\x1b[16;1H\x1b[0m\x1b[J\x1b[7;13H\x1b[0m", before))
+    ASSERT_TRUE(session.wait_for("\x1b[r\x1b[15;1H\x1b[0m\x1b[J\x1b[7;13H\x1b[0m", before))
         << ::testing::PrintToString(session.shown().substr(before));
     ASSERT_TRUE(wait_for_pty_rows(session, 24));
     session.watch(200ms);
@@ -4616,7 +4616,7 @@ RecordedExecution run_region_escape(bool with_shelf)
     const std::size_t before = session.shown().size();
     run_line(
         session, "printf 'a\\e[r\\e[30;1Hb\\n'\r",
-        with_shelf ? "a\x1b[1;15r\x1b[15;1Hb\r\n" : "a\x1b[r\x1b[30;1Hb\r\n");
+        with_shelf ? "a\x1b[1;14r\x1b[14;1Hb\r\n" : "a\x1b[r\x1b[30;1Hb\r\n");
     EXPECT_EQ(session.shown().find("\x1b[30;1Hb", before) == std::string::npos, with_shelf)
         << ::testing::PrintToString(session.shown().substr(before));
     session.finish();
@@ -4676,8 +4676,8 @@ TEST(ShelfWithBash, ErasingTheScreenAndResizingDrawTheShelfAgainAndTooSmallHides
     before = session.shown().size();
     session.resize_screen(WindowSize{.rows = 30, .columns = 80});
     answer_cursor_query(session, before, "\x1b[2;3R");
-    ASSERT_TRUE(session.wait_for("\x1b[1;21r", before)) << ::testing::PrintToString(session.shown().substr(before));
-    EXPECT_TRUE(wait_for_pty_rows(session, 21));
+    ASSERT_TRUE(session.wait_for("\x1b[1;20r", before)) << ::testing::PrintToString(session.shown().substr(before));
+    EXPECT_TRUE(wait_for_pty_rows(session, 20));
     session.watch(200ms);
 
     before = session.shown().size();
@@ -4692,7 +4692,7 @@ TEST(ShelfWithBash, ErasingTheScreenAndResizingDrawTheShelfAgainAndTooSmallHides
     session.resize_screen(WindowSize{.rows = 24, .columns = 80});
     answer_cursor_query(session, before, "\x1b[2;3R");
     ASSERT_TRUE(session.wait_for(kShelfText, before)) << ::testing::PrintToString(session.shown().substr(before));
-    EXPECT_TRUE(wait_for_pty_rows(session, 15));
+    EXPECT_TRUE(wait_for_pty_rows(session, 14));
     session.finish();
 }
 
@@ -4714,7 +4714,7 @@ TEST(ShelfWithBash, AFullScreenProgramHasEveryRowAndTheShelfComesBackAfterIt)
     ASSERT_TRUE(session.wait_for("back\r\n", before)) << ::testing::PrintToString(session.shown().substr(before));
     const std::string after = session.shown().substr(before);
     EXPECT_LT(after.find(kShelfText), after.find("back\r\n")) << "drawn before anything more of the program's";
-    EXPECT_TRUE(wait_for_pty_rows(session, 15));
+    EXPECT_TRUE(wait_for_pty_rows(session, 14));
     session.finish();
 }
 
@@ -4899,10 +4899,10 @@ TEST(ShelfWithBash, TabChoosesAnotherCommandAndScrollingShowsOlderOnes)
     open_shelf(session);
     std::string drawn = drawn_by(session, "\x1b[H");
     EXPECT_NE(drawn.find("how do I find"), std::string::npos) << ::testing::PrintToString(drawn);
-    EXPECT_NE(drawn.find("newer messages"), std::string::npos);
+    EXPECT_NE(drawn.find("↓ newer"), std::string::npos);
     drawn = drawn_by(session, "\x1b[F");
     EXPECT_NE(drawn.find("compress the logs folder"), std::string::npos) << ::testing::PrintToString(drawn);
-    EXPECT_EQ(drawn.find("newer messages"), std::string::npos);
+    EXPECT_EQ(drawn.find("↓ newer"), std::string::npos);
     EXPECT_NE(drawn.find("\x1b[1;7m\u203a ls -la"), std::string::npos) << ::testing::PrintToString(drawn);
     // Back from the newest command to the one before it, which the view moves to show.
     drawn = drawn_by(session, "\x1b[Z");
@@ -4941,7 +4941,7 @@ TEST(ShelfWithBash, TheFocusKeyMovesTheFocusBackWithoutClosing)
     open_shelf(session);
     const std::string drawn = drawn_by(session, kFocusKey);
     EXPECT_NE(drawn.find("Bash focus"), std::string::npos) << ::testing::PrintToString(drawn);
-    EXPECT_EQ(session.pty_rows(), 15);
+    EXPECT_EQ(session.pty_rows(), 14);
     run_line(session, "echo st''ill\r", "still\r\n");
     session.finish();
 }

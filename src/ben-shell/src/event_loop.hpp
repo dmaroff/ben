@@ -656,7 +656,7 @@ private:
         std::size_t height = 0;
     };
     [[nodiscard]] std::optional<ShelfView> shelf_view() const;
-    // What the separator says the keys do now, or why nothing was placed.
+    // What the shelf's header says the keys do now, or why nothing was placed.
     [[nodiscard]] std::string shelf_hint() const;
     // Moves the focus to the shelf, opening it if it is closed, at bash's prompt.
     [[nodiscard]] std::expected<void, IoError> focus_shelf();

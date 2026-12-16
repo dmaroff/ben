@@ -63,7 +63,7 @@ struct ShelfOptions
 {
     AiShortcut focus_shortcut = kDefaultFocusShortcut;
     char dismiss_key = kDefaultShelfDismissKey;
-    // The separator included. A terminal that cannot spare them gives the shelf fewer.
+    // The separator and the header included. A terminal that cannot spare them gives the shelf fewer.
     std::uint16_t rows = kDefaultShelfRows;
 };
 
@@ -298,7 +298,7 @@ private:
     char charset_slot_ = '(';
 };
 
-// The shelf's rows as they are drawn, the separator first, for a layout on a terminal of so
+// The shelf's rows as they are drawn, the separator and the header first, for a layout on a terminal of so
 // many columns. A row may hold SGR sequences, and no other control.
 using ShelfContent = std::function<std::vector<std::string>(ShelfLayout, std::uint16_t columns)>;
 

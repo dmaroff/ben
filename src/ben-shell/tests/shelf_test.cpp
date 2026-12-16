@@ -61,7 +61,7 @@ TEST(ShelfLayout, NineRowsWhenTheTerminalIsTallEnoughThenFewerThenNone)
 {
     EXPECT_EQ(
         ben::shell::shelf_layout(WindowSize{.rows = 24, .columns = 80}),
-        (ShelfLayout{.shelf_rows = 9, .bash_rows = 15}));
+        (ShelfLayout{.shelf_rows = 10, .bash_rows = 14}));
     EXPECT_EQ(
         ben::shell::shelf_layout(WindowSize{.rows = 13, .columns = 80}),
         (ShelfLayout{.shelf_rows = 5, .bash_rows = 8}));
@@ -332,14 +332,14 @@ TEST(Shelf, OpensAfterTheCursorIsKnownThenSizesBashAndCloses)
     EXPECT_TRUE(driver.shelf.output("held", driver.context).screen.empty());
 
     const ShelfStep drawn = driver.type("\x1b[5;3R");
-    EXPECT_TRUE(drawn.screen.starts_with("\x1b[1;15r"));
-    EXPECT_EQ(drawn.resize, (WindowSize{.rows = 15, .columns = 80}));
+    EXPECT_TRUE(drawn.screen.starts_with("\x1b[1;14r"));
+    EXPECT_EQ(drawn.resize, (WindowSize{.rows = 14, .columns = 80}));
     EXPECT_EQ(drawn.output, "held");
     EXPECT_TRUE(driver.shelf.drawn());
 
     EXPECT_EQ(driver.shelf.toggle(driver.context).query, "\x1b[6n") << "the plain form, once learnt";
     const ShelfStep closed = driver.type("\x1b[5;3R");
-    EXPECT_TRUE(closed.screen.starts_with("\x1b[r\x1b[16;1H"));
+    EXPECT_TRUE(closed.screen.starts_with("\x1b[r\x1b[15;1H"));
     EXPECT_EQ(closed.resize, (WindowSize{.rows = 24, .columns = 80}));
     EXPECT_FALSE(driver.shelf.drawn());
 }
@@ -422,7 +422,7 @@ TEST(Shelf, ReleasesTheScreenToAFullScreenProgramAndComesBack)
     EXPECT_EQ(left.screen, "\x1b[?1049l");
     EXPECT_FALSE(left.query.empty()) << "drawn again before anything more is shown";
     const ShelfStep drawn = driver.type("\x1b[5;3R");
-    EXPECT_EQ(drawn.resize, (WindowSize{.rows = 15, .columns = 80}));
+    EXPECT_EQ(drawn.resize, (WindowSize{.rows = 14, .columns = 80}));
     EXPECT_EQ(drawn.output, "$ ");
     EXPECT_TRUE(driver.shelf.drawn());
 }
@@ -434,7 +434,7 @@ TEST(Shelf, AResizeDuringACommandIsClearedAtTheNextPrompt)
     driver.context.at_prompt = false;
     driver.context.size = {.rows = 30, .columns = 80};
     const ShelfStep resized = driver.shelf.check(driver.context);
-    EXPECT_EQ(resized.resize, (WindowSize{.rows = 21, .columns = 80})) << "a running program does not wait";
+    EXPECT_EQ(resized.resize, (WindowSize{.rows = 20, .columns = 80})) << "a running program does not wait";
     const ShelfStep drawn = driver.type("\x1b[5;3R");
     EXPECT_EQ(drawn.screen.find("\x1b[6;1H\x1b[0m\x1b[J"), std::string::npos);
 
@@ -449,8 +449,8 @@ TEST(Shelf, ExitBytesAreGivenOnlyWhileDrawn)
     ShelfDriver driver;
     EXPECT_EQ(driver.shelf.fatal_reset_bytes(), "");
     std::ignore = driver.open();
-    EXPECT_EQ(driver.shelf.fatal_reset_bytes(), ben::shell::shelf_exit_reset(15));
-    EXPECT_EQ(driver.shelf.exit_bytes(), ben::shell::shelf_exit_reset(15));
+    EXPECT_EQ(driver.shelf.fatal_reset_bytes(), ben::shell::shelf_exit_reset(14));
+    EXPECT_EQ(driver.shelf.exit_bytes(), ben::shell::shelf_exit_reset(14));
     EXPECT_EQ(driver.shelf.exit_bytes(), "");
 }
 
@@ -463,7 +463,7 @@ TEST(Shelf, BensOwnScreenHasEveryRowAndTheShelfIsDrawnAgainAfterIt)
     EXPECT_EQ(driver.shelf.own_screen_entered(), "\x1b[r");
     EXPECT_EQ(
         driver.shelf.own_screen_left(), "\x1b"
-                                        "7\x1b[1;15r\x1b"
+                                        "7\x1b[1;14r\x1b"
                                         "8");
     EXPECT_FALSE(driver.later().query.empty()) << "drawn again";
 }
@@ -478,10 +478,10 @@ ShelfStep close_at(ShelfDriver& driver, std::uint16_t row)
 TEST(Shelf, ClosingMovesTheContentBackByTheRowsOpeningScrolledItAway)
 {
     ShelfDriver driver;
-    // The prompt on the last of 24 rows: opening scrolls nine of them up.
-    EXPECT_TRUE(driver.open(24).screen.starts_with("\x1b[r\x1b[24;1H\n\n\n\n\n\n\n\n\n"));
-    const ShelfStep closed = close_at(driver, 15);
-    EXPECT_NE(closed.screen.find("\x1b[J\x1b[9T\x1b[24;3H"), std::string::npos)
+    // The prompt on the last of 24 rows: opening scrolls ten of them up.
+    EXPECT_TRUE(driver.open(24).screen.starts_with("\x1b[r\x1b[24;1H\n\n\n\n\n\n\n\n\n\n"));
+    const ShelfStep closed = close_at(driver, 14);
+    EXPECT_NE(closed.screen.find("\x1b[J\x1b[10T\x1b[24;3H"), std::string::npos)
         << ::testing::PrintToString(closed.screen);
 }
 
@@ -489,15 +489,15 @@ TEST(Shelf, OpeningAgainTakesTheBlankRowsOutRatherThanScrollingThemIntoScrollbac
 {
     ShelfDriver driver;
     std::ignore = driver.open(24);
-    std::ignore = close_at(driver, 15);
+    std::ignore = close_at(driver, 14);
     for (int cycle = 0; cycle < 3; ++cycle)
     {
         const ShelfStep opened = driver.open(24);
-        EXPECT_TRUE(opened.screen.starts_with("\x1b[r\x1b[0m\x1b[H\x1b[9M\x1b[1;15r"))
+        EXPECT_TRUE(opened.screen.starts_with("\x1b[r\x1b[0m\x1b[H\x1b[10M\x1b[1;14r"))
             << ::testing::PrintToString(opened.screen);
         EXPECT_EQ(opened.screen.find('\n'), std::string::npos);
-        const ShelfStep closed = close_at(driver, 15);
-        EXPECT_NE(closed.screen.find("\x1b[9T\x1b[24;3H"), std::string::npos)
+        const ShelfStep closed = close_at(driver, 14);
+        EXPECT_NE(closed.screen.find("\x1b[10T\x1b[24;3H"), std::string::npos)
             << ::testing::PrintToString(closed.screen);
     }
 }
@@ -509,25 +509,25 @@ TEST(Shelf, BlankRowsThatMayHaveScrolledAwayAreLeftAlone)
     {
         ShelfDriver driver;
         std::ignore = driver.open(24);
-        std::ignore = close_at(driver, 15);
+        std::ignore = close_at(driver, 14);
         std::ignore = driver.shelf.output(output, driver.context);
-        EXPECT_EQ(driver.open(24).screen.find("\x1b[9M"), std::string::npos) << ::testing::PrintToString(output);
+        EXPECT_EQ(driver.open(24).screen.find("\x1b[10M"), std::string::npos) << ::testing::PrintToString(output);
     }
     // Readline redrawing its own line scrolls nothing.
     ShelfDriver driver;
     std::ignore = driver.open(24);
-    std::ignore = close_at(driver, 15);
+    std::ignore = close_at(driver, 14);
     std::ignore = driver.shelf.output("\r\x1b[K\r$ echo\x1b[A\r\n", driver.context);
-    EXPECT_NE(driver.open(24).screen.find("\x1b[9M"), std::string::npos);
+    EXPECT_NE(driver.open(24).screen.find("\x1b[10M"), std::string::npos);
 }
 
 TEST(Shelf, OutputWhileOpenIsCountedAndAClearForgetsIt)
 {
     ShelfDriver driver;
-    // Two rows below the cursor in bash's 15, on a screen that has not filled.
-    EXPECT_EQ(driver.open(13).screen.find('\n'), std::string::npos);
+    // Two rows below the cursor in bash's 14, on a screen that has not filled.
+    EXPECT_EQ(driver.open(12).screen.find('\n'), std::string::npos);
     std::ignore = driver.shelf.output("a\r\nb\r\nc\r\nd\r\ne\r\n$ ", driver.context);
-    EXPECT_NE(close_at(driver, 15).screen.find("\x1b[3T"), std::string::npos) << "five line feeds, two rows free";
+    EXPECT_NE(close_at(driver, 14).screen.find("\x1b[3T"), std::string::npos) << "five line feeds, two rows free";
 
     ShelfDriver cleared;
     std::ignore = cleared.open(24);
@@ -551,8 +551,8 @@ TEST(Shelf, NoMoreBlankRowsAreTakenThanTheCursorIsBelowBashsRows)
 {
     ShelfDriver driver;
     std::ignore = driver.open(24);
-    std::ignore = close_at(driver, 15);
-    EXPECT_TRUE(driver.open(23).screen.starts_with("\x1b[r\x1b[0m\x1b[H\x1b[8M\x1b[1;15r"));
+    std::ignore = close_at(driver, 14);
+    EXPECT_TRUE(driver.open(23).screen.starts_with("\x1b[r\x1b[0m\x1b[H\x1b[9M\x1b[1;14r"));
 }
 
 TEST(Shelf, OutputThatMayScrollUnseenLeavesTheBlankRowsAlone)
@@ -566,7 +566,7 @@ TEST(Shelf, OutputThatMayScrollUnseenLeavesTheBlankRowsAlone)
         ShelfDriver driver;
         // Opening scrolls two rows, so closing leaves the prompt four rows from the bottom.
         std::ignore = driver.open(17);
-        std::ignore = close_at(driver, 15);
+        std::ignore = close_at(driver, 14);
         std::ignore = driver.shelf.output(output, driver.context);
         EXPECT_EQ(driver.open(24).screen.find('M'), std::string::npos) << ::testing::PrintToString(output);
     }

@@ -1,5 +1,5 @@
 // How the AI shelf shows a `Transcript`: sanitized, wrapped by display width, requests on the
-// right and replies on the left, scrolled, under a separator that names the focus (SHF-3,
+// right and replies on the left, scrolled, under a separator and a header that names the focus (SHF-3,
 // SHF-6, SHF-8). Functions of their arguments, with no I/O. Private to ben-shell.
 
 #pragma once
@@ -152,9 +152,18 @@ struct SeparatorColors
     std::string shelf{};
 };
 
-// The separator: a rule with the focus and its keys in words, so it is clear without colour,
-// and a note when newer messages are below.
-[[nodiscard]] std::string separator_row(
+// The rows of the shelf above the conversation: the separator and the header.
+inline constexpr std::size_t kShelfHeaderRows = 2;
+
+// The separator: an unbroken rule of `width` columns in the colour of the focus.
+[[nodiscard]] std::string separator_row(std::size_t width, bool utf8, ShelfFocus focus, const SeparatorColors& colors);
+
+// The header below it, centred in `width` columns, in the same colour: the shelf's title, the
+// focus in words, so it is clear without colour, what the keys do, and a note when newer
+// messages are below. `keys` is a list joined as the header is, the most needed first. Where
+// that is too wide, the note is shortened, then keys are left out from the end, then the title,
+// and what is left is cut before the note.
+[[nodiscard]] std::string header_row(
     std::size_t width,
     bool utf8,
     ShelfFocus focus,
@@ -173,8 +182,8 @@ struct ShelfAppearance
     std::optional<CommandRef> selected{};
 };
 
-// The shelf's rows, `height` of them with the separator first, on a terminal of `columns`. No
-// row reaches the last column. `scroll` settles to what is shown.
+// The shelf's rows, `height` of them with the separator and the header first, on a terminal of
+// `columns`. Only those two may reach the last column. `scroll` settles to what is shown.
 [[nodiscard]] std::vector<std::string> render_shelf(
     const Transcript& transcript,
     TranscriptScroll& scroll,
