@@ -1060,7 +1060,7 @@ All optional (CFG-1), in `settings.toml`:
 |---|---|---|
 | `focus-shortcut` | `F7` (D-60) | `F2`, `F3`, `F4`, `F7`, `F8`, `F9` or `Ctrl+^`, never the same as `ai-shortcut`; a user's own binding is kept (CFG-11). |
 | `shelf-dismiss-key` | `q` | One lowercase letter, `a` to `z` (CFG-12). |
-| `shelf-height` | `6` | At least 3, with Bash keeping 8 rows (CFG-13). |
+| `shelf-height` | `9` | At least 3, with Bash keeping 8 rows (CFG-13). |
 | `conversation-limit` | `100` | 1 to 1,000 exchanges (CFG-14). |
 | `[appearance] shelf_focus_color` | `#C5A344` | `#RRGGBB` (CFG-9). |
 
@@ -1091,7 +1091,7 @@ Each query was followed by Primary Device Attributes (`CSI c`), which every term
 
 In tmux, Ctrl+F3 arrives as `ESC [1;5R`, the same bytes as a CPR reply for row 1, column 5. DECXCPR's `?` would tell them apart, but Konsole, tmux and screen do not answer it, so Ben cannot rely on it: it uses DECXCPR where answered and CPR otherwise, under the rules in the S1 table above.
 
-**The probe** is a test-only Python program outside the repository. It reads keys in raw mode, sends the two queries, prints the bytes, restores the terminal and sends nothing anywhere else. In the Konsole run, nothing was recorded for Ctrl+Tab, or for Tab and Ctrl+F3, which were asked for after it; most likely the tab had switched, but the report cannot show that. In VS Code, Ctrl+F3 was not received. The VS Code run inherited `KONSOLE_VERSION` from the Konsole it was started from, so Ben must not identify a terminal by its environment variables. The VS Code panel measured 13 rows: with Bash keeping 8, a 6-row shelf is made 5 there (CFG-13).
+**The probe** is a test-only Python program outside the repository. It reads keys in raw mode, sends the two queries, prints the bytes, restores the terminal and sends nothing anywhere else. In the Konsole run, nothing was recorded for Ctrl+Tab, or for Tab and Ctrl+F3, which were asked for after it; most likely the tab had switched, but the report cannot show that. In VS Code, Ctrl+F3 was not received. The VS Code run inherited `KONSOLE_VERSION` from the Konsole it was started from, so Ben must not identify a terminal by its environment variables. The VS Code panel measured 13 rows: with Bash keeping 8, the shelf is made 5 rows there (CFG-13).
 
 ## Conversations and AI Integration
 

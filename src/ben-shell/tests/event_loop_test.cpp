@@ -4520,7 +4520,7 @@ void open_shelf(AskSession& session, std::string_view reply = "\x1b[5;3R")
     session.type(kFocusKey);
     answer_cursor_query(session, before, reply);
     ASSERT_TRUE(session.wait_for(kShelfText, before)) << ::testing::PrintToString(session.shown().substr(before));
-    ASSERT_TRUE(wait_for_pty_rows(session, 18));
+    ASSERT_TRUE(wait_for_pty_rows(session, 15));
 }
 
 // An interactive bash with the shelf available, its prompt `$ `.
@@ -4546,7 +4546,7 @@ TEST(ShelfWithBash, APartlyTypedLineSurvivesOpeningAndClosingAndRunsAsTyped)
     std::size_t before = session.shown().size();
     open_shelf(session, "\x1b[5;11R");
     const std::string opened = session.shown().substr(before);
-    EXPECT_NE(opened.find("\x1b[1;18r"), std::string::npos) << ::testing::PrintToString(opened);
+    EXPECT_NE(opened.find("\x1b[1;15r"), std::string::npos) << ::testing::PrintToString(opened);
     EXPECT_NE(opened.find("\x1b[5;11H\x1b[0m"), std::string::npos) << ::testing::PrintToString(opened);
     session.watch(200ms);
 
@@ -4556,7 +4556,7 @@ TEST(ShelfWithBash, APartlyTypedLineSurvivesOpeningAndClosingAndRunsAsTyped)
     before = session.shown().size();
     session.type(kFocusKey);
     answer_cursor_query(session, before, "\x1b[7;13R");
-    ASSERT_TRUE(session.wait_for("\x1b[r\x1b[19;1H\x1b[0m\x1b[J\x1b[7;13H\x1b[0m", before))
+    ASSERT_TRUE(session.wait_for("\x1b[r\x1b[16;1H\x1b[0m\x1b[J\x1b[7;13H\x1b[0m", before))
         << ::testing::PrintToString(session.shown().substr(before));
     ASSERT_TRUE(wait_for_pty_rows(session, 24));
     session.watch(200ms);
@@ -4579,7 +4579,7 @@ RecordedExecution run_region_escape(bool with_shelf)
     const std::size_t before = session.shown().size();
     run_line(
         session, "printf 'a\\e[r\\e[30;1Hb\\n'\r",
-        with_shelf ? "a\x1b[1;18r\x1b[18;1Hb\r\n" : "a\x1b[r\x1b[30;1Hb\r\n");
+        with_shelf ? "a\x1b[1;15r\x1b[15;1Hb\r\n" : "a\x1b[r\x1b[30;1Hb\r\n");
     EXPECT_EQ(session.shown().find("\x1b[30;1Hb", before) == std::string::npos, with_shelf)
         << ::testing::PrintToString(session.shown().substr(before));
     session.finish();
@@ -4638,8 +4638,8 @@ TEST(ShelfWithBash, ErasingTheScreenAndResizingDrawTheShelfAgainAndTooSmallHides
     before = session.shown().size();
     session.resize_screen(WindowSize{.rows = 30, .columns = 80});
     answer_cursor_query(session, before, "\x1b[2;3R");
-    ASSERT_TRUE(session.wait_for("\x1b[1;24r", before)) << ::testing::PrintToString(session.shown().substr(before));
-    EXPECT_TRUE(wait_for_pty_rows(session, 24));
+    ASSERT_TRUE(session.wait_for("\x1b[1;21r", before)) << ::testing::PrintToString(session.shown().substr(before));
+    EXPECT_TRUE(wait_for_pty_rows(session, 21));
     session.watch(200ms);
 
     before = session.shown().size();
@@ -4654,7 +4654,7 @@ TEST(ShelfWithBash, ErasingTheScreenAndResizingDrawTheShelfAgainAndTooSmallHides
     session.resize_screen(WindowSize{.rows = 24, .columns = 80});
     answer_cursor_query(session, before, "\x1b[2;3R");
     ASSERT_TRUE(session.wait_for(kShelfText, before)) << ::testing::PrintToString(session.shown().substr(before));
-    EXPECT_TRUE(wait_for_pty_rows(session, 18));
+    EXPECT_TRUE(wait_for_pty_rows(session, 15));
     session.finish();
 }
 
@@ -4675,7 +4675,7 @@ TEST(ShelfWithBash, AFullScreenProgramHasEveryRowAndTheShelfComesBackAfterIt)
     ASSERT_TRUE(session.wait_for("back\r\n", before)) << ::testing::PrintToString(session.shown().substr(before));
     const std::string after = session.shown().substr(before);
     EXPECT_LT(after.find(kShelfText), after.find("back\r\n")) << "drawn before anything more of the program's";
-    EXPECT_TRUE(wait_for_pty_rows(session, 18));
+    EXPECT_TRUE(wait_for_pty_rows(session, 15));
     session.finish();
 }
 

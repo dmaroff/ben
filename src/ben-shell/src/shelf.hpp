@@ -50,8 +50,9 @@
 namespace ben::shell
 {
 
-// The shelf's height when the terminal is tall enough, and the least it may have.
-inline constexpr std::uint16_t kShelfRows = 6;
+// The shelf's height when the terminal is tall enough, its separator included, and the least it
+// may have.
+inline constexpr std::uint16_t kShelfRows = 9;
 inline constexpr std::uint16_t kMinShelfRows = 3;
 // Bash keeps at least this many rows; a shorter terminal has no shelf.
 inline constexpr std::uint16_t kMinBashRows = 8;
