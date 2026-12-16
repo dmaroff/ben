@@ -465,9 +465,11 @@ private:
     std::string error_body_;
 };
 
-// The JSON schema of a command-generation reply (D-34): a status, the commands, and a reason
-// when there are none. Structured outputs cannot limit the number of commands, or tie the
-// reason to the status, so `parse_command_reply` checks those itself.
+// The JSON schema of a command-generation reply (D-34): `result` is one of two objects, a
+// success with its commands or an unable with its reason, so neither can carry the other's
+// field. The union is below the root, and told apart by `status`. Structured outputs cannot
+// limit the number of commands above one, or refuse blank or long text, so
+// `parse_command_reply` checks everything itself.
 json command_schema()
 {
     const json suggestion = json::object({
@@ -489,28 +491,40 @@ json command_schema()
         {"required", json::array({"command", "description"})},
         {"additionalProperties", false},
     });
+    const auto status = [](std::string_view value)
+    {
+        return json::object({{"type", "string"}, {"const", value}});
+    };
+    const json success = json::object({
+        {"type", "object"},
+        {"properties", json::object({
+                           {"status", status("success")},
+                           {"commands", json::object({
+                                            {"type", "array"},
+                                            {"description", "One to three commands, the best first."},
+                                            {"minItems", 1},
+                                            {"items", suggestion},
+                                        })},
+                       })},
+        {"required", json::array({"status", "commands"})},
+        {"additionalProperties", false},
+    });
+    const json unable = json::object({
+        {"type", "object"},
+        {"properties", json::object({
+                           {"status", status("unable")},
+                           {"reason", json::object({
+                                          {"type", "string"},
+                                          {"description", "A short sentence saying why no command can be given."},
+                                      })},
+                       })},
+        {"required", json::array({"status", "reason"})},
+        {"additionalProperties", false},
+    });
     return json::object({
         {"type", "object"},
-        {"properties",
-         json::object({
-             {"status", json::object({
-                            {"type", "string"},
-                            {"enum", json::array({"success", "unable"})},
-                            {"description", "`success` when commands are given; `unable` when none can be."},
-                        })},
-             {"commands",
-              json::object({
-                  {"type", "array"},
-                  {"description", "With `success`, one to three commands, the best first. With `unable`, empty."},
-                  {"items", suggestion},
-              })},
-             {"reason", json::object({
-                            {"type", "string"},
-                            {"description", "Only with `unable`: a short sentence saying why no command can be "
-                                            "given. Leave it out with `success`."},
-                        })},
-         })},
-        {"required", json::array({"status", "commands"})},
+        {"properties", json::object({{"result", json::object({{"anyOf", json::array({success, unable})}})}})},
+        {"required", json::array({"result"})},
         {"additionalProperties", false},
     });
 }
@@ -544,11 +558,11 @@ std::size_t character_count(std::string_view text)
         }));
 }
 
-// The command-generation reply in its JSON text, checked against the schema (AIR-5): the
-// status; on success one to `kMaxCommandSuggestions` commands, each with a command and a
-// description that are not blank, the description at most `kMaxCommandDescriptionCharacters`
-// characters, and no reason; on unable no commands and a reason that is
-// not blank. Anything else, including a field the schema does not name, is refused whole.
+// The command-generation reply in its JSON text, checked against the schema (AIR-5): a
+// `result` with a status; on success one to `kMaxCommandSuggestions` commands, each with a
+// command and a description that are not blank, the description at most
+// `kMaxCommandDescriptionCharacters` characters, and no reason; on unable a reason that is
+// not blank and no commands field. Anything else, including a field the schema does not name, is refused whole.
 // The commands themselves are not judged here: `CommandLine` checks them before placement.
 //
 // A refusal names the rule the reply broke, in Ben's own fixed words, so that a reply which
@@ -565,24 +579,29 @@ std::expected<CommandOutcome, std::string> parse_command_reply(std::string_view 
     {
         return refused("not a JSON object");
     }
-    if (!has_only(*reply, {"status", "commands", "reason"}))
+    if (!has_only(*reply, {"result"}))
     {
         return refused("an unknown field");
     }
-    const std::optional<std::string_view> status = string_member(*reply, "status");
-    const json* commands = member(*reply, "commands");
-    const json* reason = member(*reply, "reason");
+    const json* result = member(*reply, "result");
+    if (result == nullptr || !result->is_object())
+    {
+        return refused("no result");
+    }
+    if (!has_only(*result, {"status", "commands", "reason"}))
+    {
+        return refused("an unknown field");
+    }
+    const std::optional<std::string_view> status = string_member(*result, "status");
+    const json* commands = member(*result, "commands");
+    const json* reason = member(*result, "reason");
     if (!status)
     {
         return refused("no status");
     }
-    if (commands == nullptr || !commands->is_array())
-    {
-        return refused("no list of commands");
-    }
     if (*status == "unable")
     {
-        if (!commands->empty())
+        if (commands != nullptr)
         {
             return refused("commands with unable");
         }
@@ -599,6 +618,10 @@ std::expected<CommandOutcome, std::string> parse_command_reply(std::string_view 
     if (reason != nullptr)
     {
         return refused("a reason with success");
+    }
+    if (commands == nullptr || !commands->is_array())
+    {
+        return refused("no list of commands");
     }
     if (commands->empty())
     {
@@ -823,18 +846,34 @@ std::string classification_body(std::string_view model, const ClassificationRequ
     return serialized(body);
 }
 
+// What the one correction attempt adds to the instructions (AIR-9): the rule the first reply
+// broke, in the fixed words of `parse_command_reply`, and the form expected. It holds nothing
+// of that reply.
+std::string correction_instructions(std::string_view rejection)
+{
+    return std::format(
+        "{}\n\nYour previous reply to this request was rejected: {}. Reply again. `result` is either a `success` with "
+        "one to {} commands and no reason, or an `unable` with a reason and no commands. No command or description "
+        "may be blank, and a description may hold at most {} characters.",
+        kCommandInstructions, rejection, kMaxCommandSuggestions, kMaxCommandDescriptionCharacters);
+}
+
 // The body for a command request (ASK-3): Ben's fixed command-generation instructions, then
 // one user message of two text blocks, the fingerprint's fixed block and the submitted line,
-// and nothing else. Separate blocks keep the line from being read as part of the
-// fingerprint, whatever it contains.
-std::string command_body(std::string_view model, std::uint32_t max_tokens, const CommandRequest& request)
+// and nothing else. A correction attempt differs only in its instructions. Separate blocks keep the line from being
+// read as part of the fingerprint, whatever it contains.
+std::string command_body(
+    std::string_view model,
+    std::uint32_t max_tokens,
+    std::string_view instructions,
+    const CommandRequest& request)
 {
     const json content = json::array({
         json::object({{"type", "text"}, {"text", format_fingerprint(request.fingerprint())}}),
         json::object({{"type", "text"}, {"text", request.line()}}),
     });
     return serialized(messages_request(
-        model, max_tokens, kCommandInstructions, command_schema(),
+        model, max_tokens, instructions, command_schema(),
         json::array({json::object({{"role", "user"}, {"content", content}})})));
 }
 
@@ -1180,8 +1219,10 @@ CommandReplyResult AnthropicProvider::generate_commands(CommandRequest request, 
     {
         return std::unexpected(ProviderError{.message = "there is no request on the line; nothing was sent"});
     }
+    // A `std::stop_token` is a small shared handle, so each attempt takes its own copy and one
+    // stop request ends whichever is running.
     std::expected<std::string, ProviderError> text =
-        exchange(command_body(model_, max_tokens_, request), std::move(stop));
+        exchange(command_body(model_, max_tokens_, kCommandInstructions, request), stop);
     if (!text)
     {
         return std::unexpected(std::move(text.error()));
@@ -1189,7 +1230,22 @@ CommandReplyResult AnthropicProvider::generate_commands(CommandRequest request, 
     std::expected<CommandOutcome, std::string> outcome = parse_command_reply(*text);
     if (!outcome)
     {
-        return std::unexpected(ProviderError{.message = hide_key(std::move(outcome.error()))});
+        // One correction attempt, for a broken form only (AIR-9). No loop: whatever it gives
+        // is final. `exchange` sends nothing once a stop has been requested.
+        constexpr std::string_view kCorrected = " (after one correction attempt)";
+        text = exchange(
+            command_body(model_, max_tokens_, correction_instructions(outcome.error()), request), std::move(stop));
+        if (!text)
+        {
+            text.error().message += kCorrected;
+            return std::unexpected(std::move(text.error()));
+        }
+        outcome = parse_command_reply(*text);
+        if (!outcome)
+        {
+            return std::unexpected(
+                ProviderError{.message = hide_key(std::move(outcome.error())) + std::string(kCorrected)});
+        }
     }
     return CommandReply{.source = source(), .outcome = std::move(*outcome)};
 }

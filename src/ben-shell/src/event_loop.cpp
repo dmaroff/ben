@@ -240,6 +240,10 @@ void Core::set_assistant(Assistant assistant)
 void Core::set_ai_shortcut(AiShortcut shortcut)
 {
     handoff_.set_ai_shortcut(shortcut);
+    if (shelf_keys_)
+    {
+        make_shelf_keys();
+    }
 }
 
 void Core::set_screen_size(std::function<WindowSize()> screen_size)
@@ -273,7 +277,7 @@ void Core::enable_shelf(ShelfAppearance appearance, ShelfOptions options, Transc
     shelf_appearance_.utf8 = charset_ == Charset::Utf8;
     shelf_appearance_.focus = ShelfFocus::Bash;
     shelf_options_ = options;
-    shelf_keys_.emplace(ai_shortcut_key(options.focus_shortcut).bytes, options.dismiss_key);
+    make_shelf_keys();
     transcript_ = std::move(conversation);
     shelf_.emplace(
         screen_size(),
@@ -292,6 +296,13 @@ void Core::enable_shelf(ShelfAppearance appearance, ShelfOptions options, Transc
             return render_shelf(transcript_, transcript_scroll_, drawn, layout.shelf_rows, columns);
         },
         options.rows);
+}
+
+void Core::make_shelf_keys()
+{
+    shelf_keys_.emplace(
+        ai_shortcut_key(shelf_options_.focus_shortcut).bytes, shelf_options_.dismiss_key,
+        ai_shortcut_key(handoff_.ai_shortcut()).bytes);
 }
 
 std::string Core::shelf_hint() const
@@ -410,6 +421,10 @@ std::expected<void, IoError> Core::shelf_key(ShelfKey key)
         // The shelf stays where it is.
         return focus_bash();
     }
+    if (key == ShelfKey::Ask)
+    {
+        return ask_from_shelf();
+    }
     // The focus key closes the shelf from inside it, as the dismiss key does. The conversation,
     // the scroll position and the selection are kept for the next time.
     if (key == ShelfKey::Dismiss || key == ShelfKey::Focus)
@@ -454,9 +469,29 @@ std::expected<void, IoError> Core::shelf_key(ShelfKey key)
         case ShelfKey::Escape:
         case ShelfKey::Dismiss:
         case ShelfKey::Focus:
+        case ShelfKey::Ask:
             break;
     }
     return apply(shelf_->refresh(shelf_context()));
+}
+
+std::expected<void, IoError> Core::ask_from_shelf()
+{
+    // With a request pending the shortcut cancels it, as from bash (ASK-8). Otherwise it goes
+    // on only where Ben would take it: forwarded, it would reach readline or a program, and
+    // the shelf's keys reach nothing else (SHF-5).
+    if (!waiting() && (prompt_state_ != readline::PromptState::AtPrompt || !handoff_.takes_ai_shortcut() ||
+                       paste_.in_paste() || shelf_keys_->in_paste()))
+    {
+        shelf_notice_ = "Not sent: try again from Bash";
+        return apply(shelf_->refresh(shelf_context()));
+    }
+    if (std::expected<void, IoError> focused = focus_bash(); !focused)
+    {
+        return focused;
+    }
+    // From here it is the shortcut typed in bash, with every check that has.
+    return shell_input(ai_shortcut_key(handoff_.ai_shortcut()).bytes);
 }
 
 std::expected<void, IoError> Core::place_from_shelf()
@@ -475,8 +510,12 @@ std::expected<void, IoError> Core::place_from_shelf()
     }
     // Only a command the user can see is placed.
     const std::optional<ShelfView> view = shelf_view();
-    if (!view || !shelf_->drawn() || !shelf_selection_.visible(view->rows, transcript_scroll_, view->height) ||
-        prompt_state_ != readline::PromptState::AtPrompt)
+    if (view && !shelf_selection_.visible(view->rows, transcript_scroll_, view->height))
+    {
+        shelf_notice_ = "No command to place";
+        return apply(shelf_->refresh(shelf_context()));
+    }
+    if (!view || !shelf_->drawn() || prompt_state_ != readline::PromptState::AtPrompt)
     {
         return apply(shelf_->refresh(shelf_context()));
     }
@@ -1244,6 +1283,11 @@ std::expected<void, IoError> Core::resolve_in_shelf(Outcome outcome)
 {
     const std::uint64_t id = *std::exchange(pending_exchange_, std::nullopt);
     const bool following = transcript_scroll_.follows_latest();
+    if (auto* failed = std::get_if<Failed>(&outcome))
+    {
+        failed->hint =
+            std::format("{} tries again. Esc returns to Bash.", ai_shortcut_key(handoff_.ai_shortcut()).name);
+    }
     if (!transcript_.resolve(id, std::move(outcome)))
     {
         return {};

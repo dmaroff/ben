@@ -46,6 +46,8 @@ struct FakeResponse
     std::optional<std::string> interrupted{};
     // Set: no response comes until the request is stopped.
     bool until_stopped = false;
+    // Set: a stop is requested on this once the request has been taken; the reply still comes.
+    std::stop_source* stops{};
 };
 
 // The requests the fake transport was given. The test owns it; the transport only adds to it.
@@ -60,7 +62,12 @@ struct Sent
 class FakeTransport final : public Transport
 {
 public:
-    FakeTransport(Sent& sent, FakeResponse response) : sent_(sent), response_(std::move(response))
+    FakeTransport(Sent& sent, FakeResponse response) : sent_(sent), responses_{std::move(response)}
+    {
+    }
+
+    // One response for each request in turn, the last for any after them. Not empty.
+    FakeTransport(Sent& sent, std::vector<FakeResponse> responses) : sent_(sent), responses_(std::move(responses))
     {
     }
 
@@ -69,11 +76,14 @@ public:
         const BodySink& sink,
         std::stop_token stop) const override
     {
+        std::size_t index = 0;
         {
             const std::scoped_lock guard(sent_.lock);
+            index = std::min(sent_.requests.size(), responses_.size() - 1);
             sent_.requests.push_back(request);
             sent_.stop_possible = stop.stop_possible();
         }
+        const FakeResponse& response_ = responses_[index];
         if (response_.until_stopped)
         {
             // Like a server that never answers: only a stop ends the wait.
@@ -88,6 +98,10 @@ public:
                 });
             return std::unexpected(
                 TransportError{.status = std::nullopt, .message = std::string(ben::ai::kStoppedMessage)});
+        }
+        if (response_.stops != nullptr)
+        {
+            response_.stops->request_stop();
         }
         if (response_.unreachable)
         {
@@ -115,7 +129,7 @@ public:
 
 private:
     Sent& sent_;
-    FakeResponse response_;
+    std::vector<FakeResponse> responses_;
 };
 
 inline AnthropicProvider provider_with(
@@ -128,6 +142,14 @@ inline AnthropicProvider provider_with(
     return AnthropicProvider(
         std::move(api_key), std::string(kModel), ben::ai::kDefaultMaxTokens,
         std::make_unique<const FakeTransport>(sent, std::move(response)), timeout);
+}
+
+// A provider whose requests are answered by `responses` in turn.
+inline AnthropicProvider scripted_provider(Sent& sent, std::vector<FakeResponse> responses)
+{
+    return AnthropicProvider(
+        ApiKey::create(std::string(kKey)), std::string(kModel), ben::ai::kDefaultMaxTokens,
+        std::make_unique<const FakeTransport>(sent, std::move(responses)), 120s);
 }
 
 inline FakeResponse ok(std::string body)

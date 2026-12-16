@@ -35,6 +35,8 @@ struct AssistantReply
 struct Failed
 {
     std::string message{};
+    // Ben's own words on what to do next, under the message. Empty: none.
+    std::string hint{};
 };
 
 struct Cancelled

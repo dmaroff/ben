@@ -51,7 +51,7 @@ This section explains how the SEC requirements are enforced by structure, not on
 5. **No AI tools (Decided).** Requests declare no tools of any kind, including provider-side tools such as web search, web fetch and code execution. Instructions planted in shell output could otherwise use them to send data out (SEC-4).
 6. **Authenticated control channel (Decided).** Messages from bash to Ben carry a per-session token. See [Session token](#session-token).
 7. **Not configurable (Decided).** The configuration types have no fields for the SEC rules (SEC-12, CFG-7).
-8. **A fixed request shape for command generation (Decided, D-23; implemented, row 34).** A request made with the AI shortcut is built only from Ben's fixed instructions, an `ai::MachineFingerprint` with exactly its five fields, and the submitted line. The type has no field for history, earlier turns or context, so nothing else can be attached by mistake (ASK-3, FP-2).
+8. **A fixed request shape for command generation (Decided, D-23; implemented, row 34).** A request made with the AI shortcut is built only from Ben's fixed instructions, an `ai::MachineFingerprint` with exactly its five fields, and the submitted line (a correction attempt adds only Ben's fixed text to the instructions, AIR-9). The type has no field for history, earlier turns or context, so nothing else can be attached by mistake (ASK-3, FP-2).
 9. **A fixed request shape for classification (Decided, D-50; P6).** The classification request type holds the submitted line and nothing else: no fingerprint, no history (CLS-2).
 10. **One owner of the session database (Decided, D-44; P3).** Only the core thread opens, reads and writes it. Workers report through events (see [Session History](#session-history)).
 11. **A fixed request shape for follow-ups (Decided, D-59; AI shelf S5).** A troubleshooting follow-up is built from Ben's fixed instructions, the fingerprint, the earlier turns and the new request. A turn holds a request's text, its explanation and its commands with their descriptions, with no field for context; a `static_assert` on its size stops the build if a field is added. Context reaches a request only as the one prepared context sent with it (point 4).
@@ -407,21 +407,25 @@ Every path out of `Asking`, `Thinking` and `Placing` ends in `Shell` or `Suggest
 
 It holds nothing else: no earlier requests or replies, no history, output, working directory, environment, or text from any other line. Pressing the AI shortcut on a line the user can see is the explicit authorization to send exactly that line and the documented fingerprint, for that one request. This is the one exception to SEC-6. It revises CHAT-10 and D-10, which made the current command line captured context that only the Context Editor could send. The request type is built only from those three parts, so no other text can be added to it. Conversation memory (D-7) is not used.
 
-**The reply (AIR-1 to AIR-7, D-34).** A new structured-output schema, required through `output_config.format` as the current chooser schema is:
+**The reply (AIR-1 to AIR-7, AIR-9, D-34; revised 2026-12-16).** A structured-output schema, required through `output_config.format`. `result` is one of two objects, told apart by `status`, so neither can carry the other's field:
 
 ```json
-{ "status": "success", "commands": [ { "command": "ls -lt", "description": "List files newest first" } ] }
-{ "status": "unable", "commands": [], "reason": "The request does not contain enough information to generate a command." }
+{ "result": { "status": "success", "commands": [ { "command": "ls -lt", "description": "List files newest first" } ] } }
+{ "result": { "status": "unable", "reason": "The request does not contain enough information to generate a command." } }
 ```
 
+The union is an `anyOf` below the root, as the API documents `anyOf` but not a union at the root. The first schema was one flat object with an optional `reason`, which the API let a success carry; the first real request was refused for it.
+
 Ben validates every reply itself, because the content is untrusted and a schema guarantees neither correctness nor safety:
-- `status` is `success` or `unable`.
+- `status` is `success` or `unable`, compared exactly.
 - On `success`, `commands` holds one to three entries, best first, each with a non-empty `command` and a short `description`, and `reason` is absent.
-- On `unable`, `commands` is empty and `reason` is non-empty.
-- Anything else is refused whole as a malformed reply. That includes a fourth command: structured outputs cannot enforce `maxItems`, so Ben checks.
+- On `unable`, `commands` is absent and `reason` is non-empty.
+- Anything else is refused whole as a malformed reply. That includes a fourth command and blank or long text, which the schema cannot enforce.
 - The stop reason is checked first, as now: `refusal` and `max_tokens` replies are reported, never parsed.
 - Each command is then checked as a `CommandLine` (SH-7). A command that fails is not offered and does not count in `<n>`.
 - Descriptions and the reason are shown only after the same sanitizing as all AI text, cut to the screen's width.
+
+**One correction attempt (AIR-9).** `AnthropicProvider::generate_commands` answers a malformed reply with one more request: the same user message, with the broken rule and the expected form added to the fixed instructions. The rejected reply is not sent. It is not a loop, and no other failure is retried. The same stop token covers both attempts, so cancelling ends either, and each has the request timeout of its own. A command that fails `CommandLine` is not a broken form and is not retried.
 
 **The thinking line and the indicator** use the Toast's drawing technique, through one class, `LineBelow` (`toast.hpp`): the row below the cursor, saved and restored with `ESC 7` and `ESC 8`, removed before any of Bash's output is displayed, and drawn again afterwards. Both are steady: no animation. The indicator is drawn only while the cursor is where bash left it, at the end of the line, so the row below is free: every forwarded key removes it first, while the cursor is still there, and after a key that moves the cursor it stays away until a cycle or a toggle puts the cursor at the end again. It is not drawn while a command is typed out, a placement is pending, or a toast or status uses the row. The same limits apply: a background job that prints without ending its line can leave the cursor elsewhere. A suggestion's description is not shown, for now (D-25).
 
@@ -1013,7 +1017,7 @@ The worker does one step at a time and the core decides the next one, because on
 - The terminal's cursor stays in Bash's area in both focuses, so Bash's display is never disturbed. The selection in the shelf is shown by highlighting.
 - **Placement (D-61).** Enter on a command sends Bash's acknowledged `place` with the `CommandLine`, conditional on the line being the request the command answers, exactly empty, or an unedited command of the same request placed from the shelf. `place` today takes one expected line, so S3 extends it to accept either. Bash compares, places, and answers `placed` or `changed`; on `changed`, the shelf says that the line was edited and leaves it alone. The typing effect (SUG-12) applies to placement from the shelf.
 - **The cursor (ASK-8).** The inline thinking line needs the row below, so bash's ask handler moves readline's point to the end of the line. When the shelf shows the request, Ben answers the handler `shelf <id>` instead of `focus <id>`, and the point stays. In inline mode the point is not restored after a cancellation or a failure: a known gap, as it needs another exchange with bash.
-- **Keys taken by Ben in shelf focus:** Up, Down, Page Up, Page Down, Home, End, Tab, Shift+Tab, Enter, Esc, the dismiss key and the focus shortcut. Every other key does nothing. Esc leaves the shelf visible; the dismiss key and the focus shortcut close it. The transcript, the scroll position and the selection outlive a close (S3 refinement, 2026-12-15).
+- **Keys taken by Ben in shelf focus:** Up, Down, Page Up, Page Down, Home, End, Tab, Shift+Tab, Enter, Esc, the dismiss key, the focus shortcut and the AI shortcut. Every other key does nothing. Esc leaves the shelf visible; the dismiss key and the focus shortcut close it. The transcript, the scroll position and the selection outlive a close (S3 refinement, 2026-12-15).
 
 ### The transcript
 
@@ -1050,6 +1054,7 @@ The worker does one step at a time and the core decides the next one, because on
 - **While pending,** the shelf's keys work (`Core::shelf_takes_keys`); keys with bash focus are discarded as before, and nothing is placed.
 - **The view.** `TranscriptScroll` tells a view Ben anchored at a long reply's start from one the user scrolled: the first still follows the newest messages.
 - **Troubleshooting requests** are still classified and answered with commands, as inline, until S5.
+- **Errors and the shortcut (revised 2026-12-16).** A failed exchange carries a hint under its message, and Enter with nothing to place says so. The AI shortcut in shelf focus (`Core::ask_from_shelf`) gives Bash the focus and then goes through `shell_input`, the same path as a key typed there; it is dropped unless `Handoff::takes_ai_shortcut` says Ben would take it, so it is never forwarded from the shelf.
 
 ### The troubleshooting conversation (D-59)
 
@@ -1331,6 +1336,7 @@ This section describes the Chat Component's presentations. Since D-23 they serve
 | `Tab` / `Shift+Tab` | The next or previous command or control. |
 | `Enter` | Place the selected command (D-61) and return to Bash, or perform the selected control. Never runs anything. |
 | `Esc` | Back to Bash, the line unchanged. |
+| AI shortcut (`ai-shortcut`) | Back to Bash, then as typed there: submit the line, recall on an empty one, or cancel a pending request. |
 | Dismiss key (`shelf-dismiss-key`, `q` by default) | Close the shelf. A troubleshooting conversation continues. |
 | Any other key | Nothing; it never reaches Bash. |
 

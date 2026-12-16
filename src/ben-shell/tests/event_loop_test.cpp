@@ -5581,6 +5581,96 @@ TEST(ShelfAssistance, FailuresAndRefusalsAreShownInTheShelf)
     }
 }
 
+TEST(ShelfAssistance, AfterAFailureTheShelfKeysAndTheShortcutStillWork)
+{
+    for (const ShelfKeymap& keymap : kShelfKeymaps)
+    {
+        SCOPED_TRACE(keymap.name);
+        const CommandProvider provider(
+            std::unexpected(ai::ProviderError{.message = "a reason with success (after one correction attempt)"}),
+            true);
+        AiShelf shelf(provider, keymap.bashrc);
+        AskSession& session = shelf.session;
+        type_in(session, keymap, "list files");
+        for (int step = 0; step < 4; ++step)
+        {
+            session.type(kCursorLeft);
+        }
+        session.watch(100ms);
+        std::size_t before = session.shown().size();
+        session.type(kAsk);
+        ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", before));
+        provider.release();
+        ASSERT_TRUE(shelf.screen.shows("tries again. Esc returns", before))
+            << ::testing::PrintToString(session.shown().substr(before));
+        shelf.screen.settle(700ms);
+        EXPECT_NE(shelf.screen.press(kFocusKey).find("Shelf focus"), std::string::npos);
+        EXPECT_NE(shelf.screen.press("\r").find("No command to place"), std::string::npos);
+        EXPECT_NE(shelf.screen.press("\x1b").find("Bash focus"), std::string::npos);
+        // Closed by the dismiss key and by the focus key, and opened again.
+        for (const std::string_view close : {std::string_view("q"), kFocusKey})
+        {
+            shelf.screen.press(kFocusKey);
+            shelf.screen.press(close);
+            ASSERT_TRUE(wait_for_pty_rows(session, 24));
+        }
+        shelf.screen.press(kFocusKey);
+        ASSERT_TRUE(wait_for_pty_rows(session, 14));
+        // The shortcut in the shelf gives bash the focus and asks again with the line.
+        before = session.shown().size();
+        session.type(kAsk);
+        ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", before))
+            << ::testing::PrintToString(session.shown().substr(before));
+        shelf.screen.settle();
+        EXPECT_NE(session.shown().find("Bash focus", before), std::string::npos);
+        provider.release();
+        ASSERT_TRUE(provider.wait_for_returns(2));
+        shelf.screen.settle(700ms);
+        // And so does the shortcut from bash.
+        before = session.shown().size();
+        session.type(kAsk);
+        ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", before));
+        shelf.screen.settle();
+        provider.release();
+        ASSERT_TRUE(provider.wait_for_returns(3));
+        shelf.screen.settle(700ms);
+        ASSERT_EQ(provider.requests().size(), 3U);
+        for (const ai::CommandRequest& request : provider.requests())
+        {
+            EXPECT_EQ(request.line(), "list files");
+        }
+        // The line and the cursor are where they were.
+        const std::size_t report = session.shown().size();
+        session.type("\x07");
+        ASSERT_TRUE(session.wait_for(keymap.command_mode ? "<list files|" : "<list files|6>", report))
+            << ::testing::PrintToString(session.shown().substr(report));
+        clear_line(session);
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+    }
+}
+
+TEST(ShelfAssistance, TheShortcutInTheShelfCancelsAPendingRequestAsInBash)
+{
+    const CommandProvider provider(two_commands(), true);
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    shelf.screen.press(kFocusKey);
+    shelf.screen.press("\x1b");
+    shelf.ask("list files");
+    shelf.screen.press(kFocusKey);
+    // Keys after it in the same read go nowhere.
+    const std::string drawn = shelf.screen.press(std::string(kAsk) + "x\r");
+    EXPECT_NE(drawn.find("Cancelled"), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_NE(drawn.find("Bash focus"), std::string::npos) << ::testing::PrintToString(drawn);
+    ASSERT_TRUE(provider.wait_for_returns(1));
+    EXPECT_EQ(provider.requests().size(), 1U);
+    expect_line(session, "list files", 10);
+    clear_line(session);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
 TEST(ShelfAssistance, AReplyForAShelfClosedMeanwhileSaysWhereItIs)
 {
     const CommandProvider provider(two_commands(), true);

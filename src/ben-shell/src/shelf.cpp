@@ -93,6 +93,12 @@ std::vector<ShelfKey> ShelfKeyDecoder::decode(std::string_view bytes, readline::
             at += focus_.size();
             continue;
         }
+        if (!ask_.empty() && rest.starts_with(ask_))
+        {
+            keys.push_back(ShelfKey::Ask);
+            at += ask_.size();
+            continue;
+        }
         const char first = rest.front();
         if (first != kEscape)
         {

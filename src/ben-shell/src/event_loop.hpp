@@ -692,6 +692,11 @@ private:
     // Acts on keys typed while the shelf has focus. None reaches bash.
     [[nodiscard]] std::expected<void, IoError> shelf_key_input(std::string_view bytes);
     [[nodiscard]] std::expected<void, IoError> shelf_key(ShelfKey key);
+    // The shelf's key decoder, for the focus key, the dismiss key and the AI shortcut.
+    void make_shelf_keys();
+    // The AI shortcut with the shelf focused: focus back to bash, then the shortcut as typed
+    // there (SHF-5).
+    [[nodiscard]] std::expected<void, IoError> ask_from_shelf();
     // Asks bash to place the selected command, over the request it answers or an empty line.
     [[nodiscard]] std::expected<void, IoError> place_from_shelf();
     // Ends that placement with bash's reply.

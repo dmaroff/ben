@@ -109,45 +109,61 @@ const json& expected_schema()
     static const json schema = json::parse(R"({
         "type": "object",
         "properties": {
-            "status": {
-                "type": "string",
-                "enum": ["success", "unable"],
-                "description": "`success` when commands are given; `unable` when none can be."
-            },
-            "commands": {
-                "type": "array",
-                "description": "With `success`, one to three commands, the best first. With `unable`, empty.",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "command": {
-                            "type": "string",
-                            "description": "Exactly one Bash command line, ready to run as written, with no prompt sign, no explanation and no line breaks."
+            "result": {
+                "anyOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "status": {"type": "string", "const": "success"},
+                            "commands": {
+                                "type": "array",
+                                "description": "One to three commands, the best first.",
+                                "minItems": 1,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "command": {
+                                            "type": "string",
+                                            "description": "Exactly one Bash command line, ready to run as written, with no prompt sign, no explanation and no line breaks."
+                                        },
+                                        "description": {
+                                            "type": "string",
+                                            "description": "A short phrase saying what the command does, at most 256 characters. For an alternative, say what makes it useful compared with the first."
+                                        }
+                                    },
+                                    "required": ["command", "description"],
+                                    "additionalProperties": false
+                                }
+                            }
                         },
-                        "description": {
-                            "type": "string",
-                            "description": "A short phrase saying what the command does, at most 256 characters. For an alternative, say what makes it useful compared with the first."
-                        }
+                        "required": ["status", "commands"],
+                        "additionalProperties": false
                     },
-                    "required": ["command", "description"],
-                    "additionalProperties": false
-                }
-            },
-            "reason": {
-                "type": "string",
-                "description": "Only with `unable`: a short sentence saying why no command can be given. Leave it out with `success`."
+                    {
+                        "type": "object",
+                        "properties": {
+                            "status": {"type": "string", "const": "unable"},
+                            "reason": {
+                                "type": "string",
+                                "description": "A short sentence saying why no command can be given."
+                            }
+                        },
+                        "required": ["status", "reason"],
+                        "additionalProperties": false
+                    }
+                ]
             }
         },
-        "required": ["status", "commands"],
+        "required": ["result"],
         "additionalProperties": false
     })");
     return schema;
 }
 
-// A reply stream whose text is the JSON `reply`.
+// A reply stream whose text is `reply` as the schema's `result`.
 FakeResponse replying(const json& reply)
 {
-    return ok(reply_stream(reply.dump()));
+    return ok(reply_stream(json{{"result", reply}}.dump()));
 }
 
 const json kSuccess = json::parse(R"({"status": "success", "commands": [
@@ -239,8 +255,8 @@ TEST(CommandGeneration, EachRequestStandsAlone)
 
     // A classification in between adds nothing either.
     Sent classify_sent;
-    const AnthropicProvider shared =
-        provider_with(classify_sent, ok(reply_stream(R"({"classification": "command_assistance"})")));
+    const AnthropicProvider shared = scripted_provider(
+        classify_sent, {ok(reply_stream(R"({"classification": "command_assistance"})")), replying(kSuccess)});
     ASSERT_TRUE(shared.classify(ben::ai::ClassificationRequest("a classified request"), {}).has_value());
     static_cast<void>(generate(shared, "a command request"));
     ASSERT_EQ(classify_sent.requests.size(), 2U);
@@ -342,9 +358,8 @@ TEST(CommandGeneration, AcceptsOneToThreeCommandsInOrder)
 TEST(CommandGeneration, AcceptsUnableWithAReason)
 {
     Sent sent;
-    const CommandReplyResult result = generate(provider_with(
-        sent,
-        replying({{"status", "unable"}, {"commands", json::array()}, {"reason", "Which directory do you mean?"}})));
+    const CommandReplyResult result =
+        generate(provider_with(sent, replying({{"status", "unable"}, {"reason", "Which directory do you mean?"}})));
     ASSERT_TRUE(result.has_value()) << error_of(result);
     EXPECT_EQ(result->outcome, CommandOutcome(command_reply::Unable{.reason = "Which directory do you mean?"}));
 }
@@ -398,7 +413,8 @@ TEST(CommandGeneration, ADescriptionMayHoldAtMost256Characters)
             Sent sent;
             EXPECT_EQ(
                 error_of(generate(provider_with(sent, reply(first, second)))),
-                "Anthropic's reply was not in the expected form: a description over 256 characters");
+                "Anthropic's reply was not in the expected form: a description over 256 characters (after one "
+                "correction attempt)");
         }
     }
 }
@@ -411,61 +427,76 @@ TEST(CommandGeneration, EveryReplyThatBreaksTheSchemaIsRefusedWhole)
         {"ls -la", "not a JSON object"},
         {R"(["success"])", "not a JSON object"},
         {R"("success")", "not a JSON object"},
-        {R"({"status": "success", "commands": [{"command": "ls", "description": "List"}])", "not a JSON object"},
+        {R"({"result": {"status": "success", "commands": [{"command": "ls", "description": "List"}]})",
+         "not a JSON object"},
         // The status.
-        {R"({"commands": [{"command": "ls", "description": "List"}]})", "no status"},
-        {R"({"status": "maybe", "commands": [{"command": "ls", "description": "List"}]})", "an unknown status"},
-        {R"({"status": "SUCCESS", "commands": [{"command": "ls", "description": "List"}]})", "an unknown status"},
-        {R"({"status": 1, "commands": [{"command": "ls", "description": "List"}]})", "no status"},
-        {R"({"status": null, "commands": []})", "no status"},
+        {R"({"result": {"commands": [{"command": "ls", "description": "List"}]}})", "no status"},
+        {R"({"result": {"status": "maybe", "commands": [{"command": "ls", "description": "List"}]}})",
+         "an unknown status"},
+        {R"({"result": {"status": "SUCCESS", "commands": [{"command": "ls", "description": "List"}]}})",
+         "an unknown status"},
+        {R"({"result": {"status": 1, "commands": [{"command": "ls", "description": "List"}]}})", "no status"},
+        {R"({"result": {"status": null, "commands": []}})", "no status"},
         // The commands field.
-        {R"({"status": "success"})", "no list of commands"},
-        {R"({"status": "success", "commands": {"command": "ls", "description": "List"}})", "no list of commands"},
-        {R"({"status": "success", "commands": "ls"})", "no list of commands"},
-        {R"({"status": "success", "commands": null})", "no list of commands"},
+        {R"({"result": {"status": "success"}})", "no list of commands"},
+        {R"({"result": {"status": "success", "commands": {"command": "ls", "description": "List"}}})",
+         "no list of commands"},
+        {R"({"result": {"status": "success", "commands": "ls"}})", "no list of commands"},
+        {R"({"result": {"status": "success", "commands": null}})", "no list of commands"},
         // Success: one to three, each a non-blank command and description, and no reason.
-        {R"({"status": "success", "commands": []})", "no commands"},
-        {R"({"status": "success", "commands": [{"command": "a", "description": "A"}, {"command": "b", "description": "B"},
-            {"command": "c", "description": "C"}, {"command": "d", "description": "D"}]})",
+        {R"({"result": {"status": "success", "commands": []}})", "no commands"},
+        {R"({"result": {"status": "success", "commands": [{"command": "a", "description": "A"}, {"command": "b", "description": "B"},
+            {"command": "c", "description": "C"}, {"command": "d", "description": "D"}]}})",
          "more than 3 commands"},
-        {R"({"status": "success", "commands": [{"command": "", "description": "Nothing"}]})",
+        {R"({"result": {"status": "success", "commands": [{"command": "", "description": "Nothing"}]}})",
          "a missing or blank command"},
-        {R"({"status": "success", "commands": [{"command": "  \t", "description": "Blank"}]})",
+        {R"({"result": {"status": "success", "commands": [{"command": "  \t", "description": "Blank"}]}})",
          "a missing or blank command"},
-        {R"({"status": "success", "commands": [{"command": "ls", "description": ""}]})",
+        {R"({"result": {"status": "success", "commands": [{"command": "ls", "description": ""}]}})",
          "a missing or blank description"},
-        {R"({"status": "success", "commands": [{"command": "ls", "description": "   "}]})",
+        {R"({"result": {"status": "success", "commands": [{"command": "ls", "description": "   "}]}})",
          "a missing or blank description"},
-        {R"({"status": "success", "commands": [{"command": "ls"}]})", "a missing or blank description"},
-        {R"({"status": "success", "commands": [{"description": "List"}]})", "a missing or blank command"},
-        {R"({"status": "success", "commands": [{"command": ["ls"], "description": "List"}]})",
+        {R"({"result": {"status": "success", "commands": [{"command": "ls"}]}})", "a missing or blank description"},
+        {R"({"result": {"status": "success", "commands": [{"description": "List"}]}})", "a missing or blank command"},
+        {R"({"result": {"status": "success", "commands": [{"command": ["ls"], "description": "List"}]}})",
          "a missing or blank command"},
-        {R"({"status": "success", "commands": [{"command": "ls", "description": 7}]})",
+        {R"({"result": {"status": "success", "commands": [{"command": "ls", "description": 7}]}})",
          "a missing or blank description"},
-        {R"({"status": "success", "commands": ["ls"]})", "a command entry that is not an object"},
-        {R"({"status": "success", "commands": [{"command": "ls", "description": "List", "risk": "low"}]})",
+        {R"({"result": {"status": "success", "commands": ["ls"]}})", "a command entry that is not an object"},
+        {R"({"result": {"status": "success", "commands": [{"command": "ls", "description": "List", "risk": "low"}]}})",
          "a command entry with an unknown field"},
-        {R"({"status": "success", "commands": [{"command": "ls", "description": "List"}], "reason": "x"})",
+        {R"({"result": {"status": "success", "commands": [{"command": "ls", "description": "List"}], "reason": "x"}})",
          "a reason with success"},
-        {R"({"status": "success", "commands": [{"command": "ls", "description": "List"}], "reason": ""})",
+        {R"({"result": {"status": "success", "commands": [{"command": "ls", "description": "List"}], "reason": ""}})",
          "a reason with success"},
         // Unable: no commands, and a non-blank reason.
-        {R"({"status": "unable", "commands": []})", "unable without a reason"},
-        {R"({"status": "unable", "commands": [], "reason": ""})", "unable without a reason"},
-        {R"({"status": "unable", "commands": [], "reason": " \n "})", "unable without a reason"},
-        {R"({"status": "unable", "commands": [], "reason": 5})", "unable without a reason"},
-        {R"({"status": "unable", "commands": [{"command": "ls", "description": "List"}], "reason": "x"})",
+        {R"({"result": {"status": "unable"}})", "unable without a reason"},
+        {R"({"result": {"status": "unable", "reason": ""}})", "unable without a reason"},
+        {R"({"result": {"status": "unable", "reason": " \n "}})", "unable without a reason"},
+        {R"({"result": {"status": "unable", "reason": 5}})", "unable without a reason"},
+        {R"({"result": {"status": "unable", "commands": [{"command": "ls", "description": "List"}], "reason": "x"}})",
          "commands with unable"},
+        {R"({"result": {"status": "unable", "commands": [], "reason": "x"}})", "commands with unable"},
+        // The result that holds them.
+        {R"({})", "no result"},
+        {R"({"result": null})", "no result"},
+        {R"({"result": "success"})", "no result"},
+        {R"({"status": "success", "commands": [{"command": "ls", "description": "List"}]})", "an unknown field"},
         // A field the schema does not name.
-        {R"({"status": "success", "commands": [{"command": "ls", "description": "List"}], "explanation": "x"})",
+        {R"({"result": {"status": "success", "commands": [{"command": "ls", "description": "List"}], "explanation": "x"}})",
          "an unknown field"},
-        {R"({"status": "unable", "commands": [], "reason": "x", "command": "rm -rf ~"})", "an unknown field"},
+        {R"({"result": {"status": "unable", "commands": [], "reason": "x", "command": "rm -rf ~"}})",
+         "an unknown field"},
     };
     for (const auto& [text, rule] : refused)
     {
         Sent sent;
         const CommandReplyResult result = generate(provider_with(sent, ok(reply_stream(text))));
-        EXPECT_EQ(error_of(result), std::format("Anthropic's reply was not in the expected form: {}", rule)) << text;
+        EXPECT_EQ(
+            error_of(result),
+            std::format("Anthropic's reply was not in the expected form: {} (after one correction attempt)", rule))
+            << text;
+        EXPECT_EQ(sent.requests.size(), 2U) << text;
     }
     // An empty reply is told apart before any parsing.
     Sent sent;
@@ -479,14 +510,14 @@ TEST(CommandGeneration, ARefusalNeverQuotesTheReply)
     const std::string_view secret = "SECRET-LINE-TEXT";
     const std::string replies[] = {
         std::format("{} is not JSON", secret),
-        std::format(R"({{"status": "{}", "commands": []}})", secret),
+        std::format(R"({{"result": {{"status": "{}", "commands": []}}}})", secret),
         std::format(
-            R"({{"status": "success", "commands": [{{"command": "ls", "description": "x"}}], "reason": "{}"}})",
+            R"({{"result": {{"status": "success", "commands": [{{"command": "ls", "description": "x"}}], "reason": "{}"}}}})",
             secret),
         std::format(
-            R"({{"status": "success", "commands": [{{"command": "ls", "description": "{}", "{}": 1}}]}})", secret,
-            secret),
-        std::format(R"({{"{}": 1, "status": "success", "commands": []}})", secret),
+            R"({{"result": {{"status": "success", "commands": [{{"command": "ls", "description": "{}", "{}": 1}}]}}}})",
+            secret, secret),
+        std::format(R"({{"{}": 1, "result": {{}}}})", secret),
     };
     for (const std::string& text : replies)
     {
@@ -494,7 +525,148 @@ TEST(CommandGeneration, ARefusalNeverQuotesTheReply)
         const std::string error = error_of(generate(provider_with(sent, ok(reply_stream(text)))));
         EXPECT_TRUE(error.starts_with("Anthropic's reply was not in the expected form: ")) << error;
         EXPECT_EQ(error.find(secret), std::string::npos) << error;
+        ASSERT_EQ(sent.requests.size(), 2U);
+        EXPECT_EQ(sent.requests[1].body.find(secret), std::string::npos) << "the reply is never sent back";
     }
+}
+
+// The one correction attempt (AIR-9)
+
+// The reply that broke the rule in the first real request (2026-12-16), in the current shape.
+FakeResponse reason_with_success()
+{
+    return replying(
+        {{"status", "success"},
+         {"commands", json::array({{{"command", "du -a ~"}, {"description", "SECRET-REPLY-TEXT"}}})},
+         {"reason", ""}});
+}
+
+TEST(CommandGeneration, AMalformedReplyIsCorrectedOnceWithTheSameRequest)
+{
+    Sent sent;
+    const CommandReplyResult result =
+        generate(scripted_provider(sent, {reason_with_success(), replying(kSuccess)}), "find the largest files");
+    ASSERT_TRUE(result.has_value()) << error_of(result);
+    EXPECT_EQ(std::get<command_reply::Success>(result->outcome).commands.size(), 2U);
+    ASSERT_EQ(sent.requests.size(), 2U);
+    json first = json::parse(sent.requests[0].body);
+    json second = json::parse(sent.requests[1].body);
+    // The second differs only in its instructions: the same line and fingerprint, and nothing
+    // of the rejected reply.
+    const std::string instructions = second.at("system").get<std::string>();
+    EXPECT_TRUE(instructions.starts_with(kExpectedInstructions));
+    EXPECT_EQ(
+        instructions.substr(kExpectedInstructions.size()),
+        "\n\nYour previous reply to this request was rejected: Anthropic's reply was not in the expected form: a "
+        "reason with success. Reply again. `result` is either a `success` with one to 3 commands and no reason, or an "
+        "`unable` with a reason and no commands. No command or description may be blank, and a description may hold "
+        "at most 256 characters.");
+    first.erase("system");
+    second.erase("system");
+    EXPECT_EQ(first, second);
+    EXPECT_EQ(sent.requests[1].body.find("SECRET-REPLY-TEXT"), std::string::npos);
+    EXPECT_EQ(sent.requests[1].body.find("du -a"), std::string::npos);
+}
+
+TEST(CommandGeneration, AFailedCorrectionIsFinal)
+{
+    // A third reply that would be accepted is never asked for.
+    Sent sent;
+    const CommandReplyResult result =
+        generate(scripted_provider(sent, {reason_with_success(), ok(reply_stream("no JSON")), replying(kSuccess)}));
+    EXPECT_EQ(
+        error_of(result),
+        "Anthropic's reply was not in the expected form: not a JSON object (after one correction attempt)");
+    EXPECT_EQ(sent.requests.size(), 2U);
+
+    // Another failure of the second request is reported as itself.
+    Sent failed;
+    EXPECT_EQ(
+        error_of(generate(
+            scripted_provider(failed, {reason_with_success(), FakeResponse{.unreachable = "no route to host"}}))),
+        "could not reach Anthropic: no route to host (after one correction attempt)");
+    EXPECT_EQ(failed.requests.size(), 2U);
+}
+
+TEST(CommandGeneration, OnlyABrokenFormIsTriedAgain)
+{
+    std::vector<json> refusal = {text_event("{}")};
+    std::vector<json> cut_off = {text_event("{")};
+    for (json& event : stop_events("refusal"))
+    {
+        refusal.push_back(std::move(event));
+    }
+    for (json& event : stop_events("max_tokens"))
+    {
+        cut_off.push_back(std::move(event));
+    }
+    const FakeResponse failures[] = {
+        FakeResponse{.unreachable = "no route to host"},
+        FakeResponse{.status = 401, .pieces = {"{}"}},
+        FakeResponse{.status = 500, .pieces = {"{}"}},
+        FakeResponse{.status = 529, .pieces = {"{}"}},
+        ok(stream(refusal)),
+        ok(stream(cut_off)),
+        ok(reply_stream("")),
+    };
+    for (const FakeResponse& failure : failures)
+    {
+        Sent sent;
+        const std::string error = error_of(generate(scripted_provider(sent, {failure, replying(kSuccess)})));
+        EXPECT_NE(error, "<a reply>");
+        EXPECT_EQ(error.find("correction"), std::string::npos) << error;
+        EXPECT_EQ(sent.requests.size(), 1U) << error;
+    }
+    // A classification is never tried again (CLS-5).
+    Sent sent;
+    const AnthropicProvider provider = scripted_provider(
+        sent, {ok(reply_stream("{}")), ok(reply_stream(R"({"classification": "command_assistance"})"))});
+    EXPECT_FALSE(provider.classify(ben::ai::ClassificationRequest("list files"), {}).has_value());
+    EXPECT_EQ(sent.requests.size(), 1U);
+}
+
+TEST(CommandGeneration, AStopEndsTheCorrectionAndAStoppedRequestIsNotCorrected)
+{
+    // Stopped as the malformed reply arrives: nothing more is sent.
+    {
+        std::stop_source cancel;
+        FakeResponse malformed = reason_with_success();
+        malformed.stops = &cancel;
+        Sent sent;
+        const CommandReplyResult result =
+            generate(scripted_provider(sent, {malformed, replying(kSuccess)}), "list files", cancel.get_token());
+        EXPECT_EQ(
+            error_of(result), "could not reach Anthropic: the request was stopped (after one correction attempt)");
+        EXPECT_EQ(sent.requests.size(), 1U);
+    }
+    // Stopped while the correction waits for the server.
+    Sent sent;
+    const AnthropicProvider provider =
+        scripted_provider(sent, {reason_with_success(), FakeResponse{.until_stopped = true}});
+    std::stop_source cancel;
+    CommandReplyResult result;
+    std::jthread request(
+        [&]
+        {
+            result = generate(provider, "list files", cancel.get_token());
+        });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        {
+            const std::scoped_lock guard(sent.lock);
+            if (sent.requests.size() == 2U)
+            {
+                break;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    cancel.request_stop();
+    request.join();
+    EXPECT_EQ(error_of(result), "could not reach Anthropic: the request was stopped (after one correction attempt)");
+    const std::scoped_lock guard(sent.lock);
+    EXPECT_EQ(sent.requests.size(), 2U);
 }
 
 TEST(CommandGeneration, ARefusedOrCutOffReplyIsNeverParsed)

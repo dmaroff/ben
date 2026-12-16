@@ -240,6 +240,10 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
         else if (const auto* failed = std::get_if<Failed>(&entry.outcome))
         {
             add_words("Error: " + failed->message, margin, RowStyle::Status);
+            if (!failed->hint.empty())
+            {
+                add_words(failed->hint, margin, RowStyle::Status);
+            }
         }
         else if (std::holds_alternative<Cancelled>(entry.outcome))
         {

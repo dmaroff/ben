@@ -81,6 +81,8 @@ enum class ShelfKey
     Escape,
     Dismiss,
     Focus,
+    // The AI shortcut: back to bash, which is sent it as if typed there (SHF-5).
+    Ask,
 };
 
 // Reads the keys typed while the shelf has focus. None of the bytes go anywhere else: a key
@@ -90,7 +92,9 @@ enum class ShelfKey
 class ShelfKeyDecoder
 {
 public:
-    ShelfKeyDecoder(std::string_view focus_bytes, char dismiss_key) : focus_(focus_bytes), dismiss_(dismiss_key)
+    // Without `ask_bytes`, no key is read as the AI shortcut.
+    ShelfKeyDecoder(std::string_view focus_bytes, char dismiss_key, std::string_view ask_bytes = {})
+        : focus_(focus_bytes), dismiss_(dismiss_key), ask_(ask_bytes)
     {
     }
 
@@ -118,6 +122,7 @@ public:
 private:
     std::string focus_;
     char dismiss_;
+    std::string ask_;
     std::string pending_;
     std::optional<readline::Clock::time_point> deadline_;
     bool in_paste_ = false;

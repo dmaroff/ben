@@ -299,6 +299,13 @@ public:
 
     // Enter was forwarded and bash has not shown its prompt since, so keys may be meant for
     // the command that is starting.
+    // Whether the AI shortcut, typed at bash's prompt now and outside a paste, would be taken
+    // by Ben rather than forwarded.
+    [[nodiscard]] bool takes_ai_shortcut() const
+    {
+        return ask_available_ && !after_enter_ && std::holds_alternative<Idle>(state_);
+    }
+
     [[nodiscard]] bool after_enter() const
     {
         return after_enter_;

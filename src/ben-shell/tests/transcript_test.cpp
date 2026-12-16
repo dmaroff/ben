@@ -112,6 +112,15 @@ TEST(TranscriptLayout, EveryOutcomeHasItsOwnRow)
         (std::vector<std::string>{"a", "Error: No reply in time.", "b", "Cancelled", "c", "Thinking, please wait..."}));
 }
 
+TEST(TranscriptLayout, AFailuresHintIsUnderItsMessage)
+{
+    Transcript transcript;
+    transcript.resolve(transcript.submit("a"), Failed{.message = "No reply.", .hint = "Try again."});
+    EXPECT_EQ(
+        texts(layout_transcript(transcript, 60, true)),
+        (std::vector<std::string>{"a", "Error: No reply.", "Try again."}));
+}
+
 TEST(TranscriptLayout, WrapsByDisplayWidthBetweenWordsWhereItCan)
 {
     using ben::shell::wrap_words;

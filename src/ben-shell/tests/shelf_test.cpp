@@ -635,6 +635,17 @@ TEST(ShelfKeys, EveryKeyOfTheShelfIsReadInItsForms)
     EXPECT_EQ(keys_of("\x1b\x1b"), (std::vector{Escape}));
 }
 
+TEST(ShelfKeys, TheAiShortcutIsReadWhateverItsBytesAre)
+{
+    for (const std::string_view ask : {std::string_view("\0", 1), std::string_view("\x1d"), std::string_view("\x1b\r")})
+    {
+        ShelfKeyDecoder decoder(kF7, 'q', ask);
+        EXPECT_EQ(decoder.decode("\t" + std::string(ask), {}), (std::vector{ShelfKey::Tab, ShelfKey::Ask}));
+        // Inside a paste it is only pasted text.
+        EXPECT_TRUE(decoder.decode("\x1b[200~" + std::string(ask) + "\x1b[201~", {}).empty());
+    }
+}
+
 TEST(ShelfKeys, TheConfiguredKeysAreTheOnlyOnesThatAct)
 {
     ShelfKeyDecoder decoder("\x1e", 'x');
