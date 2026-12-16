@@ -304,6 +304,13 @@ void TranscriptScroll::move_to(const std::vector<TranscriptRow>& rows, std::size
         return;
     }
     anchor_ = Anchor{.exchange = rows[first].exchange, .line = rows[first].line};
+    automatic_ = false;
+}
+
+void TranscriptScroll::show_from(const std::vector<TranscriptRow>& rows, std::size_t height, std::size_t first)
+{
+    move_to(rows, height, first);
+    automatic_ = anchor_.has_value();
 }
 
 void TranscriptScroll::up(const std::vector<TranscriptRow>& rows, std::size_t height, std::size_t count)

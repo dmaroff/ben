@@ -963,7 +963,7 @@ The worker does one step at a time and the core decides the next one, because on
 
 ## AI shelf
 
-**Decided 2026-12-15 (D-58 to D-63); S0 to S2 done, S3 to S7 planned** ([ROADMAP.md](ROADMAP.md#ai-shelf--answers-below-bash-in-the-same-terminal-decided-2026-12-15)). Requirements SHF, TRB-13 to TRB-19 and CFG-11 to CFG-13. The terminal technique was validated by a proof of concept on `dmaroff/master/feature/ai-shelf-poc`, kept as a reference; production code ports it rather than merging that branch. The focus shortcut is F7 by default (D-60), measured in Konsole, VS Code and tmux. It toggles in both directions, and Esc also returns to Bash.
+**Decided 2026-12-15 (D-58 to D-63); S0 to S4 done, S5 to S7 planned** ([ROADMAP.md](ROADMAP.md#ai-shelf--answers-below-bash-in-the-same-terminal-decided-2026-12-15)). Requirements SHF, TRB-13 to TRB-19 and CFG-11 to CFG-13. The terminal technique was validated by a proof of concept on `dmaroff/master/feature/ai-shelf-poc`, kept as a reference; production code ports it rather than merging that branch. The focus shortcut is F7 by default (D-60), measured in Konsole, VS Code and tmux. It toggles in both directions, and Esc also returns to Bash.
 
 ```
  ~/projects $ make                                            ┐
@@ -997,7 +997,7 @@ The worker does one step at a time and the core decides the next one, because on
 | Abnormal termination leaves the scroll region | Ben resets on exit and on every fatal signal it can catch, with one async-signal-safe `write(2)` of a fixed reset. `SIGKILL` cannot be caught: documented, `reset` fixes it. |
 | Closing over a wrapped readline line | The shelf is erased and Bash's rows restored before the PTY grows, so readline's redraw is the last writer. |
 
-**As built in S1 (2026-12-15).** `shelf.hpp` holds the layout, the display filter and a `Shelf` state machine that does no I/O: each call returns a `ShelfStep` that the core applies. It shows placeholder text only, behind `BEN_SHELF_PREVIEW=1` (removed once the shelf is complete); without it nothing changes. F7 opens and closes it, at the prompt, and only when the integration script could bind it: a binding of the user's own is kept, and Ben says the shelf cannot be focused.
+**As built in S1 (2026-12-15).** `shelf.hpp` holds the layout, the display filter and a `Shelf` state machine that does no I/O: each call returns a `ShelfStep` that the core applies. It shows placeholder text only, behind a preview switch that S4 removed. F7 opens and closes it, at the prompt, and only when the integration script could bind it: a binding of the user's own is kept, and Ben says the shelf cannot be focused.
 
 - **Closing puts the content back** (corrected after manual testing, 2026-12-15). Opening can scroll Bash's top rows into scrollback, and no terminal lets a program bring them back; repainting them would show them twice. So closing moves what is on the screen down (`CSI T`) by the rows the shelf pushed it, which includes rows output scrolled while it was open, and the prompt returns to where it would have been. The rows at the top stay blank, their lines just above in scrollback. The next opening deletes those blank rows (`CSI M`, which adds nothing to scrollback) instead of scrolling them away, but only if Bash's output cannot have scrolled the screen since: otherwise they are left, and a few blank lines remain in scrollback. It never takes more rows than the cursor is below Bash's rows, so a line of Ben's own that scrolled one away (the thinking line, a toast, the indicator) cannot cost a line of output. Nothing moves after a `clear`, a resize, or when the screen was never full. Wrapped lines are not counted, so content may come back less far, never further.
 - While the shelf is drawn, the toast, the thinking line and the indicator clear only their own row.
@@ -1012,7 +1012,7 @@ The worker does one step at a time and the core decides the next one, because on
 - `enum class Focus { Bash, Shelf }` in the core. With Bash focus, keys go to Bash as today, and Ben recognizes only its existing keys and the focus shortcut, at the prompt (SH-4). With shelf focus, the core consumes every key; none reaches Bash (SHF-5).
 - The terminal's cursor stays in Bash's area in both focuses, so Bash's display is never disturbed. The selection in the shelf is shown by highlighting.
 - **Placement (D-61).** Enter on a command sends Bash's acknowledged `place` with the `CommandLine`, conditional on the line being the request the command answers, exactly empty, or an unedited command of the same request placed from the shelf. `place` today takes one expected line, so S3 extends it to accept either. Bash compares, places, and answers `placed` or `changed`; on `changed`, the shelf says that the line was edited and leaves it alone. The typing effect (SUG-12) applies to placement from the shelf.
-- **The cursor (ASK-8).** Today the ask handler moves readline's point to the end of the line, to free the row below for the thinking line. With the shelf nothing is drawn below the prompt, so that step is dropped and the point stays. In inline mode, Ben restores the point after a cancellation or a failure.
+- **The cursor (ASK-8).** The inline thinking line needs the row below, so bash's ask handler moves readline's point to the end of the line. When the shelf shows the request, Ben answers the handler `shelf <id>` instead of `focus <id>`, and the point stays. In inline mode the point is not restored after a cancellation or a failure: a known gap, as it needs another exchange with bash.
 - **Keys taken by Ben in shelf focus:** Up, Down, Page Up, Page Down, Home, End, Tab, Shift+Tab, Enter, Esc, the dismiss key and the focus shortcut. Every other key does nothing. Esc leaves the shelf visible; the dismiss key and the focus shortcut close it. The transcript, the scroll position and the selection outlive a close (S3 refinement, 2026-12-15).
 
 ### The transcript
@@ -1025,7 +1025,6 @@ The worker does one step at a time and the core decides the next one, because on
 
 **As built in S2 (2026-12-15).** `transcript_view.hpp` lays the transcript out as rows and keeps the scroll position, with no I/O. Requests wrap to three quarters of the width and stand against the right; replies start a column in; commands keep their spaces. Widths are the C library's `wcwidth` under a `C.UTF-8` locale of its own, an unknown character counting as two columns. A scrolled view is anchored to an exchange and row, so it holds its place when messages arrive or the text rewraps. The newer-messages note is on the separator, which costs no row. Ben turns autowrap off while it draws, so a width it underestimates cuts a row and never scrolls the screen.
 
-Until S4, `BEN_SHELF_PREVIEW=1` shows a made-up conversation.
 
 **As built in S3 (2026-12-15).** The focus is the `ShelfFocus` the separator is drawn from, so its colour and words cannot disagree with where the keys go. `ShelfKeyDecoder` (`shelf.hpp`) reads the keys in shelf focus: an Escape at the end of a read waits 100 ms for the rest of a sequence, and a bracketed paste is swallowed to its end, even if the shelf loses the focus meanwhile, because bash never saw it start. The focus returns to Bash by itself when the shelf is hidden (too few rows, a full-screen program) or the prompt is gone, so no key is taken by a shelf that is not shown.
 
@@ -1043,6 +1042,14 @@ Until S4, `BEN_SHELF_PREVIEW=1` shows a made-up conversation.
 2. Classification and the answer run as today (ASK-3, CLS). The reply replaces the thinking line: the reason when no command could be made, or up to three commands, each shown with its description (D-25 revised for the shelf).
 3. Nothing is placed automatically. The user presses the focus shortcut, chooses a command, and presses Enter, which places it under D-61 and returns the focus to Bash. Only the user's Enter in Bash runs it.
 4. Esc in Bash focus while the request is pending cancels it (ASK-8); the shelf closes if this request opened it. A failure or a timeout shows the error in the shelf and keeps the request on the line.
+
+**As built in S4 (2026-12-16).**
+
+- **Choosing the shelf.** `Shelf::probe` sends one cursor query at the first prompt, holds no output and waits up to a second. A request is shown in the shelf when that was answered, bash bound the focus key and the terminal has room; otherwise it is inline. The choice is made when bash confirms the request, since it decides whether the cursor moves.
+- **The transcript** gets the request when its classification starts, and its outcome from the classification failure, the reply or the cancellation. AI History records the same as inline. No suggestion state is kept, so there is no indicator, cycling or toggle.
+- **While pending,** the shelf's keys work (`Core::shelf_takes_keys`); keys with bash focus are discarded as before, and nothing is placed.
+- **The view.** `TranscriptScroll` tells a view Ben anchored at a long reply's start from one the user scrolled: the first still follows the newest messages.
+- **Troubleshooting requests** are still classified and answered with commands, as inline, until S5.
 
 ### The troubleshooting conversation (D-59)
 

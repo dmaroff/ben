@@ -439,10 +439,14 @@ public:
         resize_pty_ = std::move(resize_pty);
     }
 
-    // Turns on the AI shelf, which shows a made-up conversation until requests are answered in
-    // it (S4): the focus shortcut at the prompt moves the focus to it, opening it, and back.
+    // Turns on the AI shelf, which shows the AI shortcut's requests and replies where the
+    // terminal allows (SHF-14): the focus shortcut at the prompt moves the focus to it,
+    // opening it. `conversation` is what it starts with, for tests.
     // Call after `set_charset`, `set_screen_size` and `set_pty_resize`, and before `run`.
-    void enable_shelf(ShelfAppearance appearance = {}, ShelfOptions options = {});
+    void enable_shelf(
+        ShelfAppearance appearance = {},
+        ShelfOptions options = {},
+        Transcript conversation = Transcript{});
 
     // Whether the shelf is drawn, for tests.
     [[nodiscard]] bool shelf_drawn() const
@@ -614,11 +618,28 @@ private:
         }
         return recall_ ? recall_->mode : readline::EditingMode::Emacs;
     }
+    // Whether the shelf's keys work: also while a request shown in it is being answered, but not
+    // while bash places a command.
+    [[nodiscard]] bool shelf_takes_keys() const
+    {
+        return shelf_ && !placing_ && !escape_toggle_until_ && (!pending_ask_ || pending_exchange_);
+    }
+    // Whether a request made now is shown in the shelf.
+    [[nodiscard]] bool shelf_usable() const;
+    // Added to the thinking line, once, when the shelf cannot be used and the user has not
+    // been told why (SHF-14).
+    [[nodiscard]] std::string shelf_unavailable_note();
+    // Adds the request to the transcript and opens the shelf, the focus left with bash.
+    [[nodiscard]] std::expected<void, IoError> show_request_in_shelf(const std::string& line);
+    // Gives the pending request in the shelf its outcome.
+    [[nodiscard]] std::expected<void, IoError> resolve_in_shelf(Outcome outcome);
+    // Brings a reply into a view that follows the newest messages, and selects its first command.
+    void show_reply(std::uint64_t exchange);
     // Whether the thinking line is wanted: a request or its first placement is pending, not a
     // cycle or a recall.
     [[nodiscard]] bool thinking() const
     {
-        return pending_ask_ || (placing_ && !cycling_to_ && !recalling_ && !shelf_placing_);
+        return !pending_exchange_ && (pending_ask_ || (placing_ && !cycling_to_ && !recalling_ && !shelf_placing_));
     }
     // The terminal's size, as `set_screen_size` decides.
     [[nodiscard]] WindowSize screen_size() const;
@@ -680,8 +701,7 @@ private:
     // Takes the keys read: the shelf's cursor reply and the focus key are Ben's, the rest go on.
     [[nodiscard]] std::expected<void, IoError> shelf_input(std::string keys);
     std::function<void(WindowSize)> resize_pty_;
-    // The shelf's conversation and where its view is. Simulated until the shelf's phases
-    // connect the AI (S4).
+    // The shelf's conversation and where its view is.
     Transcript transcript_;
     TranscriptScroll transcript_scroll_;
     ShelfAppearance shelf_appearance_;
@@ -694,6 +714,18 @@ private:
     CommandSelection shelf_selection_;
     // Why nothing was placed, until the next key in the shelf or change of focus.
     std::string shelf_notice_;
+    // The request being confirmed by bash is to be shown in the shelf.
+    bool ask_in_shelf_ = false;
+    // The pending request in the transcript, while the shelf shows it.
+    std::optional<std::uint64_t> pending_exchange_;
+    // The shelf was closed before that request, and the user has not touched it since.
+    bool shelf_opened_by_ask_ = false;
+    // Where bash's cursor was when it confirmed the last request.
+    bool ask_cursor_at_end_ = true;
+    // Enter in the shelf places nothing until then, after a reply arrived.
+    std::optional<readline::Clock::time_point> reply_guard_until_;
+    bool shelf_unavailable_said_ = false;
+    std::string thinking_text_{kThinkingText};
     // The pending placement is the shelf's.
     bool shelf_placing_ = false;
     // After a placement from the shelf, a key that runs the line is discarded for a moment, so

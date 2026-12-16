@@ -182,6 +182,25 @@ TEST(TranscriptScroll, FollowsTheNewestUntilScrolledBackAndThenHoldsItsPlace)
     EXPECT_EQ(rows.back().text, "Thinking, please wait...");
 }
 
+TEST(TranscriptScroll, ShowingAReplyFromItsStartIsNotTheUsersScrolling)
+{
+    const Transcript transcript = numbered(10);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
+    TranscriptScroll scroll;
+    scroll.show_from(rows, 5, 4);
+    EXPECT_EQ(scroll.first_row(rows, 5), 4U);
+    EXPECT_TRUE(scroll.follows_latest());
+    EXPECT_TRUE(scroll.newer_below(rows, 5));
+    // A key that moves the view is.
+    scroll.up(rows, 5, 1);
+    EXPECT_FALSE(scroll.follows_latest());
+    scroll.end();
+    EXPECT_TRUE(scroll.follows_latest());
+    // Where the newest rows include the row asked for, the view follows them.
+    scroll.show_from(rows, 5, 18);
+    EXPECT_TRUE(scroll.following());
+}
+
 TEST(TranscriptScroll, HomeEndAndEitherEndOfTheTranscript)
 {
     const Transcript transcript = numbered(10);

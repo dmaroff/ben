@@ -75,6 +75,15 @@ public:
     {
         return !anchor_.has_value();
     }
+    // Whether the user has not scrolled away from the newest messages: the view follows the
+    // newest row, or shows a long reply from its start, where Ben put it.
+    [[nodiscard]] bool follows_latest() const
+    {
+        return !anchor_.has_value() || automatic_;
+    }
+    // Shows the rows from `first`, or the newest rows where those include it, without taking
+    // it as the user's scrolling.
+    void show_from(const std::vector<TranscriptRow>& rows, std::size_t height, std::size_t first);
     // The index of the first row shown.
     [[nodiscard]] std::size_t first_row(const std::vector<TranscriptRow>& rows, std::size_t height) const;
     [[nodiscard]] bool newer_below(const std::vector<TranscriptRow>& rows, std::size_t height) const
@@ -105,6 +114,8 @@ private:
     void move_to(const std::vector<TranscriptRow>& rows, std::size_t height, std::size_t first);
 
     std::optional<Anchor> anchor_;
+    // The anchor was set by `show_from`, not by a key.
+    bool automatic_ = false;
 };
 
 // The command the shelf's Enter places. The selected command is always one that is in view, as
@@ -124,6 +135,12 @@ public:
         const std::vector<TranscriptRow>& rows,
         const TranscriptScroll& scroll,
         std::size_t height) const;
+
+    // Selects `command`, such as a new reply's first.
+    void select(CommandRef command)
+    {
+        selected_ = command;
+    }
 
     // Keeps the selection if it is in view, and otherwise selects the first command in view
     // of the newest exchange that has one there, if any.

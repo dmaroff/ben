@@ -173,13 +173,16 @@ struct Answer
     enum class Kind
     {
         Focus,
+        // As `Focus`, for the AI shortcut's request when the shelf shows it: bash leaves the
+        // cursor where it is.
+        Shelf,
         Decline,
     };
 
     Kind kind = Kind::Decline;
     std::uint32_t id = 0;
 
-    // The command, without the token: `focus <id>` or `decline <id>`.
+    // The command, without the token: `focus <id>`, `shelf <id>` or `decline <id>`.
     [[nodiscard]] std::string command() const;
 
     bool operator==(const Answer&) const = default;
@@ -320,6 +323,8 @@ public:
 
     // When `check_timeout` next has something to do.
     [[nodiscard]] std::optional<Clock::time_point> deadline() const;
+    // Whether input is held for the AI shortcut.
+    [[nodiscard]] bool holding_for_ask() const;
 
 private:
     // Input passes through.

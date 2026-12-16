@@ -315,14 +315,11 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
         return std::unexpected(token_file.error().message);
     }
 
-    // The AI shelf is a preview until its phases are done (ROADMAP.md, "AI shelf"). A dumb
-    // terminal cannot show it.
-    const char* preview = std::getenv("BEN_SHELF_PREVIEW");
+    // A dumb terminal cannot show the AI shelf. Whether another can is found at the first
+    // prompt (SHF-14).
     const char* terminal = std::getenv("TERM");
-    // `focus` previews the shelf as it looks with focus.
-    const std::string_view mode = preview != nullptr ? preview : "";
-    const bool shelf = mode == "1" && terminal != nullptr && !std::string_view(terminal).empty() &&
-                       std::string_view(terminal) != "dumb";
+    const bool shelf =
+        terminal != nullptr && !std::string_view(terminal).empty() && std::string_view(terminal) != "dumb";
     const ChildCommand command = bash_command(*script, *pipe, *token_file, settings, shelf);
     // Declared after the session directory, so bash is stopped before the directory is
     // removed.

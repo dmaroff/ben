@@ -522,7 +522,7 @@ __ben_await_answer() {
     while read -r -t "$__ben_answer_timeout" -u "$__ben_command_fd" \
         token kind request rest; do
         if __ben_is_authentic "$token" && [[ $request == "$1" ]] &&
-            [[ $kind == focus || $kind == decline ]]; then
+            [[ $kind == focus || $kind == shelf || $kind == decline ]]; then
             answer=$kind
             return
         fi
@@ -591,8 +591,12 @@ __ben_ask() {
     __ben_question= __ben_suggestion=
     printf '\033]7777;token=%s;activate;id=%s\007' "$__ben_session_token" "$id"
     __ben_await_answer "$id"
-    if [[ $answer == focus ]] && ! read -t 0 && __ben_encode_line; then
-        READLINE_POINT=${#READLINE_LINE}
+    if [[ $answer == focus || $answer == shelf ]] && ! read -t 0 && __ben_encode_line; then
+        # The thinking line goes below the line, so the cursor moves to its end. With the AI
+        # shelf it goes in the shelf, and the cursor stays where it is (ASK-8).
+        if [[ $answer == focus ]]; then
+            READLINE_POINT=${#READLINE_LINE}
+        fi
         printf '\033]7777;token=%s;focused;id=%s;line=%s;point=%s\007' \
             "$__ben_session_token" "$id" "$hex" "$point"
     else

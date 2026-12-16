@@ -344,6 +344,40 @@ TEST(Shelf, OpensAfterTheCursorIsKnownThenSizesBashAndCloses)
     EXPECT_FALSE(driver.shelf.drawn());
 }
 
+TEST(Shelf, TheStartupCheckHoldsNoOutputAndNoEscape)
+{
+    ShelfDriver driver;
+    EXPECT_EQ(driver.shelf.probe(driver.context.now).query, "\x1b[?6n\x1b[6n");
+    EXPECT_TRUE(driver.shelf.probing());
+    EXPECT_EQ(driver.shelf.reports_cursor(), std::nullopt);
+    EXPECT_EQ(driver.shelf.output("shown", driver.context).screen, "shown");
+    std::string keys = "\x1b";
+    std::ignore = driver.shelf.input(keys, driver.context);
+    EXPECT_EQ(keys, "\x1b") << "the user's Escape is not held for a reply";
+    keys = "a\x1b[5;3Rb";
+    std::ignore = driver.shelf.input(keys, driver.context);
+    EXPECT_EQ(keys, "ab");
+    EXPECT_EQ(driver.shelf.reports_cursor(), true);
+    EXPECT_FALSE(driver.shelf.probing());
+    EXPECT_FALSE(driver.shelf.drawn());
+    EXPECT_TRUE(driver.shelf.probe(driver.context.now).query.empty()) << "asked once";
+}
+
+TEST(Shelf, ATerminalThatNeverAnswersTheStartupCheckHasNoShelfAndALateReplyIsNotTyped)
+{
+    ShelfDriver driver;
+    std::ignore = driver.shelf.probe(driver.context.now);
+    std::ignore = driver.later(ben::shell::kShelfProbeTimeout);
+    EXPECT_EQ(driver.shelf.reports_cursor(), false);
+    EXPECT_EQ(driver.shelf.toggle(driver.context).refused, ShelfRefusal::NoCursorReport);
+    std::string keys = "\x1b";
+    std::ignore = driver.shelf.input(keys, driver.context);
+    EXPECT_EQ(keys, "\x1b");
+    keys = "x\x1b[5;3Ry";
+    std::ignore = driver.shelf.input(keys, driver.context);
+    EXPECT_EQ(keys, "xy");
+}
+
 TEST(Shelf, LearnsTheExtendedReplyAndDropsThePlainOneThatFollows)
 {
     ShelfDriver driver;

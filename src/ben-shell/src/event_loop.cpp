@@ -193,32 +193,6 @@ void read_output(int output, EventQueue& events, int stop)
     events.push(event::OutputClosed{});
 }
 
-// A made-up conversation for the shelf's preview, until requests are answered in it (S4). It
-// sends nothing and places nothing.
-void add_sample_conversation(Transcript& transcript)
-{
-    const auto suggestion = [](std::string_view command, std::string_view description)
-    {
-        return Suggestion{.command = CommandLine::create(command).value(), .description = std::string(description)};
-    };
-    const std::uint64_t first = transcript.submit("how do I find the biggest files under this folder?");
-    transcript.resolve(
-        first, AssistantReply{
-                   .text = "du adds up the space each entry uses, and sort puts the biggest at the end.",
-                   .commands = {
-                       suggestion("du -ah . | sort -h | tail", "The biggest files and folders under this one."),
-                       suggestion("find . -type f -size +100M", "Only the files over 100 MiB."),
-                   }});
-    transcript.resolve(transcript.submit("undo my last commit but keep the changes"), Cancelled{});
-    transcript.resolve(transcript.submit("why is the port already in use?"), Failed{.message = "No reply in time."});
-    const std::uint64_t fourth = transcript.submit("show hidden files too");
-    transcript.resolve(
-        fourth,
-        AssistantReply{
-            .text = "", .commands = {suggestion("ls -la", "Every entry, hidden ones included, with its details.")}});
-    transcript.submit("compress the logs folder");
-}
-
 } // namespace
 
 std::jthread start_keyboard_reader(int keyboard, EventQueue& events, int stop)
@@ -293,14 +267,14 @@ void Core::set_session_history(SessionHistory history)
     capture_.emplace(std::string(token_.as_hex()));
 }
 
-void Core::enable_shelf(ShelfAppearance appearance, ShelfOptions options)
+void Core::enable_shelf(ShelfAppearance appearance, ShelfOptions options, Transcript conversation)
 {
     shelf_appearance_ = std::move(appearance);
     shelf_appearance_.utf8 = charset_ == Charset::Utf8;
     shelf_appearance_.focus = ShelfFocus::Bash;
     shelf_options_ = options;
     shelf_keys_.emplace(ai_shortcut_key(options.focus_shortcut).bytes, options.dismiss_key);
-    add_sample_conversation(transcript_);
+    transcript_ = std::move(conversation);
     shelf_.emplace(
         screen_size(),
         [this](ShelfLayout layout, std::uint16_t columns)
@@ -353,6 +327,8 @@ std::optional<Core::ShelfView> Core::shelf_view() const
 
 std::expected<void, IoError> Core::focus_shelf()
 {
+    // From here the user decides whether the shelf is open, not the request that opened it.
+    shelf_opened_by_ask_ = false;
     // A command still being typed appears at once. The lines below the prompt are where the
     // shelf may be drawn.
     if (std::expected<void, IoError> removed =
@@ -417,7 +393,7 @@ std::expected<void, IoError> Core::shelf_key_input(std::string_view bytes)
         }
         // Whatever follows the key that left the shelf, or asked bash for a placement, in the
         // same read is discarded.
-        if (shelf_appearance_.focus != ShelfFocus::Shelf || waiting())
+        if (shelf_appearance_.focus != ShelfFocus::Shelf || !shelf_takes_keys())
         {
             shelf_keys_->reset();
             break;
@@ -438,6 +414,7 @@ std::expected<void, IoError> Core::shelf_key(ShelfKey key)
     // the scroll position and the selection are kept for the next time.
     if (key == ShelfKey::Dismiss || key == ShelfKey::Focus)
     {
+        shelf_opened_by_ask_ = false;
         shelf_appearance_.focus = ShelfFocus::Bash;
         shelf_keys_->reset();
         return apply(shelf_->toggle(shelf_context()));
@@ -484,6 +461,18 @@ std::expected<void, IoError> Core::shelf_key(ShelfKey key)
 
 std::expected<void, IoError> Core::place_from_shelf()
 {
+    // Nothing is placed while a request is being answered: the line holds that request.
+    if (pending_ask_)
+    {
+        shelf_notice_ = "Waiting for the reply: nothing placed";
+        return apply(shelf_->refresh(shelf_context()));
+    }
+    // A reply that has just arrived changes what is selected: an Enter typed before it was
+    // seen places nothing.
+    if (reply_guard_until_ && readline::Clock::now() < *reply_guard_until_)
+    {
+        return {};
+    }
     // Only a command the user can see is placed.
     const std::optional<ShelfView> view = shelf_view();
     if (!view || !shelf_->drawn() || !shelf_selection_.visible(view->rows, transcript_scroll_, view->height) ||
@@ -576,6 +565,12 @@ std::expected<void, IoError> Core::check_shelf_focus()
     return {};
 }
 
+bool Core::shelf_usable() const
+{
+    return shelf_ && focus_available_ && shelf_->reports_cursor() == true &&
+           shelf_layout(screen_size(), shelf_options_.rows).has_value();
+}
+
 ShelfContext Core::shelf_context() const
 {
     return ShelfContext{
@@ -597,7 +592,8 @@ std::expected<void, IoError> Core::apply(ShelfStep step)
         // The drawing may have cleared the thinking line, below the prompt.
         if (thinking())
         {
-            if (std::expected<void, IoError> shown = write_screen(thinking_.show(kThinkingText, screen_size())); !shown)
+            if (std::expected<void, IoError> shown = write_screen(thinking_.show(thinking_text_, screen_size()));
+                !shown)
             {
                 return shown;
             }
@@ -647,7 +643,8 @@ std::expected<void, IoError> Core::shelf_input(std::string keys)
     // shelf has focus, it is one of the shelf's keys.
     if (shelf_appearance_.focus == ShelfFocus::Bash && keys == ai_shortcut_key(shelf_options_.focus_shortcut).bytes &&
         focus_available_ && prompt_state_ == readline::PromptState::AtPrompt && !handoff_.after_enter() &&
-        !handoff_.deadline() && !waiting() && !model_dialog_ && !paste_.in_paste() && !shelf_keys_->in_paste())
+        !handoff_.deadline() && shelf_takes_keys() && !shelf_->probing() && !model_dialog_ && !paste_.in_paste() &&
+        !shelf_keys_->in_paste())
     {
         return focus_shelf();
     }
@@ -876,7 +873,7 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             // `display` follows with the thinking line again.
             if (const WindowSize size = screen_size(); thinking_.size() != size)
             {
-                if (std::expected<void, IoError> drawn = write_screen(thinking_.show(kThinkingText, size)); !drawn)
+                if (std::expected<void, IoError> drawn = write_screen(thinking_.show(thinking_text_, size)); !drawn)
                 {
                     return drawn;
                 }
@@ -889,7 +886,7 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         if (shelf_)
         {
             const std::optional<ShelfKey> escape = shelf_keys_->timeout(readline::Clock::now());
-            if (escape && shelf_appearance_.focus == ShelfFocus::Shelf && !waiting())
+            if (escape && shelf_appearance_.focus == ShelfFocus::Shelf && shelf_takes_keys())
             {
                 if (std::expected<void, IoError> handled = shelf_key(*escape); !handled)
                 {
@@ -916,7 +913,7 @@ std::expected<void, IoError> Core::handle_input(std::string_view bytes)
         paste_.observe(bytes);
         return model_input(bytes);
     }
-    if (shelf_ && !waiting() && (shelf_appearance_.focus == ShelfFocus::Shelf || shelf_keys_->in_paste()))
+    if (shelf_takes_keys() && (shelf_appearance_.focus == ShelfFocus::Shelf || shelf_keys_->in_paste()))
     {
         return shelf_key_input(bytes);
     }
@@ -1194,9 +1191,133 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
     pending_ask_ = id;
     ask_line_ = line;
     ask_shell_messages_ = shell_messages_;
+    if (std::exchange(ask_in_shelf_, false))
+    {
+        return show_request_in_shelf(line);
+    }
     // Bash's handler has moved the cursor to the end of the line, and readline's redraw of
     // the line, if not yet displayed, is followed by the thinking line again (`display`).
-    return write_screen(thinking_.show(kThinkingText, screen_size()));
+    thinking_text_ = std::string(kThinkingText) + shelf_unavailable_note();
+    return write_screen(thinking_.show(thinking_text_, screen_size()));
+}
+
+std::string Core::shelf_unavailable_note()
+{
+    // Said once. A binding of the user's own for the focus key has been said by bash already.
+    if (!shelf_ || !focus_available_ || shelf_unavailable_said_)
+    {
+        return {};
+    }
+    std::string_view reason;
+    if (shelf_->reports_cursor() == false)
+    {
+        reason = "no cursor report";
+    }
+    else if (!shelf_layout(screen_size(), shelf_options_.rows))
+    {
+        reason = "terminal too small";
+    }
+    else
+    {
+        return {};
+    }
+    shelf_unavailable_said_ = true;
+    // Short, as the line is cut at the width.
+    return std::format(" (no AI shelf: {})", reason);
+}
+
+std::expected<void, IoError> Core::show_request_in_shelf(const std::string& line)
+{
+    // A view the user scrolled back stays where it is (SHF-8).
+    if (transcript_scroll_.follows_latest())
+    {
+        transcript_scroll_.end();
+    }
+    pending_exchange_ = transcript_.submit(line);
+    shelf_notice_.clear();
+    shelf_opened_by_ask_ = !shelf_->wanted();
+    // The focus stays with bash (SHF-7).
+    return apply(shelf_opened_by_ask_ ? shelf_->toggle(shelf_context()) : shelf_->refresh(shelf_context()));
+}
+
+std::expected<void, IoError> Core::resolve_in_shelf(Outcome outcome)
+{
+    const std::uint64_t id = *std::exchange(pending_exchange_, std::nullopt);
+    const bool following = transcript_scroll_.follows_latest();
+    if (!transcript_.resolve(id, std::move(outcome)))
+    {
+        return {};
+    }
+    if (following)
+    {
+        show_reply(id);
+    }
+    // The reply never moves the focus, and opens nothing the user closed.
+    std::string_view elsewhere;
+    if (!shelf_->wanted())
+    {
+        elsewhere = "Press {} to see it.";
+    }
+    else if (!shelf_->showable())
+    {
+        elsewhere = "Make the terminal larger to see it.";
+    }
+    if (!elsewhere.empty())
+    {
+        // Below the line, so only while the cursor is on its last row for certain.
+        if (!ask_cursor_at_end_)
+        {
+            return write_screen(kBell);
+        }
+        const std::string_view key = ai_shortcut_key(shelf_options_.focus_shortcut).name;
+        return show_status(
+            "The reply is in the AI shelf. " +
+            (shelf_->wanted() ? std::string(elsewhere) : std::format("Press {} to see it.", key)));
+    }
+    shelf_notice_.clear();
+    return apply(shelf_->refresh(shelf_context()));
+}
+
+void Core::show_reply(std::uint64_t exchange)
+{
+    const WindowSize size = screen_size();
+    const std::optional<ShelfLayout> layout = shelf_layout(size, shelf_options_.rows);
+    if (!layout || size.columns == 0)
+    {
+        transcript_scroll_.end();
+        return;
+    }
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript_, size.columns - 1U, shelf_appearance_.utf8);
+    const auto reply = std::ranges::find_if(
+        rows,
+        [exchange](const TranscriptRow& row)
+        {
+            return row.exchange == exchange && row.style != RowStyle::Request;
+        });
+    if (reply == rows.end())
+    {
+        return;
+    }
+    const std::size_t height = layout->shelf_rows - kShelfHeaderRows;
+    const auto first = static_cast<std::size_t>(reply - rows.begin());
+    // From its start where it is longer than the view, and otherwise at the bottom.
+    if (rows.size() - first > height)
+    {
+        transcript_scroll_.show_from(rows, height, first);
+    }
+    else
+    {
+        transcript_scroll_.end();
+    }
+    // Its first command, so Enter never places an older reply's by default.
+    const auto found = std::ranges::find(transcript_.exchanges(), exchange, &Exchange::id);
+    const auto* answer =
+        found == transcript_.exchanges().end() ? nullptr : std::get_if<AssistantReply>(&found->outcome);
+    if (answer != nullptr && !answer->commands.empty())
+    {
+        shelf_selection_.select(CommandRef{.exchange = exchange, .index = 0});
+        reply_guard_until_ = readline::Clock::now() + kShelfEnterGuard;
+    }
 }
 
 std::expected<void, IoError> Core::handle_classified(event::Classified classified)
@@ -1222,6 +1343,10 @@ std::expected<void, IoError> Core::handle_classified(event::Classified classifie
         std::string status = "The request could not be classified: " + message;
         ask_outcome_ = ask_outcome::Failed{.message = std::move(message)};
         record_request_end({.status = RequestEnd::Status::Failed, .error_message = status});
+        if (pending_exchange_)
+        {
+            return resolve_in_shelf(Failed{.message = std::move(status)});
+        }
         if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
         {
             return hidden;
@@ -1271,6 +1396,10 @@ std::expected<void, IoError> Core::start_answer()
         ask_outcome_ = ask_outcome::Failed{.message = error.what()};
         record_request_end(
             {.status = RequestEnd::Status::Failed, .error_message = "The request failed: it could not be started."});
+        if (pending_exchange_)
+        {
+            return resolve_in_shelf(Failed{.message = "The request failed: it could not be started."});
+        }
         if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
         {
             return hidden;
@@ -1289,6 +1418,13 @@ std::expected<void, IoError> Core::cancel_ask()
     pending_ask_.reset();
     ask_outcome_ = ask_outcome::Cancelled{};
     record_request_end({.status = RequestEnd::Status::Cancelled});
+    if (pending_exchange_)
+    {
+        static_cast<void>(transcript_.resolve(*std::exchange(pending_exchange_, std::nullopt), Cancelled{}));
+        // A shelf this request opened goes again; one the user has used stays (SHF-7).
+        const bool close = std::exchange(shelf_opened_by_ask_, false) && shelf_->wanted();
+        return apply(close ? shelf_->toggle(shelf_context()) : shelf_->refresh(shelf_context()));
+    }
     return write_screen(thinking_.hide());
 }
 
@@ -1324,8 +1460,13 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
             if (!suggestions.empty())
             {
                 record_request_end(end);
-                // The thinking line stays until bash acknowledges the placement.
                 ask_outcome_ = ask_outcome::Suggested{.suggestions = suggestions};
+                if (pending_exchange_)
+                {
+                    // Nothing is placed until the user chooses one (SHF-9).
+                    return resolve_in_shelf(AssistantReply{.commands = std::move(suggestions)});
+                }
+                // The thinking line stays until bash acknowledges the placement.
                 suggestions_ = SuggestionState{.suggestions = std::move(suggestions)};
                 return place(suggestions_->suggestions.front(), ask_line_, true);
             }
@@ -1355,6 +1496,10 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
         std::string status = "The request failed: " + message;
         ask_outcome_ = ask_outcome::Failed{.message = std::move(message)};
         record_request_end({.status = RequestEnd::Status::Failed, .error_message = status});
+        if (pending_exchange_)
+        {
+            return resolve_in_shelf(Failed{.message = std::move(status)});
+        }
         return show_status(status);
     }
     if (auto* unable = std::get_if<ai::command_reply::Unable>(&reply.result->outcome))
@@ -1363,7 +1508,15 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
             unable->reason.empty() ? "No command suggested." : "No command suggested: " + unable->reason;
         record_request_end({.status = RequestEnd::Status::Unable, .text = unable->reason});
         ask_outcome_ = ask_outcome::Unable{.reason = std::move(unable->reason)};
+        if (pending_exchange_)
+        {
+            return resolve_in_shelf(AssistantReply{.text = std::move(status)});
+        }
         return show_status(status);
+    }
+    if (pending_exchange_)
+    {
+        return resolve_in_shelf(Failed{.message = std::move(rejected)});
     }
     return show_status(rejected);
 }
@@ -1912,7 +2065,7 @@ std::expected<void, IoError> Core::present(std::string_view output)
     if (thinking())
     {
         // Below where the output leaves the cursor: after readline's redraw, below the line.
-        return write_screen(thinking_.show(kThinkingText, screen_size()));
+        return write_screen(thinking_.show(thinking_text_, screen_size()));
     }
     if (status_shown && prompt_state_ == readline::PromptState::AtPrompt)
     {
@@ -2008,6 +2161,14 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         if (*message == readline::ShellMessage::Prompt)
         {
             handoff_.prompt_shown();
+            // Once, at the first prompt: whether this terminal can have the shelf at all.
+            if (shelf_ && focus_available_)
+            {
+                if (std::expected<void, IoError> probed = apply(shelf_->probe(readline::Clock::now())); !probed)
+                {
+                    return probed;
+                }
+            }
         }
         if (*message == readline::ShellMessage::Start)
         {
@@ -2052,7 +2213,28 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
             suggestions_->active = command;
             suggestions_->cursor_at_end = command;
         }
+        if (const auto* focused = std::get_if<readline::activation_message::Focused>(&*activation);
+            focused != nullptr && focused->line)
+        {
+            // Bash counts the point in characters.
+            const auto characters = std::ranges::count_if(
+                *focused->line,
+                [](char byte)
+                {
+                    return (static_cast<unsigned char>(byte) & 0xC0) != 0x80;
+                });
+            ask_cursor_at_end_ = focused->point >= static_cast<std::size_t>(characters);
+        }
         readline::MessageDecision decision = handoff_.message(*activation, readline::Clock::now());
+        // The shelf shows the request if it can now: bash then leaves the cursor where it is.
+        if (decision.answer && decision.answer->kind == readline::Answer::Kind::Focus && handoff_.holding_for_ask())
+        {
+            ask_in_shelf_ = shelf_usable();
+            if (ask_in_shelf_)
+            {
+                decision.answer->kind = readline::Answer::Kind::Shelf;
+            }
+        }
         std::optional<readline::Resolution> resolution = std::move(decision.resolution);
         if (decision.answer && !line_access_.send_answer(token_, *decision.answer))
         {

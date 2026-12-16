@@ -1,6 +1,5 @@
 // The AI shelf's terminal layer (ARCHITECTURE.md, "AI shelf"). Private to ben-shell. What the
-// shelf shows comes from its caller (transcript_view.hpp). It is on only behind
-// `BEN_SHELF_PREVIEW`.
+// shelf shows comes from its caller (transcript_view.hpp). It is off on a `dumb` terminal.
 //
 // The shelf is a band of rows across the bottom of the terminal. While it is drawn, bash's PTY
 // has that many rows fewer, and the terminal's scrolling region (DECSTBM) is the rows above it,
@@ -338,6 +337,9 @@ using ShelfContent = std::function<std::vector<std::string>(ShelfLayout, std::ui
 // How long the terminal has to answer the cursor query, and how soon a drawing is tried again.
 inline constexpr std::chrono::milliseconds kShelfQueryTimeout{300};
 inline constexpr std::chrono::milliseconds kShelfRetry{100};
+// How long the terminal has to answer the first check that it reports the cursor. Longer than a
+// drawing's, as nothing waits for it, and a slow connection must not lose the shelf.
+inline constexpr std::chrono::milliseconds kShelfProbeTimeout{1000};
 
 // Why the shelf cannot be shown, when it cannot.
 enum class ShelfRefusal
@@ -404,6 +406,23 @@ public:
     [[nodiscard]] std::optional<ShelfLayout> layout() const
     {
         return target();
+    }
+
+    // Asks once whether the terminal reports the cursor, without opening the shelf or holding
+    // bash's output, so a request knows whether the shelf can show it (SHF-14).
+    [[nodiscard]] ShelfStep probe(readline::Clock::time_point now);
+    [[nodiscard]] bool probing() const
+    {
+        return probe_deadline_.has_value();
+    }
+    // Whether the terminal does, or nothing while that is not yet known.
+    [[nodiscard]] std::optional<bool> reports_cursor() const
+    {
+        if (answered_)
+        {
+            return true;
+        }
+        return unsupported_ ? std::optional(false) : std::nullopt;
     }
 
     // Opens or closes the shelf, at bash's prompt.
@@ -474,6 +493,9 @@ private:
     QueryKind query_kind_ = QueryKind::Unknown;
     bool answered_ = false;
     bool unsupported_ = false;
+    std::optional<readline::Clock::time_point> probe_deadline_;
+    // Replies to a check that was given up, still to be taken out of the keys if they come.
+    int late_replies_ = 0;
     std::string held_output_;
     std::string partial_reply_;
     // Cursor queries in bash's output whose replies have not come yet: they are bash's.

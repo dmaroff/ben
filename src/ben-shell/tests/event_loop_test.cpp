@@ -2982,6 +2982,33 @@ TEST(SuggestionCore, ANewRequestReplacesTheSuggestions)
     core.finish();
 }
 
+// A made-up conversation for the shelf's keys and placement.
+Transcript sample_conversation()
+{
+    Transcript transcript;
+    const auto suggestion = [](std::string_view command, std::string_view description)
+    {
+        return Suggestion{.command = CommandLine::create(command).value(), .description = std::string(description)};
+    };
+    const std::uint64_t first = transcript.submit("how do I find the biggest files under this folder?");
+    transcript.resolve(
+        first, AssistantReply{
+                   .text = "du adds up the space each entry uses, and sort puts the biggest at the end.",
+                   .commands = {
+                       suggestion("du -ah . | sort -h | tail", "The biggest files and folders under this one."),
+                       suggestion("find . -type f -size +100M", "Only the files over 100 MiB."),
+                   }});
+    transcript.resolve(transcript.submit("undo my last commit but keep the changes"), Cancelled{});
+    transcript.resolve(transcript.submit("why is the port already in use?"), Failed{.message = "No reply in time."});
+    const std::uint64_t fourth = transcript.submit("show hidden files too");
+    transcript.resolve(
+        fourth,
+        AssistantReply{
+            .text = "", .commands = {suggestion("ls -la", "Every entry, hidden ones included, with its details.")}});
+    transcript.submit("compress the logs folder");
+    return transcript;
+}
+
 class AskSession
 {
 public:
@@ -2994,7 +3021,8 @@ public:
         const std::vector<std::string>& history = {},
         bool history_fails = false,
         bool shelf = false,
-        const ShelfOptions& shelf_options = {})
+        const ShelfOptions& shelf_options = {},
+        const Transcript& conversation = sample_conversation())
         : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(support::make_home(dir_, bashrc))
     {
         enlarge(screen_);
@@ -3017,8 +3045,8 @@ public:
         session_.emplace(ShellSession::spawn(WindowSize{.rows = 24, .columns = 80}, command).value());
         output_ = start_output_reader(session_->master(), events_, stop_.descriptor());
         core_ = std::jthread(
-            [this, &provider, shortcut, history, history_fails, shelf, shelf_options, token = std::move(token),
-             pty = PtyWriter::start(session_->master()).value()]() mutable
+            [this, &provider, shortcut, history, history_fails, shelf, shelf_options, conversation,
+             token = std::move(token), pty = PtyWriter::start(session_->master()).value()]() mutable
             {
                 {
                     Core core(std::move(pty), screen_.write_end.get(), std::move(token), readline::LineAccess(fifo_));
@@ -3048,14 +3076,13 @@ public:
                         });
                     if (shelf)
                     {
-                        // As `run` does with `BEN_SHELF_PREVIEW=1`.
                         core.set_pty_resize(
                             [this](WindowSize size)
                             {
                                 pty_rows_ = size.rows;
                                 session_->resize(size);
                             });
-                        core.enable_shelf({}, shelf_options);
+                        core.enable_shelf({}, shelf_options, conversation);
                     }
                     result_ = core.run(events_);
                     ask_outcome_ = core.ask_outcome();
@@ -4629,13 +4656,25 @@ void open_shelf(AskSession& session, std::string_view reply = "\x1b[5;3R")
     ASSERT_TRUE(wait_for_pty_rows(session, 14));
 }
 
+// Answers the check, at the first prompt, that the terminal reports the cursor.
+void answer_probe(AskSession& session)
+{
+    ASSERT_TRUE(session.wait_for(kCursorQuery)) << ::testing::PrintToString(session.shown());
+    session.type("\x1b[1;1R");
+}
+
 // An interactive bash with the shelf available, its prompt `$ `.
 struct ShelfSession
 {
     explicit ShelfSession(const std::string& bashrc = "PS1='$ '\n", const ShelfOptions& options = {})
         : provider(suggested_reply()), session(provider, bashrc, AiShortcut::CtrlSpace, {}, false, true, options)
     {
-        // The script's report that the focus key is bound comes before the first prompt ends.
+        // A binding of the user's own for the focus key leaves the shelf unused, and then Ben
+        // does not check the terminal for it.
+        if (bashrc.find("\"mine\"") == std::string::npos)
+        {
+            answer_probe(session);
+        }
         session.watch(200ms);
     }
 
@@ -4680,6 +4719,7 @@ RecordedExecution run_region_escape(bool with_shelf)
     AskSession session(provider, std::string("PS1='$ '\n"), AiShortcut::CtrlSpace, {}, false, with_shelf);
     if (with_shelf)
     {
+        answer_probe(session);
         session.watch(200ms);
         open_shelf(session);
         press(session, "\x1b");
@@ -5253,6 +5293,352 @@ TEST(ShelfWithBash, ATerminalThatBecomesTooSmallGivesBashTheKeysBack)
     session.watch(300ms);
     run_line(session, "echo sm''all\r", "small\r\n");
     session.finish();
+}
+
+// Command assistance in the shelf (S4). Each drawing asks where the cursor is, so these
+// answer every query while they wait.
+struct ShelfScreen
+{
+    AskSession& session;
+    std::size_t answered = 0;
+
+    // Answers the cursor queries not yet answered.
+    void answer()
+    {
+        for (std::size_t next = session.shown().find(kCursorQuery, answered); next != std::string::npos;
+             next = session.shown().find(kCursorQuery, answered))
+        {
+            answered = next + kCursorQuery.size();
+            session.type("\x1b[5;3R");
+        }
+    }
+
+    // Whether `text` appears in what is shown from `from`.
+    bool shows(std::string_view text, std::size_t from)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
+        while (session.shown().find(text, from) == std::string::npos && std::chrono::steady_clock::now() < deadline)
+        {
+            answer();
+            session.watch(10ms);
+        }
+        return session.shown().find(text, from) != std::string::npos;
+    }
+
+    // Lets what is under way be drawn.
+    void settle(std::chrono::milliseconds duration = 300ms)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + duration;
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            answer();
+            session.watch(10ms);
+        }
+    }
+
+    // Types `keys` and returns what was shown for them.
+    std::string press(std::string_view keys)
+    {
+        const std::size_t before = session.shown().size();
+        session.type(keys);
+        settle();
+        return session.shown().substr(before);
+    }
+};
+
+// Ctrl+Space, the AI shortcut of these sessions.
+constexpr std::string_view kAsk{"\0", 1};
+
+// An interactive bash whose requests `provider` answers, the shelf empty unless
+// `conversation` says otherwise.
+struct AiShelf
+{
+    explicit AiShelf(
+        const CommandProvider& provider,
+        const std::string& bashrc = "PS1='$ '\n",
+        const Transcript& conversation = Transcript{})
+        : session(provider, with_line_report(bashrc), AiShortcut::CtrlSpace, {}, false, true, {}, conversation),
+          screen{session}
+    {
+        answer_probe(session);
+        session.watch(200ms);
+        screen.answered = session.shown().size();
+    }
+
+    // Submits `line` and waits until the shelf shows it being thought about.
+    void ask(std::string_view line)
+    {
+        if (!line.empty())
+        {
+            session.type(line);
+            ASSERT_TRUE(session.wait_for(line));
+        }
+        const std::size_t before = session.shown().size();
+        session.type(kAsk);
+        ASSERT_TRUE(screen.shows("Thinking, please wait", before))
+            << ::testing::PrintToString(session.shown().substr(before));
+        screen.settle();
+    }
+
+    AskSession session;
+    ShelfScreen screen;
+};
+
+ai::CommandReplyResult two_commands()
+{
+    return commands_reply(
+        {{.command = "ls -la", .description = "List every file"}, {.command = "pwd", .description = "Show where"}});
+}
+
+constexpr std::string_view kCursorLeft = "\x1b[D";
+
+TEST(ShelfAssistance, TheReplyShowsInTheShelfAndNothingIsPlacedUntilChosen)
+{
+    for (const ShelfKeymap& keymap : kShelfKeymaps)
+    {
+        SCOPED_TRACE(keymap.name);
+        const CommandProvider provider(two_commands(), true);
+        AiShelf shelf(provider, keymap.bashrc);
+        AskSession& session = shelf.session;
+        type_in(session, keymap, "list files");
+        for (int step = 0; step < 4; ++step)
+        {
+            session.type(kCursorLeft);
+        }
+        session.watch(100ms);
+        const std::size_t before = session.shown().size();
+        session.type(kAsk);
+        ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", before));
+        EXPECT_EQ(session.pty_rows(), 14);
+        const std::size_t replied = session.shown().size();
+        provider.release();
+        ASSERT_TRUE(shelf.screen.shows("List every file", replied));
+        shelf.screen.settle(700ms);
+        EXPECT_NE(session.shown().find("Bash focus", replied), std::string::npos);
+        // Only the line, classified once and answered once.
+        ASSERT_EQ(provider.classifications().size(), 1U);
+        ASSERT_EQ(provider.requests().size(), 1U);
+        // The line and the cursor are where they were.
+        std::size_t report = session.shown().size();
+        session.type("\x07");
+        ASSERT_TRUE(session.wait_for(keymap.command_mode ? "<list files|" : "<list files|6>", report))
+            << ::testing::PrintToString(session.shown().substr(report));
+        shelf.screen.press(kFocusKey);
+        shelf.screen.press("\r");
+        shelf.screen.settle(800ms);
+        expect_line(session, "ls -la", keymap.command_mode ? std::nullopt : std::optional<std::size_t>(6));
+        clear_line(session);
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+    }
+}
+
+TEST(ShelfAssistance, TheShelfWorksWhileARequestIsPendingAndAScrolledViewStays)
+{
+    for (const ShelfKeymap& keymap : kShelfKeymaps)
+    {
+        SCOPED_TRACE(keymap.name);
+        const CommandProvider provider(two_commands(), true);
+        AiShelf shelf(provider, keymap.bashrc, sample_conversation());
+        AskSession& session = shelf.session;
+        type_in(session, keymap, "list files");
+        shelf.ask("");
+        EXPECT_NE(shelf.screen.press(kFocusKey).find("Shelf focus"), std::string::npos);
+        EXPECT_NE(shelf.screen.press("\x1b[H").find("how do I find"), std::string::npos);
+        // Nothing is placed while the request is pending.
+        EXPECT_NE(shelf.screen.press("\r").find("Waiting for the reply"), std::string::npos);
+        // Closed, opened and left again.
+        shelf.screen.press("q");
+        ASSERT_TRUE(wait_for_pty_rows(session, 24));
+        shelf.screen.press(kFocusKey);
+        ASSERT_TRUE(wait_for_pty_rows(session, 14));
+        shelf.screen.press("\x1b");
+        // Back at bash, keys are still discarded, Enter included.
+        shelf.screen.press("x\r");
+        const std::size_t replied = session.shown().size();
+        provider.release();
+        ASSERT_TRUE(shelf.screen.shows("newer", replied)) << ::testing::PrintToString(session.shown().substr(replied));
+        shelf.screen.settle(700ms);
+        EXPECT_EQ(session.shown().find("List every file", replied), std::string::npos) << "the view stayed";
+        expect_line(session, "list files", std::nullopt);
+        clear_line(session);
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+    }
+}
+
+TEST(ShelfAssistance, ALongReplyShowsFromItsStartAndItsFirstCommandIsSelected)
+{
+    const std::string description(200, 'd');
+    const CommandProvider provider(
+        commands_reply(
+            {{.command = "echo first", .description = description},
+             {.command = "echo second", .description = description},
+             {.command = "echo third", .description = "The last one"}}),
+        true);
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    shelf.ask("print things");
+    provider.release();
+    shelf.screen.settle(700ms);
+    EXPECT_NE(session.shown().find("echo first"), std::string::npos);
+    EXPECT_EQ(session.shown().find("The last one"), std::string::npos);
+    shelf.screen.press(kFocusKey);
+    shelf.screen.press("\r");
+    shelf.screen.settle(800ms);
+    expect_line(session, "echo first", 10);
+    clear_line(session);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty());
+}
+
+TEST(ShelfAssistance, AnEnterAsTheReplyArrivesPlacesNothing)
+{
+    const CommandProvider provider(two_commands(), true);
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    shelf.ask("list files");
+    shelf.screen.press(kFocusKey);
+    const std::size_t replied = session.shown().size();
+    provider.release();
+    ASSERT_TRUE(shelf.screen.shows("List every file", replied));
+    session.type("\r");
+    shelf.screen.settle(800ms);
+    shelf.screen.press("\x1b");
+    expect_line(session, "list files", 10);
+    clear_line(session);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty());
+}
+
+TEST(ShelfAssistance, CancellingKeepsTheLineAndClosesOnlyAShelfTheRequestOpened)
+{
+    enum class Shelf
+    {
+        ClosedBefore,
+        OpenBefore,
+        UsedMeanwhile,
+    };
+    for (const Shelf state : {Shelf::ClosedBefore, Shelf::OpenBefore, Shelf::UsedMeanwhile})
+    {
+        SCOPED_TRACE(static_cast<int>(state));
+        const CommandProvider provider(two_commands(), true);
+        AiShelf shelf(provider);
+        AskSession& session = shelf.session;
+        if (state == Shelf::OpenBefore)
+        {
+            shelf.screen.press(kFocusKey);
+            shelf.screen.press("\x1b");
+        }
+        shelf.ask("list files");
+        if (state == Shelf::UsedMeanwhile)
+        {
+            shelf.screen.press(kFocusKey);
+            shelf.screen.press("\x1b");
+        }
+        const std::string drawn = shelf.screen.press("\x1b");
+        ASSERT_TRUE(wait_for_pty_rows(session, state == Shelf::ClosedBefore ? 24 : 14));
+        if (state == Shelf::ClosedBefore)
+        {
+            EXPECT_NE(shelf.screen.press(kFocusKey).find("Cancelled"), std::string::npos);
+            shelf.screen.press("\x1b");
+        }
+        else
+        {
+            EXPECT_NE(drawn.find("Cancelled"), std::string::npos) << ::testing::PrintToString(drawn);
+        }
+        expect_line(session, "list files", 10);
+        clear_line(session);
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty());
+    }
+}
+
+TEST(ShelfAssistance, FailuresAndRefusalsAreShownInTheShelf)
+{
+    const std::pair<ai::CommandReplyResult, std::string_view> cases[] = {
+        {std::unexpected(ai::ProviderError{.message = "the network is down"}), "the network is down"},
+        {ai::CommandReply{
+             .source = ai::reply_source::LocalStandIn{}, .outcome = ai::command_reply::Unable{.reason = "too vague"}},
+         "too vague"},
+        {commands_reply({{.command = "printf '\x1b[2J'", .description = "Clears"}}), "could be placed"},
+    };
+    for (const auto& [reply, expected] : cases)
+    {
+        SCOPED_TRACE(expected);
+        const CommandProvider provider(reply, true);
+        AiShelf shelf(provider);
+        AskSession& session = shelf.session;
+        shelf.ask("do it");
+        const std::size_t replied = session.shown().size();
+        provider.release();
+        ASSERT_TRUE(shelf.screen.shows(expected, replied)) << ::testing::PrintToString(session.shown().substr(replied));
+        shelf.screen.settle();
+        expect_line(session, "do it", 5);
+        clear_line(session);
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty());
+    }
+}
+
+TEST(ShelfAssistance, AReplyForAShelfClosedMeanwhileSaysWhereItIs)
+{
+    const CommandProvider provider(two_commands(), true);
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    shelf.ask("list files");
+    shelf.screen.press(kFocusKey);
+    shelf.screen.press("q");
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+    const std::size_t replied = session.shown().size();
+    provider.release();
+    ASSERT_TRUE(shelf.screen.shows("The reply is in the AI shelf. Press F7", replied))
+        << ::testing::PrintToString(session.shown().substr(replied));
+    EXPECT_EQ(session.pty_rows(), 24);
+    EXPECT_NE(shelf.screen.press(kFocusKey).find("List every file"), std::string::npos);
+    shelf.screen.press("\x1b");
+    clear_line(session);
+    session.finish();
+}
+
+TEST(ShelfAssistance, WithoutTheShelfAssistanceIsInlineAndBenSaysWhyOnce)
+{
+    for (const bool small : {false, true})
+    {
+        SCOPED_TRACE(small ? "too small" : "no cursor report");
+        const CommandProvider provider(two_commands());
+        AskSession session(
+            provider, std::string("PS1='$ '\n"), AiShortcut::CtrlSpace, {}, false, true, {}, Transcript{});
+        ASSERT_TRUE(session.wait_for(kCursorQuery));
+        if (small)
+        {
+            session.type("\x1b[1;1R");
+            session.watch(200ms);
+            session.resize_screen(WindowSize{.rows = 9, .columns = 80});
+            session.watch(200ms);
+        }
+        else
+        {
+            // The check is given up.
+            session.watch(1300ms);
+        }
+        const std::string_view note = small ? "(no AI shelf: terminal too small)" : "(no AI shelf: no cursor report)";
+        for (int round = 0; round < 2; ++round)
+        {
+            session.type("list files");
+            ASSERT_TRUE(session.wait_for("list files"));
+            const std::size_t before = session.shown().size();
+            session.type(kAsk);
+            // Placed inline, as before.
+            ASSERT_TRUE(session.wait_for("Suggestion 1 of 2", before))
+                << ::testing::PrintToString(session.shown().substr(before));
+            EXPECT_EQ(session.shown().find(note, before) != std::string::npos, round == 0);
+            session.type("\x15");
+            session.watch(300ms);
+        }
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty());
+    }
 }
 
 } // namespace

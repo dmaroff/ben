@@ -1307,9 +1307,8 @@ constexpr std::string_view kShelfText = "Ben AI shelf";
 class TmuxBen
 {
 public:
-    // Starts `ben` in a new 80-by-24 tmux window, with the shelf's preview switch when `shelf`.
-    TmuxBen(const fs::path& tmux, const TestDir& dir, bool shelf)
-        : tmux_(tmux), directory_(dir.path()), home_(dir.path() / "home")
+    // Starts `ben` in a new 80-by-24 tmux window, its requests answered by the local stand-in.
+    TmuxBen(const fs::path& tmux, const TestDir& dir) : tmux_(tmux), directory_(dir.path()), home_(dir.path() / "home")
     {
         fs::create_directory(home_);
         write(home_ / ".bashrc", "PS1='$ '\n");
@@ -1329,17 +1328,13 @@ public:
             if (!entry.starts_with("HOME=") && !entry.starts_with("XDG_CONFIG_HOME=") &&
                 !entry.starts_with("DBUS_SESSION_BUS_ADDRESS=") &&
                 !entry.starts_with("__BEN_SHELL_ACTIVE_SESSION__=") && !entry.starts_with("TMUX=") &&
-                !entry.starts_with("TMUX_PANE=") && !entry.starts_with("BEN_SHELF_PREVIEW="))
+                !entry.starts_with("TMUX_PANE="))
             {
                 environment_.emplace_back(entry);
             }
         }
         environment_.push_back("HOME=" + home_.string());
         environment_.emplace_back("DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/ben-test-bus");
-        if (shelf)
-        {
-            environment_.emplace_back("BEN_SHELF_PREVIEW=1");
-        }
         const std::string started = run({"new-session", "-d", "-x", "80", "-y", "24", "-s", "ben", BEN_EXECUTABLE});
         EXPECT_EQ(started, "") << "tmux could not start";
         started_ = true;
@@ -1623,7 +1618,7 @@ TEST(ShelfInTmux, APartlyTypedLineAndTheCursorSurviveOpeningAndClosing)
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-line");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     ben.type("clear");
     ben.press("Enter");
@@ -1657,7 +1652,7 @@ TEST(ShelfInTmux, BashGetsTheRowsAboveTheShelfAndKeepsItsScrollback)
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-scrollback");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     ASSERT_TRUE(open_shelf(ben));
     ASSERT_TRUE(ben.run_line("stty size", "14 80"));
@@ -1699,7 +1694,7 @@ TEST(ShelfInTmux, ClearResetAndEscapesThatReachBelowStayAboveTheShelf)
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-clear");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     ASSERT_TRUE(open_shelf(ben));
     const std::vector<std::pair<std::string, std::string>> commands = {
@@ -1741,7 +1736,7 @@ TEST(ShelfInTmux, FullScreenProgramsUseTheRowsAboveAndTheShelfComesBack)
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-programs");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     ASSERT_TRUE(open_shelf(ben));
     // Each program, a row it shows once started, and the keys that end it.
@@ -1797,7 +1792,7 @@ TEST(ShelfInTmux, AProgramsSavedCursorIsNeverUsedByBen)
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-cursor");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     // Saved before the shelf opens, restored after. Bash's next prompt is then written over the
     // command's line, so only the restored row is awaited.
@@ -1839,7 +1834,7 @@ TEST(ShelfInTmux, ResizingRedrawsTheShelfAndTooFewRowsGiveThemAllToBash)
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-resize");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     ASSERT_TRUE(open_shelf(ben));
     ben.type("echo " + std::string(100, 'w'));
@@ -1870,7 +1865,15 @@ TEST(ShelfInTmux, ResizingRedrawsTheShelfAndTooFewRowsGiveThemAllToBash)
     ASSERT_TRUE(ben.run_line("stty size", "24 80"));
 }
 
-TEST(ShelfInTmux, TheShelfTakesItsKeysAndPlacesACommandWithoutRunningIt)
+// Types `request` at the prompt and submits it with the AI shortcut.
+void ask_for(const TmuxBen& ben, std::string_view request)
+{
+    ben.type(request);
+    ASSERT_TRUE(ben.wait_for(request)) << ::testing::PrintToString(ben.rows());
+    ben.press("C-]");
+}
+
+TEST(ShelfInTmux, ARequestIsAnsweredInTheShelfAndItsCommandPlacedOnlyWhenChosen)
 {
     const std::optional<fs::path> tmux = find_tmux();
     if (!tmux)
@@ -1878,7 +1881,7 @@ TEST(ShelfInTmux, TheShelfTakesItsKeysAndPlacesACommandWithoutRunningIt)
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-keys");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     ben.type("clear");
     ben.press("Enter");
@@ -1887,19 +1890,22 @@ TEST(ShelfInTmux, TheShelfTakesItsKeysAndPlacesACommandWithoutRunningIt)
         {
             return !rows.empty() && rows.front().ends_with(" $");
         }));
+    ASSERT_NO_FATAL_FAILURE(ask_for(ben, "list files"));
+    // Opened by the request, which bash keeps the focus of.
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return focus_is(rows, "Bash focus");
+        }))
+        << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(ben.wait_for("Thinking, please wait")) << ::testing::PrintToString(ben.rows());
+    // Usable while the request is pending, and nothing typed reaches the line.
     ASSERT_TRUE(focus_shelf(ben)) << ::testing::PrintToString(ben.rows());
-    const std::pair<int, int> cursor = ben.cursor();
-    const std::string prompt = ben.rows().front();
     ben.type("abc");
-    ben.press("C-c");
-    ben.press("Home");
-    ASSERT_TRUE(ben.wait_for("how do I find")) << ::testing::PrintToString(ben.rows());
-    ben.press("NPage");
-    ben.press("PPage");
-    ben.press("End");
-    ASSERT_TRUE(ben.wait_for("compress the logs folder")) << ::testing::PrintToString(ben.rows());
-    EXPECT_EQ(ben.rows().front(), prompt) << "no key reached bash";
-    EXPECT_EQ(ben.cursor(), cursor);
+    ASSERT_TRUE(ben.wait_for("List files, including hidden ones")) << ::testing::PrintToString(ben.rows());
+    EXPECT_TRUE(ben.rows().front().ends_with("$ list files")) << ::testing::PrintToString(ben.rows());
+    // An Enter as the reply arrives places nothing.
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
     // The focus stays in the shelf across a new size.
     ben.resize(80, 30);
     ASSERT_TRUE(ben.wait_until(
@@ -1926,25 +1932,6 @@ TEST(ShelfInTmux, TheShelfTakesItsKeysAndPlacesACommandWithoutRunningIt)
         << ::testing::PrintToString(ben.rows());
 }
 
-TEST(ShelfInTmux, WithoutTheVariableNothingChanges)
-{
-    const std::optional<fs::path> tmux = find_tmux();
-    if (!tmux)
-    {
-        GTEST_SKIP() << "tmux is needed as the test's terminal";
-    }
-    TestDir dir("shelf-off");
-    TmuxBen ben(*tmux, dir, false);
-    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
-    ben.press("F7");
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    EXPECT_TRUE(no_shelf(ben.rows())) << ::testing::PrintToString(ben.rows());
-    ben.press("C-u");
-    ASSERT_TRUE(ben.run_line("stty size", "24 80"));
-    ben.resize(70, 20);
-    ASSERT_TRUE(ben.run_line("stty size", "20 70"));
-}
-
 // The rows, and the scrollback above them, that are not blank.
 std::vector<std::string> written(const std::vector<std::string>& rows)
 {
@@ -1966,7 +1953,7 @@ TEST(ShelfInTmux, RepeatedCyclesPutThePromptBackAndAddNothingToTheScrollback)
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-cycles");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     ASSERT_TRUE(ben.run_line("seq 1 60; echo fil''led", "filled"));
     ben.type("echo par");
@@ -2018,7 +2005,7 @@ TEST(ShelfInTmux, ClosingAfterCommandsRanWithTheShelfOpenPutsThePromptAtTheBotto
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-after");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     // A screen that is not yet full: the commands fill it while the shelf is open.
     ASSERT_TRUE(open_shelf(ben));
@@ -2100,7 +2087,7 @@ TEST(ShelfInTmux, CyclesWithCommandsBetweenThemLoseRepeatAndReorderNothing)
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-history");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     int last = 0;
     ASSERT_TRUE(print_more(ben, last));
@@ -2130,7 +2117,7 @@ TEST(ShelfInTmux, BensOwnLinesBelowThePromptNeverCostALineOfOutput)
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-overlay");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     int last = 0;
     ASSERT_TRUE(print_more(ben, last));
@@ -2154,24 +2141,29 @@ TEST(ShelfInTmux, TheConversationIsAlignedAndDrawnAgainAtEachWidth)
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
     TestDir dir("shelf-conversation");
-    TmuxBen ben(*tmux, dir, true);
+    TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    // A request cancelled with the shelf open: it stays, on the right, its state on the left.
+    ASSERT_TRUE(open_shelf(ben)) << ::testing::PrintToString(ben.rows());
+    ASSERT_NO_FATAL_FAILURE(ask_for(ben, "compress the logs folder"));
+    ASSERT_TRUE(ben.wait_for("Thinking, please wait")) << ::testing::PrintToString(ben.rows());
+    ben.press("Escape");
+    ASSERT_TRUE(ben.wait_for("Cancelled")) << ::testing::PrintToString(ben.rows());
+    ben.press("C-u");
     for (int cycle = 0; cycle < 3; ++cycle)
     {
+        ASSERT_TRUE(close_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
         ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
         const std::vector<std::string> rows = ben.rows();
-        // The newest exchange is at the bottom: its request on the right, its state on the left.
-        EXPECT_TRUE(rows[22].ends_with(std::string(20, ' ') + "compress the logs folder")) << rows[22];
-        EXPECT_EQ(rows[23], " Thinking, please wait...");
-        ASSERT_TRUE(close_shelf(ben)) << ::testing::PrintToString(ben.rows());
+        EXPECT_TRUE(rows[16].ends_with(std::string(20, ' ') + "compress the logs folder")) << rows[16];
+        EXPECT_EQ(rows[17], " Cancelled") << ::testing::PrintToString(rows);
     }
-    ASSERT_TRUE(open_shelf(ben));
     ben.resize(50, 24);
     EXPECT_TRUE(ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
-            return shelf_below(rows, 14) && rows[22].ends_with(" compress the logs folder") && rows[22].size() == 49 &&
-                   rows[23] == " Thinking, please wait...";
+            return shelf_below(rows, 14) && rows[16].ends_with(" compress the logs folder") && rows[16].size() == 49 &&
+                   rows[17] == " Cancelled";
         }))
         << ::testing::PrintToString(ben.rows());
     // Ten rows of a 12-row terminal would leave bash too few: four, and the newest still shows.
@@ -2179,7 +2171,7 @@ TEST(ShelfInTmux, TheConversationIsAlignedAndDrawnAgainAtEachWidth)
     EXPECT_TRUE(ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
-            return shelf_below(rows, 8) && rows.size() == 12 && rows[11] == " Thinking, please wait...";
+            return shelf_below(rows, 8) && rows.size() == 12 && rows[11] == " Cancelled";
         }))
         << ::testing::PrintToString(ben.rows());
 }

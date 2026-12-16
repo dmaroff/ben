@@ -828,6 +828,17 @@ void Shelf::begin_query(ShelfStep& step, readline::Clock::time_point now)
     query_deadline_ = now + kShelfQueryTimeout;
 }
 
+ShelfStep Shelf::probe(readline::Clock::time_point now)
+{
+    ShelfStep step;
+    if (!answered_ && !unsupported_ && !probe_deadline_ && !query_deadline_)
+    {
+        step.query = std::string(kCursorQueryExtended) + std::string(kCursorQuery);
+        probe_deadline_ = now + kShelfProbeTimeout;
+    }
+    return step;
+}
+
 ShelfStep Shelf::toggle(const ShelfContext& context)
 {
     ShelfStep step;
@@ -888,7 +899,42 @@ ShelfStep Shelf::input(std::string& keys, const ShelfContext& context)
         }
         keys += partial;
     }
-    if (query_deadline_)
+    // Nothing waits for a reply that was given up, so no key is held back for one.
+    while (late_replies_ > 0)
+    {
+        std::string partial;
+        const bool taken = take_cursor_reply(keys, partial, bash_queries_, ReplyForm::Any).has_value();
+        keys += partial;
+        if (!taken)
+        {
+            break;
+        }
+        --late_replies_;
+    }
+    if (probe_deadline_)
+    {
+        const std::optional<CursorReply> reply = take_cursor_reply(keys, partial_reply_, bash_queries_, ReplyForm::Any);
+        // A lone Escape is the user's key: it is not kept waiting for the check.
+        if (partial_reply_ == "\x1b")
+        {
+            keys += std::exchange(partial_reply_, {});
+        }
+        if (reply)
+        {
+            probe_deadline_.reset();
+            answered_ = true;
+            query_kind_ = reply->extended ? QueryKind::Extended : QueryKind::Plain;
+            if (reply->extended)
+            {
+                // The plain reply to the same query follows, perhaps in this read.
+                std::size_t none = 0;
+                std::string partial;
+                stale_reply_ = !take_cursor_reply(keys, partial, none, ReplyForm::Plain);
+                keys += partial;
+            }
+        }
+    }
+    else if (query_deadline_)
     {
         const ReplyForm form = query_kind_ == QueryKind::Extended ? ReplyForm::Extended
                                : query_kind_ == QueryKind::Plain  ? ReplyForm::Plain
@@ -1081,6 +1127,14 @@ void Shelf::complete(ShelfStep& step, std::optional<CursorPosition> cursor, cons
 ShelfStep Shelf::check(const ShelfContext& context)
 {
     ShelfStep step;
+    if (probe_deadline_ && context.now >= *probe_deadline_)
+    {
+        probe_deadline_.reset();
+        unsupported_ = true;
+        // Both forms were asked for, and a slow terminal may still send them.
+        late_replies_ = 2;
+        step.keys = std::exchange(partial_reply_, {});
+    }
     if (query_deadline_)
     {
         if (context.now >= *query_deadline_)
@@ -1136,6 +1190,10 @@ std::optional<readline::Clock::time_point> Shelf::deadline(readline::Clock::time
     if (query_deadline_)
     {
         return query_deadline_;
+    }
+    if (probe_deadline_)
+    {
+        return probe_deadline_;
     }
     // A time already past is not waited for: what was in the way ends with an event.
     if ((redraw_wanted_ || open_ != target()) && next_redraw_ > now)
