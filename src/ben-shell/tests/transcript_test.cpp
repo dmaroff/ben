@@ -6,8 +6,16 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <memory>
 #include <string>
+#include <thread>
+#include <unistd.h>
 #include <variant>
 #include <vector>
 
@@ -19,6 +27,7 @@ using ben::shell::Cancelled;
 using ben::shell::CommandLine;
 using ben::shell::CommandRef;
 using ben::shell::CommandSelection;
+using ben::shell::ConversationState;
 using ben::shell::Failed;
 using ben::shell::layout_transcript;
 using ben::shell::render_shelf;
@@ -445,6 +454,90 @@ TEST(CommandSelection, IsHighlightedOnlyWhileTheShelfHasFocus)
     EXPECT_EQ(highlighted(), 0U);
     appearance.focus = ShelfFocus::Shelf;
     EXPECT_EQ(highlighted(), 1U);
+}
+
+// What `command` writes to its standard output, or nothing if it cannot be run.
+std::string output_of(const std::string& command)
+{
+    const std::unique_ptr<std::FILE, int (*)(std::FILE*)> pipe(::popen(command.c_str(), "r"), &::pclose);
+    std::string output;
+    if (pipe)
+    {
+        char buffer[512];
+        while (std::fgets(buffer, sizeof buffer, pipe.get()) != nullptr)
+        {
+            output += buffer;
+        }
+    }
+    return output;
+}
+
+// The rows a real terminal of `columns` shows for the shelf, drawn there by `tmux` on a server
+// of its own with no configuration.
+std::vector<std::string> shown_by_tmux(const std::vector<std::string>& shelf, std::size_t columns)
+{
+    const std::filesystem::path file =
+        std::filesystem::temp_directory_path() / std::format("ben-shelf-{}-{}", ::getpid(), columns);
+    {
+        std::ofstream out(file);
+        for (std::size_t row = 0; row < shelf.size(); ++row)
+        {
+            out << std::format("\x1b[{};1H", row + 1) << shelf[row];
+        }
+    }
+    const std::string tmux = std::format("LC_ALL=C.UTF-8 tmux -u -L ben-shelf-{} -f /dev/null", ::getpid());
+    const std::string started =
+        std::format("{} new-session -d -x {} -y {} 'cat {}; sleep 10'", tmux, columns, shelf.size(), file.string());
+    static_cast<void>(std::system(started.c_str()));
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::string captured = output_of(tmux + " capture-pane -p");
+    static_cast<void>(std::system((tmux + " kill-server").c_str()));
+    std::filesystem::remove(file);
+    std::vector<std::string> rows;
+    for (std::size_t end = captured.find('\n'); end != std::string::npos; end = captured.find('\n'))
+    {
+        rows.push_back(captured.substr(0, end));
+        captured.erase(0, end + 1);
+    }
+    return rows;
+}
+
+// SHF-6, SHF-8: in a real terminal, requests keep to the right and replies to the left at each
+// width, with wide characters, a proposed step and `End conversation`.
+TEST(TranscriptInTmux, TheConversationIsAlignedAtEachWidth)
+{
+    if (std::system("command -v tmux > /dev/null 2>&1") != 0)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    Transcript transcript;
+    const std::uint64_t first = transcript.submit("writing fails");
+    transcript.resolve(
+        first, AssistantReply{
+                   .text = "The disk 磁盘 may be full.",
+                   .commands = {Suggestion{.command = *CommandLine::create("df -h"), .description = "Free space"}}});
+    const std::uint64_t second = transcript.submit("ディスク is full");
+    transcript.resolve(second, Cancelled{});
+    transcript.set_conversation(ConversationState::Active);
+
+    for (const std::size_t columns : {80U, 50U})
+    {
+        SCOPED_TRACE(columns);
+        TranscriptScroll scroll;
+        const std::vector<std::string> shelf = render_shelf(transcript, scroll, ShelfAppearance{}, 11, columns);
+        const std::vector<std::string> rows = shown_by_tmux(shelf, columns);
+        ASSERT_EQ(rows.size(), 11U);
+        EXPECT_NE(rows[1].find("Conversation active"), std::string::npos) << rows[1];
+        // The last column is left free, and each request ends just before it.
+        EXPECT_EQ(rows[2], std::string(columns - 1 - 13, ' ') + "writing fails");
+        EXPECT_EQ(rows[3], " The disk 磁盘 may be full.");
+        EXPECT_EQ(rows[4], " › df -h");
+        EXPECT_EQ(rows[5], "   Free space");
+        // Four wide characters and eight narrow ones: sixteen columns.
+        EXPECT_EQ(rows[6], std::string(columns - 1 - 16, ' ') + "ディスク is full");
+        EXPECT_EQ(rows[7], " Cancelled");
+        EXPECT_EQ(rows[8], " [ End conversation ]");
+    }
 }
 
 } // namespace

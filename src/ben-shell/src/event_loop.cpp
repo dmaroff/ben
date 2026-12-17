@@ -354,6 +354,8 @@ std::expected<void, IoError> Core::focus_shelf()
     }
     shelf_notice_.clear();
     shelf_keys_->reset();
+    // Back before it had left the screen: there is nothing to say any more.
+    note_when_closed_.reset();
     if (troubleshoot_)
     {
         troubleshoot_->opened_shelf = false;
