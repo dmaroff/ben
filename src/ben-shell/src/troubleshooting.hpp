@@ -28,6 +28,12 @@ struct Recall
     bool operator==(const Recall&) const = default;
 };
 
+// One of the words that end the active conversation (TRB-18): handled by Ben, nothing sent.
+struct EndConversation
+{
+    bool operator==(const EndConversation&) const = default;
+};
+
 // A follow-up of the active conversation, sent without being classified.
 struct FollowUp
 {
@@ -50,7 +56,11 @@ struct Classify
 
 } // namespace route
 
-using Route = std::variant<route::Recall, route::FollowUp, route::Refinement, route::Classify>;
+using Route = std::variant<route::Recall, route::EndConversation, route::FollowUp, route::Refinement, route::Classify>;
+
+// Whether the whole line is `goodbye`, `exit` or `end`, with or without a leading `/`, in any case
+// and with blanks around it (TRB-18). Where a conversation is active, these end it.
+[[nodiscard]] bool is_end_word(std::string_view line);
 
 // What is known when a line is submitted. The toggle of SUG-10 is not here: bash decides it,
 // and a line it toggles is never submitted.

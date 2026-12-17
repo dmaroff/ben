@@ -67,6 +67,29 @@ TEST(Routing, AnythingElseIsClassified)
     EXPECT_EQ(route_submission({.line = "list files"}), kClassify);
 }
 
+TEST(Routing, OnlyTheExactEndWordsEndAnActiveConversation)
+{
+    using ben::shell::is_end_word;
+    const ben::shell::Route ended = ben::shell::route::EndConversation{};
+    for (const std::string_view word :
+         {"goodbye", "exit", "end", "/goodbye", "/exit", "/end", "GoodBye", "/EXIT", "  End\t", " /eNd  "})
+    {
+        EXPECT_TRUE(is_end_word(word)) << word;
+        EXPECT_EQ(route_submission({.line = word, .conversation_active = true}), ended) << word;
+        // Without a conversation they are ordinary lines.
+        EXPECT_EQ(route_submission({.line = word}), kClassify) << word;
+        // Also from the shelf, and over a step.
+        EXPECT_EQ(route_submission({.line = word, .from_shelf = true, .conversation_active = true}), ended) << word;
+    }
+    for (const std::string_view line :
+         {"", " ", "ends", "end it", "please exit", "exit now", "//exit", "/ end", "e nd", "goodbye!", "good bye",
+          "/exit/", "exit;"})
+    {
+        EXPECT_FALSE(is_end_word(line)) << line;
+        EXPECT_NE(route_submission({.line = line, .conversation_active = true}), ended) << line;
+    }
+}
+
 TEST(TroubleshootingSession, StartsWithAnAnswerAndEndsOnlyWhenEnded)
 {
     TroubleshootingSession session;

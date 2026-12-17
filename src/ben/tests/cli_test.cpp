@@ -1583,25 +1583,25 @@ bool focus_shelf(const TmuxBen& ben, std::size_t bash_rows = 14)
         });
 }
 
-// Opens the shelf, which takes the focus, and gives the focus back to bash with Esc.
+// Opens the shelf, which takes the focus, and gives the focus back to bash.
 bool open_shelf(const TmuxBen& ben)
 {
     if (!focus_shelf(ben))
     {
         return false;
     }
-    // The AI shortcut on an empty line gives Bash the keyboard and leaves the shelf open (D-69).
-    ben.press("C-]");
-    // Ben's message about it, below the prompt, comes after the header names bash.
+    // A terminal too small for the shelf hides it and gives Bash the keys; grown again, the shelf
+    // returns with the keys still Bash's.
+    ben.resize(80, 9);
+    if (!ben.wait_until(no_shelf))
+    {
+        return false;
+    }
+    ben.resize(80, 24);
     return ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
-            return focus_is(rows, "Bash focus") && std::ranges::any_of(
-                                                       rows,
-                                                       [](const std::string& row)
-                                                       {
-                                                           return row.contains("No requests to recall");
-                                                       });
+            return focus_is(rows, "Bash focus");
         });
 }
 

@@ -468,9 +468,13 @@ std::expected<void, IoError> Core::ask_from_shelf()
         shelf_notice_ = "Not sent: try again from Bash";
         return apply(shelf_->refresh(shelf_context()));
     }
-    if (std::expected<void, IoError> focused = focus_bash(); !focused)
+    // The viewer closes first, so the command that follows has every row; the conversation
+    // is kept (SHF-5).
+    shelf_appearance_.focus = ShelfFocus::Bash;
+    shelf_keys_->reset();
+    if (std::expected<void, IoError> closed = apply(shelf_->toggle(shelf_context())); !closed)
     {
-        return focused;
+        return closed;
     }
     // From here it is the shortcut typed in bash, with every check that has. With a request
     // pending it only cancels.
@@ -1075,6 +1079,12 @@ std::expected<void, IoError> Core::start_ask(const std::string& line, bool from_
     {
         return start_recall();
     }
+    // One of the words that end the conversation, with the shortcut: Ben's own, nothing is sent
+    // (TRB-18). Enter would have run it in Bash as usual.
+    if (troubleshooting_.active() && is_end_word(line))
+    {
+        return end_conversation(line);
+    }
     if (const std::expected<void, RequestLineError> checked = check_request_line(line); !checked)
     {
         ask_outcome_ = ask_outcome::Refused{.error = checked.error()};
@@ -1503,6 +1513,30 @@ std::expected<void, IoError> Core::handle_troubleshooting_reply(event::Troublesh
         return drawn;
     }
     return clear_request_line();
+}
+
+std::expected<void, IoError> Core::end_conversation(const std::string& line)
+{
+    // Nothing is pending: the shortcut would have cancelled it. A reply for an earlier request
+    // finds no pending id, and is discarded.
+    troubleshooting_.end();
+    step_.reset();
+    suggestions_.reset();
+    owned_.reset();
+    asked_.reset();
+    unseen_reply_.reset();
+    transcript_.set_conversation(ConversationState::Ended);
+    if (std::expected<void, IoError> drawn = apply(shelf_ ? shelf_->refresh(shelf_context()) : ShelfStep{}); !drawn)
+    {
+        return drawn;
+    }
+    ask_line_ = line;
+    ask_shell_messages_ = shell_messages_;
+    if (std::expected<void, IoError> cleared = clear_request_line(); !cleared)
+    {
+        return cleared;
+    }
+    return show_status("Conversation ended");
 }
 
 std::expected<void, IoError> Core::clear_request_line()

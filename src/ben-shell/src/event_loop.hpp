@@ -596,6 +596,8 @@ private:
     // Shows `message` below the prompt without the bell.
     [[nodiscard]] std::expected<void, IoError> show_note(std::string_view message);
     // Places the empty line over the answered request, only while it is unchanged.
+    // Ends the conversation as the user asked, clears `line` and says so (TRB-18).
+    [[nodiscard]] std::expected<void, IoError> end_conversation(const std::string& line);
     [[nodiscard]] std::expected<void, IoError> clear_request_line();
     // Why the shelf cannot be drawn and used now, or nothing where it can.
     [[nodiscard]] std::optional<ShelfRefusal> shelf_unavailable() const;
