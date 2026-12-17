@@ -242,6 +242,7 @@ std::expected<bool, std::string> relay(
                         .dismiss_key = settings.shelf_dismiss_key,
                         .rows = settings.shelf_height});
     }
+    core.set_conversation_limit(settings.conversation_limit);
     const ProviderShutdown provider_shutdown(provider);
 
     std::jthread keyboard;

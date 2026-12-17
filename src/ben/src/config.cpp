@@ -177,6 +177,7 @@ constexpr std::string_view kShelfFocusColorKey = "shelf_focus_color";
 constexpr std::string_view kFocusShortcutKey = "focus-shortcut";
 constexpr std::string_view kShelfDismissKey = "shelf-dismiss-key";
 constexpr std::string_view kShelfHeightKey = "shelf-height";
+constexpr std::string_view kConversationLimitKey = "conversation-limit";
 // The other setting `ben set` does not write.
 constexpr std::string_view kCommandInsertDelayKey = "command-insert-delay-ms";
 
@@ -553,6 +554,20 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(
                         "`{}` must be a whole number of rows, at least {}", entry.key, ben::shell::kMinShelfRows));
             }
             file.shelf_height_ = static_cast<std::uint16_t>(value->get());
+            file.unsettable_end_ = std::max(file.unsettable_end_, end_of(*entry.node));
+            continue;
+        }
+        if (entry.key == kConversationLimitKey)
+        {
+            const toml::value<std::int64_t>* value = entry.node->as_integer();
+            if (value == nullptr || value->get() < 1 ||
+                value->get() > static_cast<std::int64_t>(ben::shell::kMaxConversationLimit))
+            {
+                return invalid(
+                    std::format(
+                        "`{}` must be a whole number from 1 to {}", entry.key, ben::shell::kMaxConversationLimit));
+            }
+            file.conversation_limit_ = static_cast<std::size_t>(value->get());
             file.unsettable_end_ = std::max(file.unsettable_end_, end_of(*entry.node));
             continue;
         }

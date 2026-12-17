@@ -79,6 +79,8 @@ inline constexpr std::string_view kHelp =
     "                            Default q.\n"
     "  shelf-height              The shelf's rows, its separator and header included:\n"
     "                            at least 3, by default 10.\n"
+    "  conversation-limit        The most exchanges one troubleshooting conversation may\n"
+    "                            hold, 1 to 1000. Default 100.\n"
     "  command-insert-delay-ms   Milliseconds for each character of a command Ben puts on\n"
     "                            the line, 0 to 1000; 0 shows it at once. Default 15.\n"
     "\n"

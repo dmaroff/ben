@@ -9,6 +9,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <iosfwd>
 #include <optional>
@@ -133,6 +134,11 @@ inline constexpr Rgb kDefaultShelfFocusColor{.red = 0xC5, .green = 0xA3, .blue =
 inline constexpr AiShortcut kDefaultFocusShortcut = AiShortcut::F7;
 inline constexpr char kDefaultShelfDismissKey = 'q';
 inline constexpr std::uint16_t kDefaultShelfRows = 10;
+
+// The most answered exchanges a troubleshooting conversation holds unless `conversation-limit`
+// says otherwise, and the most it may say (CFG-14).
+inline constexpr std::size_t kDefaultConversationLimit = 100;
+inline constexpr std::size_t kMaxConversationLimit = 1000;
 inline constexpr std::uint16_t kMinShelfRows = 3;
 
 // Whether `shortcut` may be the focus shortcut (D-60).
@@ -166,6 +172,8 @@ struct ChatSettings
     AiShortcut focus_shortcut = kDefaultFocusShortcut;
     char shelf_dismiss_key = kDefaultShelfDismissKey;
     std::uint16_t shelf_height = kDefaultShelfRows;
+    // `conversation-limit`.
+    std::size_t conversation_limit = kDefaultConversationLimit;
     // `command-insert-delay-ms`.
     std::chrono::milliseconds command_insert_delay = kDefaultCommandInsertDelay;
 };

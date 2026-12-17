@@ -867,6 +867,23 @@ TEST(ConfigFile, RefusesInvalidShelfSettings)
     }
 }
 
+TEST(ConfigFile, ReadsAndRangeChecksTheConversationLimit)
+{
+    const TestDir dir("conversation-limit");
+    const auto path = dir.path() / "settings.toml";
+    write(path, "conversation-limit = 25\n");
+    EXPECT_EQ(ConfigFile::load(path)->conversation_limit(), 25U);
+    write(path, "");
+    EXPECT_EQ(ConfigFile::load(path)->conversation_limit(), std::nullopt);
+    for (const std::string_view contents :
+         {"conversation-limit = 0", "conversation-limit = 1001", "conversation-limit = 2.5",
+          "conversation-limit = \"10\""})
+    {
+        write(path, contents);
+        EXPECT_NE(load_error(path).find("`conversation-limit` must be"), std::string::npos) << contents;
+    }
+}
+
 TEST(ConfigFile, ReadsAndRangeChecksTheCommandInsertDelay)
 {
     const TestDir dir("insert-delay");

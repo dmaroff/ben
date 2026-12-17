@@ -230,6 +230,11 @@ public:
     {
         return shelf_height_;
     }
+    // `conversation-limit`, if the file sets it (CFG-14).
+    [[nodiscard]] std::optional<std::size_t> conversation_limit() const
+    {
+        return conversation_limit_;
+    }
 
     // `command-insert-delay-ms`, if the file sets it.
     [[nodiscard]] std::optional<std::chrono::milliseconds> command_insert_delay() const
@@ -277,6 +282,7 @@ private:
     std::optional<ben::shell::AiShortcut> focus_shortcut_;
     std::optional<char> shelf_dismiss_key_;
     std::optional<std::uint16_t> shelf_height_;
+    std::optional<std::size_t> conversation_limit_;
     std::optional<std::chrono::milliseconds> command_insert_delay_;
     // Where the last of the settings `set` does not write ends, so a new setting is not put before it.
     std::size_t unsettable_end_ = 0;

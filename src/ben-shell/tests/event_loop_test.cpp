@@ -1131,6 +1131,14 @@ public:
     {
         std::unique_lock lock(mutex_);
         troubleshootings_.push_back(std::move(request));
+        // Chosen as the request arrives, so held requests keep their order whichever is released
+        // first.
+        ai::TroubleshootingReplyResult next = ai::TroubleshootingReply{.explanation = "Check the disk."};
+        if (!explained.empty())
+        {
+            next = std::move(explained.front());
+            explained.pop_front();
+        }
         changed_.notify_all();
         if (held_)
         {
@@ -1161,12 +1169,6 @@ public:
         {
             return std::unexpected(ai::ProviderError{.message = "the request was stopped"});
         }
-        if (explained.empty())
-        {
-            return ai::TroubleshootingReply{.explanation = "Check the disk."};
-        }
-        ai::TroubleshootingReplyResult next = std::move(explained.front());
-        explained.pop_front();
         return next;
     }
 
@@ -3233,7 +3235,8 @@ public:
         bool history_fails = false,
         bool shelf = false,
         const ShelfOptions& shelf_options = {},
-        const Transcript& conversation = sample_conversation())
+        const Transcript& conversation = sample_conversation(),
+        std::size_t conversation_limit = kDefaultConversationLimit)
         : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(support::make_home(dir_, bashrc))
     {
         enlarge(screen_);
@@ -3256,7 +3259,7 @@ public:
         session_.emplace(ShellSession::spawn(WindowSize{.rows = 24, .columns = 80}, command).value());
         output_ = start_output_reader(session_->master(), events_, stop_.descriptor());
         core_ = std::jthread(
-            [this, &provider, shortcut, history, history_fails, shelf, shelf_options, conversation,
+            [this, &provider, shortcut, history, history_fails, shelf, shelf_options, conversation, conversation_limit,
              token = std::move(token), pty = PtyWriter::start(session_->master()).value()]() mutable
             {
                 {
@@ -3279,6 +3282,7 @@ public:
                                         .has_value());
                     }
                     core.set_session_history(std::move(requests));
+                    core.set_conversation_limit(conversation_limit);
                     core.set_ai_shortcut(shortcut);
                     core.set_screen_size(
                         [this]
@@ -5594,8 +5598,18 @@ struct AiShelf
     explicit AiShelf(
         const CommandProvider& provider,
         const std::string& bashrc = "PS1='$ '\n",
-        const Transcript& conversation = Transcript{})
-        : session(provider, with_line_report(bashrc), AiShortcut::CtrlSpace, {}, false, true, {}, conversation),
+        const Transcript& conversation = Transcript{},
+        std::size_t conversation_limit = kDefaultConversationLimit)
+        : session(
+              provider,
+              with_line_report(bashrc),
+              AiShortcut::CtrlSpace,
+              {},
+              false,
+              true,
+              {},
+              conversation,
+              conversation_limit),
           screen{session}
     {
         answer_probe(session);
@@ -6092,6 +6106,99 @@ TEST(TroubleshootingInShelf, EndingWithAFollowUpPendingCancelsItAndItsLateReplyC
     EXPECT_EQ(session.shown().find("rm late", start), std::string::npos);
     expect_line(session, "", std::nullopt);
     EXPECT_TRUE(provider.troubleshootings().back().earlier().empty());
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(TroubleshootingInShelf, AtTheLimitAFollowUpIsRefusedAndTheLineKept)
+{
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    AiShelf shelf(provider, "PS1='$ '\n", Transcript{}, 1);
+    AskSession& session = shelf.session;
+    converse(shelf, "writing fails", "Check the disk.");
+    std::size_t from = session.shown().size();
+    submit(shelf, "still failing");
+    ASSERT_TRUE(shelf.screen.shows("at its limit", from));
+    shelf.screen.settle();
+    EXPECT_NE(session.shown().find("Conversation limit reached", from), std::string::npos);
+    expect_line(session, "still failing", std::nullopt);
+    clear_line(session);
+    EXPECT_EQ(provider.troubleshootings().size(), 1U);
+
+    // Command assistance is not affected.
+    provider.classification = ai::RequestKind::CommandAssistance;
+    from = session.shown().size();
+    submit(shelf, "list files");
+    ASSERT_TRUE(shelf.screen.shows("shows your request", from));
+    expect_line(session, "ls -la", std::nullopt);
+    clear_line(session);
+    session.finish();
+}
+
+TEST(TroubleshootingInShelf, ATooSmallTerminalKeepsTheConversationAndRefusesFollowUps)
+{
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {explanation_of("First reply."), explanation_of("Second reply.")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    converse(shelf, "writing fails", "First reply.");
+
+    session.resize(WindowSize{.rows = 8, .columns = 80});
+    ASSERT_TRUE(wait_for_pty_rows(session, 8));
+    shelf.screen.settle();
+    std::size_t from = session.shown().size();
+    submit(shelf, "still failing");
+    ASSERT_TRUE(shelf.screen.shows("Make the terminal larger to continue", from));
+    shelf.screen.settle();
+    expect_line(session, "still failing", std::nullopt);
+    clear_line(session);
+    EXPECT_EQ(provider.troubleshootings().size(), 1U);
+    // Never answered as a command; a command request is, as usual.
+    EXPECT_TRUE(provider.requests().empty());
+    provider.classification = ai::RequestKind::CommandAssistance;
+    from = session.shown().size();
+    submit(shelf, "list files");
+    ASSERT_TRUE(shelf.screen.shows("shows your request", from));
+    expect_line(session, "ls -la", std::nullopt);
+    clear_line(session);
+
+    session.resize(WindowSize{.rows = 24, .columns = 80});
+    shelf.screen.settle();
+    ASSERT_TRUE(wait_for_pty_rows(session, 14));
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    converse(shelf, "still failing", "Second reply.");
+    ASSERT_EQ(provider.troubleshootings().size(), 2U);
+    EXPECT_EQ(provider.troubleshootings()[1].earlier().size(), 1U);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(TroubleshootingInShelf, TheShelfSaysWhatWasLeftOutOrCouldNotBeOffered)
+{
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+    provider.explained = {
+        explanation_of("Run it.", "printf '\x1b[2J'"),
+        // Too large to be sent again.
+        explanation_of(std::string(ai::kMaxTurnBytes, 'e') + " END-OF-LONG"), explanation_of("Third reply.")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    const std::size_t start = session.shown().size();
+    converse(shelf, "why did it fail", "could not be offered");
+    EXPECT_NE(session.shown().find("history cannot be sent yet", start), std::string::npos);
+    EXPECT_EQ(session.shown().find("[2J'", start), std::string::npos) << "the rejected command is not shown";
+    const std::size_t from = session.shown().size();
+    submit(shelf, "and again");
+    // A long reply is shown from its start.
+    ASSERT_TRUE(shelf.screen.shows("eeeeeeee", from));
+    shelf.screen.settle(700ms);
+    EXPECT_EQ(session.shown().find("END-OF-LONG", from), std::string::npos);
+    converse(shelf, "once more", "Third reply.");
+    EXPECT_NE(session.shown().find("oldest messages were not sent", from), std::string::npos);
+    EXPECT_TRUE(provider.troubleshootings().back().earlier().empty());
+    EXPECT_FALSE(provider.troubleshootings().at(1).earlier().at(0).step.has_value());
     session.finish();
     EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }
