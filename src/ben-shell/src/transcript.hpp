@@ -56,6 +56,14 @@ struct Exchange
     Outcome outcome{};
 };
 
+// Whether the shelf's requests are part of a troubleshooting conversation now (TRB-20).
+enum class ConversationState
+{
+    None,
+    Active,
+    Ended,
+};
+
 class Transcript
 {
 public:
@@ -70,6 +78,16 @@ public:
     // Gives a pending request its outcome. False, and nothing changes, when `id` is not
     // pending: a reply that comes after a cancellation is ignored.
     bool resolve(std::uint64_t id, Outcome outcome);
+
+    // Set by the core, so the shelf says it and offers `End conversation`.
+    void set_conversation(ConversationState state)
+    {
+        conversation_ = state;
+    }
+    [[nodiscard]] ConversationState conversation() const
+    {
+        return conversation_;
+    }
 
     [[nodiscard]] const std::deque<Exchange>& exchanges() const
     {
@@ -86,6 +104,7 @@ private:
     std::size_t limit_;
     std::uint64_t next_id_ = 1;
     bool removed_earlier_ = false;
+    ConversationState conversation_ = ConversationState::None;
 };
 
 } // namespace ben::shell

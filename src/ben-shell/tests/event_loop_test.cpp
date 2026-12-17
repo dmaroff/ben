@@ -5951,4 +5951,149 @@ TEST(TroubleshootingInShelf, ACancelledRequestsLateReplyChangesNothing)
     EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }
 
+// Waits for the reply to `line`, and past the guard on a reply just arrived.
+void converse(AiShelf& shelf, std::string_view line, std::string_view reply)
+{
+    const std::size_t from = shelf.session.shown().size();
+    submit(shelf, line);
+    ASSERT_TRUE(shelf.screen.shows(reply, from)) << ::testing::PrintToString(shelf.session.shown().substr(from));
+    shelf.screen.settle(700ms);
+}
+
+// Places the selected step on the empty line.
+void approve_step(AiShelf& shelf)
+{
+    shelf.screen.press(kFocusKey);
+    shelf.screen.press("\r");
+    shelf.session.watch(800ms);
+}
+
+TEST(TroubleshootingInShelf, AStepWithACorrectionIsAFollowUpAndAModifiedStepIsClassified)
+{
+    for (const ShelfKeymap& keymap : kShelfKeymaps)
+    {
+        SCOPED_TRACE(keymap.name);
+        CommandProvider provider(listing_command());
+        provider.classification = ai::RequestKind::SessionTroubleshooting;
+        const std::unexpected failed(ai::ProviderError{.message = "the network is down"});
+        provider.explained = {
+            explanation_of("Check the space.", "echo step"), failed, explanation_of("So it is full.", "echo step"),
+            explanation_of("Third reply.")};
+        AiShelf shelf(provider, keymap.bashrc);
+        AskSession& session = shelf.session;
+        type_in(session, keymap, "");
+        if (keymap.command_mode)
+        {
+            session.type("i");
+        }
+        converse(shelf, "writing fails", "Check the space.");
+        approve_step(shelf);
+        expect_line(session, "echo step", std::nullopt);
+
+        // Failed, then asked again the same way: both unclassified.
+        session.type(" shows 100%");
+        ASSERT_TRUE(session.wait_for("shows 100%"));
+        std::size_t from = session.shown().size();
+        session.type(kAsk);
+        ASSERT_TRUE(shelf.screen.shows("the network is down", from));
+        shelf.screen.settle(700ms);
+        expect_line(session, "echo step shows 100%", std::nullopt);
+        from = session.shown().size();
+        session.type(kAsk);
+        ASSERT_TRUE(shelf.screen.shows("So it is full.", from));
+        shelf.screen.settle(700ms);
+        expect_line(session, "", std::nullopt);
+        EXPECT_EQ(provider.classifications().size(), 1U);
+        ASSERT_EQ(provider.troubleshootings().size(), 3U);
+        EXPECT_EQ(provider.troubleshootings()[2].line(), "echo step shows 100%");
+
+        // A step the user changed is an ordinary line.
+        approve_step(shelf);
+        session.type(
+            "\x7f"
+            "q and more");
+        ASSERT_TRUE(session.wait_for("and more"));
+        from = session.shown().size();
+        session.type(kAsk);
+        ASSERT_TRUE(shelf.screen.shows("Third reply.", from));
+        shelf.screen.settle(700ms);
+        EXPECT_EQ(provider.classifications().size(), 2U);
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+    }
+}
+
+TEST(TroubleshootingInShelf, ClosingKeepsTheConversationAndOnlyEndConversationEndsIt)
+{
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {explanation_of("First reply."), explanation_of("Fresh reply.")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    converse(shelf, "writing fails", "First reply.");
+    EXPECT_NE(session.shown().find("Conversation active"), std::string::npos);
+
+    // Enter with nothing chosen ends nothing, though the control is on the screen.
+    std::string drawn = shelf.screen.press(kFocusKey);
+    EXPECT_NE(drawn.find("End conversation"), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_NE(shelf.screen.press("\r").find("No command to place"), std::string::npos);
+    const std::size_t closed = session.shown().size();
+    shelf.screen.press("q");
+    ASSERT_TRUE(shelf.screen.shows("Conversation kept", closed));
+    drawn = shelf.screen.press(kFocusKey);
+    EXPECT_NE(drawn.find("Conversation active"), std::string::npos);
+    EXPECT_NE(drawn.find("First reply."), std::string::npos);
+
+    EXPECT_NE(shelf.screen.press("\t").find("Enter ends it"), std::string::npos);
+    drawn = shelf.screen.press("\r");
+    EXPECT_NE(drawn.find("Conversation ended"), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_NE(drawn.find("First reply."), std::string::npos) << "the transcript stays";
+    shelf.screen.press("\x1b");
+
+    converse(shelf, "another problem", "Fresh reply.");
+    EXPECT_FALSE(provider.classifications().at(1).conversation_active());
+    EXPECT_TRUE(provider.troubleshootings().at(1).earlier().empty());
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(TroubleshootingInShelf, EndingWithAFollowUpPendingCancelsItAndItsLateReplyChangesNothing)
+{
+    // Held, and deaf to the stop: each reply comes when released.
+    CommandProvider provider(listing_command(), true, Stops::Ignored);
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {
+        explanation_of("First reply."), explanation_of("LATE-REPLY", "rm late"), explanation_of("Fresh reply.")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    const std::size_t start = session.shown().size();
+    provider.release();
+    converse(shelf, "writing fails", "First reply.");
+
+    submit(shelf, "no space left");
+    ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", start));
+    shelf.screen.settle(700ms);
+    shelf.screen.press(kFocusKey);
+    shelf.screen.press("\t");
+    const std::string drawn = shelf.screen.press("\r");
+    EXPECT_NE(drawn.find("Conversation ended"), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_NE(drawn.find("Cancelled"), std::string::npos);
+    shelf.screen.press("\x1b");
+    expect_line(session, "no space left", std::nullopt);
+    clear_line(session);
+
+    // A new conversation, and only then the old request's reply.
+    converse(shelf, "another problem", "Thinking, please wait");
+    provider.release();
+    provider.release();
+    ASSERT_TRUE(shelf.screen.shows("Fresh reply.", start));
+    shelf.screen.settle(700ms);
+    EXPECT_EQ(session.shown().find("LATE-REPLY", start), std::string::npos);
+    EXPECT_EQ(session.shown().find("rm late", start), std::string::npos);
+    expect_line(session, "", std::nullopt);
+    EXPECT_TRUE(provider.troubleshootings().back().earlier().empty());
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
 } // namespace

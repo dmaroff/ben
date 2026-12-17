@@ -319,6 +319,10 @@ std::string Core::shelf_hint() const
     }
     // The most needed first: a narrow terminal cuts the end.
     const std::string_view between = shelf_appearance_.utf8 ? " · " : " - ";
+    if (shelf_selection_.selected() == kEndConversation)
+    {
+        return std::format("Enter ends it{0}Esc Bash{0}Tab next", between);
+    }
     return std::format(
         "Enter places{0}Esc Bash{0}{1}/{2} close{0}Tab next", between, shelf_options_.dismiss_key,
         ai_shortcut_key(shelf_options_.focus_shortcut).name);
@@ -435,6 +439,12 @@ std::expected<void, IoError> Core::shelf_key(ShelfKey key)
     {
         shelf_appearance_.focus = ShelfFocus::Bash;
         shelf_keys_->reset();
+        if (troubleshooting_.active())
+        {
+            note_when_closed_ = std::format(
+                "Conversation kept {} {} reopens it", shelf_appearance_.utf8 ? "\u00b7" : "-",
+                ai_shortcut_key(shelf_options_.focus_shortcut).name);
+        }
         return apply(shelf_->toggle(shelf_context()));
     }
     const std::optional<ShelfView> view = shelf_view();
@@ -501,6 +511,14 @@ std::expected<void, IoError> Core::ask_from_shelf()
 
 std::expected<void, IoError> Core::place_from_shelf()
 {
+    if (shelf_selection_.selected() == kEndConversation)
+    {
+        const std::optional<ShelfView> view = shelf_view();
+        if (view && shelf_->drawn() && shelf_selection_.visible(view->rows, transcript_scroll_, view->height))
+        {
+            return end_conversation();
+        }
+    }
     // Nothing is placed while a request is being answered: the line holds that request.
     if (pending_ask_)
     {
@@ -943,6 +961,15 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             {
                 return focused;
             }
+            // Only now is the row below the prompt bash's again.
+            if (note_when_closed_ && !shelf_->drawn())
+            {
+                if (std::expected<void, IoError> said = show_note(*std::exchange(note_when_closed_, std::nullopt));
+                    !said)
+                {
+                    return said;
+                }
+            }
         }
     }
     return {};
@@ -1279,6 +1306,7 @@ std::expected<void, IoError> Core::start_ask(const std::string& line, bool from_
         return show_status("The request failed: it could not be started.");
     }
     pending_ask_ = id;
+    classifying_ = true;
     ask_line_ = line;
     ask_shell_messages_ = shell_messages_;
     // Bash's handler has moved the cursor to the end of the line, and readline's redraw of
@@ -1300,6 +1328,7 @@ std::expected<void, IoError> Core::handle_classified(event::Classified classifie
             });
         return {};
     }
+    classifying_ = false;
     if (!classified.result)
     {
         // The line stays as the user typed it, nothing more is sent, and nothing is retried:
@@ -1563,6 +1592,7 @@ std::expected<void, IoError> Core::handle_troubleshooting_reply(event::Troublesh
         }
     }
     troubleshooting_.answered(std::move(turn));
+    transcript_.set_conversation(ConversationState::Active);
     record_request_end(end);
     ask_outcome_ = ask_outcome::Suggested{.suggestions = shown.commands};
     step_.reset();
@@ -1571,6 +1601,11 @@ std::expected<void, IoError> Core::handle_troubleshooting_reply(event::Troublesh
     if (proposes)
     {
         shelf_selection_.select({.exchange = pending.exchange, .index = 0});
+    }
+    else if (shelf_selection_.selected() == kEndConversation)
+    {
+        // A new reply: Enter must be a fresh choice.
+        shelf_selection_.clear();
     }
     reply_guard_until_ = readline::Clock::now() + kShelfEnterGuard;
     show_reply(pending.exchange);
@@ -1591,6 +1626,39 @@ std::expected<void, IoError> Core::handle_troubleshooting_reply(event::Troublesh
         }
     }
     return clear_request_line();
+}
+
+std::expected<void, IoError> Core::end_conversation()
+{
+    // A request not yet classified could become a follow-up, so it ends here too.
+    if (pending_ask_ && (troubleshoot_ || classifying_))
+    {
+        if (std::expected<void, IoError> cancelled = cancel_ask(); !cancelled)
+        {
+            return cancelled;
+        }
+    }
+    troubleshooting_.end();
+    step_.reset();
+    transcript_.set_conversation(ConversationState::Ended);
+    shelf_selection_.clear();
+    return apply(shelf_->refresh(shelf_context()));
+}
+
+std::expected<void, IoError> Core::show_note(std::string_view message)
+{
+    if (prompt_state_ != readline::PromptState::AtPrompt)
+    {
+        return {};
+    }
+    if (std::expected<void, IoError> finished = write_screen(typing_.finish() + indicator_.hide()); !finished)
+    {
+        return finished;
+    }
+    status_ = message;
+    status_follows_output_ = true;
+    status_lines_ = 1;
+    return write_screen(toast_.show(status_, screen_size(), readline::Clock::now(), kStatusLifetime, status_lines_));
 }
 
 std::expected<void, IoError> Core::clear_request_line()
@@ -1623,6 +1691,7 @@ std::expected<void, IoError> Core::cancel_ask()
     stopping_asks_.push_back(StoppingAsk{.id = *pending_ask_, .worker = std::move(ask_worker_)});
     stopping_asks_.back().worker.request_stop();
     pending_ask_.reset();
+    classifying_ = false;
     ask_outcome_ = ask_outcome::Cancelled{};
     record_request_end({.status = RequestEnd::Status::Cancelled});
     if (const std::optional<PendingTroubleshooting> cancelled = std::exchange(troubleshoot_, std::nullopt))

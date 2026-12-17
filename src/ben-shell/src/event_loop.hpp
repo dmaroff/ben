@@ -593,6 +593,11 @@ private:
     // (TRB-25); a failure leaves the conversation and the line (TRB-24). A reply for a
     // cancelled request only ends its worker: it changes nothing else.
     [[nodiscard]] std::expected<void, IoError> handle_troubleshooting_reply(event::Troubleshot reply);
+    // `End conversation`: cancels a request that is or may be a follow-up, then drops the
+    // turns (TRB-18). The transcript stays.
+    [[nodiscard]] std::expected<void, IoError> end_conversation();
+    // Shows `message` below the prompt without the bell.
+    [[nodiscard]] std::expected<void, IoError> show_note(std::string_view message);
     // Places the empty line over the answered request, only while it is unchanged.
     [[nodiscard]] std::expected<void, IoError> clear_request_line();
     // Why the shelf cannot be drawn and used now, or nothing where it can.
@@ -885,6 +890,10 @@ private:
         bool opened_shelf = false;
     };
     std::optional<PendingTroubleshooting> troubleshoot_;
+    // The pending request is still being classified.
+    bool classifying_ = false;
+    // To show once the shelf has left the screen.
+    std::optional<std::string> note_when_closed_;
     // The step Ben placed from the shelf, while the line may still be taken for it: a
     // correction after it is a follow-up (TRB-23). Lost as `owned_` is.
     std::optional<std::string> step_;

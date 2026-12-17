@@ -39,6 +39,8 @@ enum class RowStyle
     Description,
     // Thinking, an error, a cancellation or a notice.
     Status,
+    // `End conversation`.
+    Control,
 };
 
 struct TranscriptRow
@@ -61,6 +63,10 @@ struct CommandRef
     std::size_t index = 0;
     bool operator==(const CommandRef&) const = default;
 };
+
+// `End conversation`, selected and scrolled to like a command, after every exchange. Only Tab
+// and Shift+Tab select it, so Enter never ends a conversation the user did not choose to end.
+inline constexpr CommandRef kEndConversation{.exchange = UINT64_MAX, .index = 0};
 
 // Every row of the transcript in `width` columns, oldest first.
 [[nodiscard]] std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width, bool utf8);
@@ -142,6 +148,11 @@ public:
         selected_ = command;
     }
 
+    void clear()
+    {
+        selected_.reset();
+    }
+
     // Keeps the selection if it is in view, and otherwise selects the first command in view
     // of the newest exchange that has one there, if any.
     void show(const std::vector<TranscriptRow>& rows, const TranscriptScroll& scroll, std::size_t height);
@@ -176,7 +187,7 @@ inline constexpr std::size_t kShelfHeaderRows = 2;
 [[nodiscard]] std::string separator_row(std::size_t width, bool utf8, ShelfFocus focus, const SeparatorColors& colors);
 
 // The header below it, centred in `width` columns, in the same colour: the shelf's title, the
-// focus in words, so it is clear without colour, what the keys do, and a note when newer
+// focus in words, `state` where there is one, so it is clear without colour, what the keys do, and a note when newer
 // messages are below. `keys` is a list joined as the header is, the most needed first. Where
 // that is too wide, the note is shortened, then keys are left out from the end, then the title,
 // and what is left is cut before the note.
@@ -186,7 +197,8 @@ inline constexpr std::size_t kShelfHeaderRows = 2;
     ShelfFocus focus,
     std::string_view keys,
     bool newer_below,
-    const SeparatorColors& colors);
+    const SeparatorColors& colors,
+    std::string_view state = {});
 
 struct ShelfAppearance
 {

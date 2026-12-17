@@ -280,6 +280,17 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
             }
         }
     }
+    if (transcript.conversation() == ConversationState::Active)
+    {
+        exchange = kEndConversation.exchange;
+        line = 0;
+        command = kEndConversation.index;
+        for (std::string& wrapped : wrap_words("[ End conversation ]", inner))
+        {
+            add(margin, std::move(wrapped), RowStyle::Control);
+        }
+        command.reset();
+    }
     return rows;
 }
 
@@ -398,7 +409,7 @@ std::vector<CommandRows> command_rows(const std::vector<TranscriptRow>& rows)
         {
             commands.push_back({.command = command, .begin = index});
         }
-        if (row.style == RowStyle::Command)
+        if (row.style == RowStyle::Command || row.style == RowStyle::Control)
         {
             commands.back().command_end = index + 1;
         }
@@ -433,7 +444,8 @@ void CommandSelection::show(const std::vector<TranscriptRow>& rows, const Transc
     selected_.reset();
     for (const CommandRows& command : command_rows(rows))
     {
-        if (command.in_view(first, height) && (!selected_ || selected_->exchange != command.command.exchange))
+        if (command.command != kEndConversation && command.in_view(first, height) &&
+            (!selected_ || selected_->exchange != command.command.exchange))
         {
             selected_ = command.command;
         }
@@ -498,7 +510,7 @@ void CommandSelection::follow(
     for (const CommandRows& command : command_rows(rows))
     {
         // Scrolled down, the first in view; scrolled up, the last.
-        if (command.in_view(first, height) && (!down || !selected_))
+        if (command.command != kEndConversation && command.in_view(first, height) && (!down || !selected_))
         {
             selected_ = command.command;
         }
@@ -567,7 +579,8 @@ std::string header_row(
     ShelfFocus focus,
     std::string_view keys,
     bool newer_below,
-    const SeparatorColors& colors)
+    const SeparatorColors& colors,
+    std::string_view state)
 {
     const std::string_view between = utf8 ? " · " : " - ";
     std::vector<std::string_view> hints;
@@ -587,6 +600,11 @@ std::string header_row(
     {
         std::string text = titled ? "Ben AI shelf" + std::string(between) : std::string();
         text += focus == ShelfFocus::Bash ? "Bash focus" : "Shelf focus";
+        if (!state.empty())
+        {
+            text += between;
+            text += state;
+        }
         for (const std::string_view hint : hints)
         {
             text += between;
@@ -647,9 +665,12 @@ std::vector<std::string> render_shelf(
     scroll.settle(rows, view);
     const std::size_t first = scroll.first_row(rows, view);
     lines.push_back(separator_row(columns, appearance.utf8, appearance.focus, appearance.colors));
+    const std::string_view state = transcript.conversation() == ConversationState::Active  ? "Conversation active"
+                                   : transcript.conversation() == ConversationState::Ended ? "Conversation ended"
+                                                                                           : "";
     lines.push_back(header_row(
-        columns, appearance.utf8, appearance.focus, appearance.keys, scroll.newer_below(rows, view),
-        appearance.colors));
+        columns, appearance.utf8, appearance.focus, appearance.keys, scroll.newer_below(rows, view), appearance.colors,
+        state));
     for (std::size_t index = first; index < rows.size() && lines.size() < height; ++index)
     {
         const TranscriptRow& row = rows[index];
@@ -665,6 +686,9 @@ std::vector<std::string> render_shelf(
             case RowStyle::Description:
             case RowStyle::Status:
                 line += "\x1b[2m" + row.text + "\x1b[0m";
+                break;
+            case RowStyle::Control:
+                line += (selected ? "\x1b[7m" : "\x1b[2m") + row.text + "\x1b[0m";
                 break;
             case RowStyle::Request:
             case RowStyle::Reply:
