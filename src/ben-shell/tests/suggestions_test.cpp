@@ -1,10 +1,11 @@
-// Each command of a reply is checked as a `CommandLine` before it may be offered (AIR-6,
+// The command of a reply is checked as a `CommandLine` before it may be offered (AIR-6,
 // TEST-42). Nothing is placed or run here.
 
 #include "suggestions.hpp"
 
 #include <gtest/gtest.h>
 
+#include <expected>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,10 +18,9 @@ namespace
 using ben::ai::command_reply::Success;
 using ben::shell::CommandLine;
 using ben::shell::CommandLineError;
-using ben::shell::first_rejection;
 using ben::shell::has_execution_key;
 using ben::shell::is_execution_key;
-using ben::shell::placeable_suggestions;
+using ben::shell::placeable_suggestion;
 using ben::shell::rejection_reason;
 using ben::shell::Suggestion;
 using ben::shell::without_execution_keys;
@@ -30,68 +30,28 @@ Suggestion suggestion(const std::string& command, const std::string& description
     return Suggestion{.command = CommandLine::create(command).value(), .description = description};
 }
 
-TEST(PlaceableSuggestions, KeepsCommandsThatPassInTheirOrder)
+Success success_with(std::string command, std::string description)
 {
-    const Success success{
-        .commands =
-            {
-                {.command = "ls -lS", .description = "List files, largest first"},
-                {.command = "du -sh -- * | sort -h", .description = "Sizes, smallest first"},
-            },
-    };
-    EXPECT_EQ(
-        placeable_suggestions(success), (std::vector<Suggestion>{
-                                            suggestion("ls -lS", "List files, largest first"),
-                                            suggestion("du -sh -- * | sort -h", "Sizes, smallest first"),
-                                        }));
+    return Success{.suggestion = {.command = std::move(command), .description = std::move(description)}};
 }
 
-TEST(PlaceableSuggestions, ACommandThatFailsIsDroppedAndDoesNotCount)
+TEST(PlaceableSuggestions, ACommandThatPassesIsKeptWithItsDescription)
 {
-    const Success success{
-        .commands =
-            {
-                // A line break would submit the line: never offered.
-                {.command = "ls\nrm -rf ~", .description = "Two lines"},
-                {.command = "pwd", .description = "Show the directory"},
-                // An escape sequence would change what is shown.
-                {.command = "echo \x1b[2Jhi", .description = "Escape"},
-                // Not UTF-8.
-                {.command = "echo \xff", .description = "Bad bytes"},
-                // Longer than a command line may be.
-                {.command = "echo " + std::string(ben::shell::kMaxCommandLineBytes, 'x'), .description = "Long"},
-                {.command = "date", .description = "Show the date"},
-            },
-    };
-    EXPECT_EQ(
-        placeable_suggestions(success), (std::vector<Suggestion>{
-                                            suggestion("pwd", "Show the directory"),
-                                            suggestion("date", "Show the date"),
-                                        }));
+    const auto placeable = placeable_suggestion(success_with("du -sh -- * | sort -h", "Sizes, smallest first"));
+    ASSERT_TRUE(placeable);
+    EXPECT_EQ(*placeable, suggestion("du -sh -- * | sort -h", "Sizes, smallest first"));
 }
 
-TEST(PlaceableSuggestions, NoneLeftWhenEveryCommandFails)
+// Why it could not be placed (CMD-6). A line break would submit the line, and an escape
+// sequence would change what is shown: neither is ever offered.
+TEST(PlaceableSuggestions, ACommandThatFailsGivesWhy)
 {
-    const Success success{.commands = {{.command = "a\tb\x07", .description = "Bell"}}};
-    EXPECT_TRUE(placeable_suggestions(success).empty());
-}
-
-// Why none could be placed (CMD-6): the first rejection, in Ben's own short words.
-TEST(PlaceableSuggestions, TheFirstRejectionIsKept)
-{
-    const Success success{
-        .commands =
-            {
-                {.command = "pwd", .description = "Passes"},
-                {.command = "echo \xff", .description = "Bad bytes"},
-                {.command = "ls\nrm", .description = "Two lines"},
-            },
-    };
-    EXPECT_EQ(
-        first_rejection(success),
-        std::optional<CommandLineError>(ben::shell::command_line_error::InvalidUtf8{.offset = 5}));
-    EXPECT_EQ(first_rejection(Success{.commands = {{.command = "pwd", .description = "Passes"}}}), std::nullopt);
-    EXPECT_EQ(first_rejection(Success{}), std::nullopt);
+    EXPECT_FALSE(placeable_suggestion(success_with("ls\nrm -rf ~", "Two lines")));
+    EXPECT_FALSE(placeable_suggestion(success_with("echo \x1b[2Jhi", "Escape")));
+    EXPECT_FALSE(placeable_suggestion(success_with("echo " + std::string(ben::shell::kMaxCommandLineBytes, 'x'), "L")));
+    const auto invalid = placeable_suggestion(success_with("echo \xff", "Bad bytes"));
+    ASSERT_FALSE(invalid);
+    EXPECT_EQ(invalid.error(), CommandLineError(ben::shell::command_line_error::InvalidUtf8{.offset = 5}));
 }
 
 TEST(PlaceableSuggestions, EachRejectionHasAShortReasonThatNeverQuotesTheCommand)
@@ -130,7 +90,6 @@ namespace
 
 using ben::shell::Charset;
 using ben::shell::cycle_direction;
-using ben::shell::cycled;
 using ben::shell::CycleDirection;
 using ben::shell::indicator_text;
 using ben::shell::only_cursor_movement;
@@ -146,19 +105,6 @@ TEST(SuggestionMode, OnlyCtrlUpAndCtrlDownAloneInTheirReadCycle)
     {
         EXPECT_EQ(cycle_direction(other), std::nullopt) << ::testing::PrintToString(other);
     }
-}
-
-TEST(SuggestionMode, CyclingWrapsAtBothEnds)
-{
-    EXPECT_EQ(cycled(0, 3, CycleDirection::Next), 1U);
-    EXPECT_EQ(cycled(1, 3, CycleDirection::Next), 2U);
-    EXPECT_EQ(cycled(2, 3, CycleDirection::Next), 0U) << "the last to the first";
-    EXPECT_EQ(cycled(0, 3, CycleDirection::Previous), 2U) << "the first to the last";
-    EXPECT_EQ(cycled(2, 3, CycleDirection::Previous), 1U);
-    EXPECT_EQ(cycled(0, 2, CycleDirection::Next), 1U);
-    EXPECT_EQ(cycled(1, 2, CycleDirection::Next), 0U);
-    EXPECT_EQ(cycled(0, 1, CycleDirection::Next), 0U);
-    EXPECT_EQ(cycled(0, 1, CycleDirection::Previous), 0U);
 }
 
 TEST(SuggestionMode, CursorMovementIsKnownByItsKeysInEachMode)
@@ -191,13 +137,12 @@ TEST(SuggestionMode, CursorMovementIsKnownByItsKeysInEachMode)
     }
 }
 
-TEST(SuggestionMode, TheIndicatorCountsFromOneAndHintsAtCyclingWhenThereIsMore)
+TEST(SuggestionMode, TheLineBeneathACommandNamesTheConfiguredShortcut)
 {
-    EXPECT_EQ(indicator_text(0, 3, Charset::Utf8), "Suggestion 1 of 3 · Ctrl+↑/↓ to cycle");
-    EXPECT_EQ(indicator_text(2, 3, Charset::Utf8), "Suggestion 3 of 3 · Ctrl+↑/↓ to cycle");
-    EXPECT_EQ(indicator_text(1, 2, Charset::Ascii), "Suggestion 2 of 2 - Ctrl+Up/Down to cycle");
-    EXPECT_EQ(indicator_text(0, 1, Charset::Utf8), "Suggestion 1 of 1");
-    EXPECT_EQ(indicator_text(0, 1, Charset::Ascii), "Suggestion 1 of 1");
+    EXPECT_EQ(indicator_text("Ctrl+]", Charset::Utf8), "Ctrl+] shows your request · or add a correction, then Ctrl+]");
+    EXPECT_EQ(
+        indicator_text("Ctrl+Space", Charset::Ascii),
+        "Ctrl+Space shows your request - or add a correction, then Ctrl+Space");
 }
 
 } // namespace

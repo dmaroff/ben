@@ -1,6 +1,7 @@
 #include "toast.hpp"
 
 #include "prohibited_characters.hpp"
+#include "transcript_view.hpp"
 #include "utf8.hpp"
 
 #include <algorithm>
@@ -40,6 +41,21 @@ constexpr std::string_view kDefaultForeground = "\x1b[39m";
 // The toast's colour at each step of the fade: greys of the 256-colour palette, from light
 // to dark.
 constexpr std::array<int, 5> kShades = {250, 247, 244, 241, 238};
+
+// Makes sure there are `rows` rows below the cursor, as `kMakeRoom` does for one.
+std::string make_room(std::size_t rows)
+{
+    std::string bytes;
+    for (std::size_t row = 0; row < rows; ++row)
+    {
+        bytes += "\033D";
+    }
+    for (std::size_t row = 0; row < rows; ++row)
+    {
+        bytes += "\033M";
+    }
+    return bytes;
+}
 
 // The columns before the message, so it lines up with the prompt's text after Ben's mark.
 constexpr std::string_view kIndent = "  ";
@@ -81,24 +97,44 @@ std::string Toast::show(
     std::string_view message,
     WindowSize size,
     readline::Clock::time_point now,
-    readline::Clock::duration lifetime)
+    readline::Clock::duration lifetime,
+    std::size_t max_lines)
 {
     // A row for the prompt and one for the toast, and room for some of the message without
     // touching the last column, which could wrap.
     const std::size_t columns = size.columns > 0 ? size.columns - 1u : 0u;
-    const std::string text = safe_text(message, columns > kIndent.size() ? columns - kIndent.size() : 0);
-    if (size.rows < 2 || text.empty() || !shade_at(readline::Clock::duration::zero(), lifetime))
+    const std::size_t width = columns > kIndent.size() ? columns - kIndent.size() : 0;
+    const std::size_t rows = size.rows > 0 ? std::min<std::size_t>(max_lines, size.rows - 1u) : 0;
+    std::vector<std::string> lines;
+    if (rows > 1 && width > 0)
+    {
+        std::string flat(message);
+        std::ranges::replace(flat, '\n', ' ');
+        lines = wrap_words(safe_text(flat, std::string::npos), width);
+        lines.resize(std::min(lines.size(), rows));
+    }
+    else if (rows == 1)
+    {
+        lines.push_back(safe_text(message, width));
+    }
+    if (lines.empty() || lines.front().empty() || !shade_at(readline::Clock::duration::zero(), lifetime))
     {
         return dismiss();
     }
+    // A toast with more rows leaves none behind.
+    const std::string removed = shown_ && shown_->lines.size() > lines.size() ? dismiss() : std::string();
+    for (std::string& line : lines)
+    {
+        line.insert(0, kIndent);
+    }
     shown_ = Shown{
-        .text = std::string(kIndent) + text,
+        .lines = std::move(lines),
         .size = size,
         .start = now,
         .lifetime = lifetime,
         .shade = 0,
     };
-    return draw();
+    return removed + draw();
 }
 
 std::optional<readline::Clock::time_point> Toast::deadline() const
@@ -135,9 +171,24 @@ std::string Toast::dismiss()
     {
         return {};
     }
+    const std::size_t rows = shown_->lines.size();
     shown_.reset();
-    return std::string(kMakeRoom) + std::string(kToRowBelow) +
-           std::string(rows_below_reserved_ ? kClearRow : kClearBelow) + std::string(kRestoreCursor);
+    std::string bytes = make_room(rows) + std::string(kToRowBelow);
+    if (rows_below_reserved_)
+    {
+        // Only the toast's own rows: those further down are the shelf's.
+        bytes += kClearRow;
+        for (std::size_t row = 1; row < rows; ++row)
+        {
+            bytes += "\033D\r";
+            bytes += kClearRow;
+        }
+    }
+    else
+    {
+        bytes += kClearBelow;
+    }
+    return bytes + std::string(kRestoreCursor);
 }
 
 std::optional<std::size_t> Toast::shade_at(readline::Clock::duration elapsed, readline::Clock::duration lifetime)
@@ -186,9 +237,17 @@ std::string LineBelow::hide()
 
 std::string Toast::draw() const
 {
-    return std::format(
-        "{}{}{}\x1b[38;5;{}m{}{}{}", kMakeRoom, kToRowBelow, kClearRow, kShades.at(shown_->shade), shown_->text,
-        kDefaultForeground, kRestoreCursor);
+    std::string bytes = make_room(shown_->lines.size()) + std::string(kToRowBelow);
+    for (std::size_t row = 0; row < shown_->lines.size(); ++row)
+    {
+        if (row > 0)
+        {
+            bytes += "\033D\r";
+        }
+        bytes += std::format(
+            "{}\x1b[38;5;{}m{}{}", kClearRow, kShades.at(shown_->shade), shown_->lines[row], kDefaultForeground);
+    }
+    return bytes + std::string(kRestoreCursor);
 }
 
 std::optional<std::string> TypingEffect::start(

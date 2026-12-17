@@ -1202,12 +1202,15 @@ private:
     mutable int stopped_ = 0;
 };
 
-// A successful reply with `commands`, each a command and its description.
-ai::CommandReplyResult commands_reply(std::vector<ai::CommandSuggestion> commands)
+// A successful reply with `command` and its description.
+ai::CommandReplyResult command_reply_of(std::string command, std::string description)
 {
     return ai::CommandReply{
         .source = ai::reply_source::LocalStandIn{},
-        .outcome = ai::command_reply::Success{.commands = std::move(commands)},
+        .outcome =
+            ai::command_reply::Success{
+                .suggestion = {.command = std::move(command), .description = std::move(description)},
+            },
     };
 }
 
@@ -1317,9 +1320,7 @@ void acknowledge_placement(LiveCore& core, std::string_view line, std::string_vi
 
 TEST(AskCore, TheConfirmedLineIsSentUnchangedWithTheFingerprintAndTheShortcutNeverReachesBash)
 {
-    const CommandProvider provider(commands_reply(
-        {{.command = "ls -lt", .description = "Newest first"},
-         {.command = "printf '\x1b[2J'", .description = "Not placeable: an escape character"}}));
+    const CommandProvider provider(command_reply_of("ls -lt", "Newest first"));
     LiveCore core(&provider);
     // Text, the shortcut, and keys after it, in one read.
     ask(core, 1, "list files\0held\r"s, "list files");
@@ -1336,7 +1337,7 @@ TEST(AskCore, TheConfirmedLineIsSentUnchangedWithTheFingerprintAndTheShortcutNev
     // The shortcut's sequence, then the replace key that makes bash take the placement.
     EXPECT_EQ(sent, "list files\x18\x06\x18\x02z") << ::testing::PrintToString(sent);
     EXPECT_NE(core.answers().find(" focus 1\n"), std::string::npos);
-    // Only the placeable command is kept, and the first is placed, never executed.
+    // The command is placed, never executed.
     EXPECT_EQ(
         core.ask_outcome(),
         std::optional<AskOutcome>(ask_outcome::Suggested{.suggestions = {suggestion("ls -lt", "Newest first")}}));
@@ -1348,7 +1349,7 @@ TEST(AskCore, TheConfirmedLineIsSentUnchangedWithTheFingerprintAndTheShortcutNev
 
 TEST(AskCore, KeysTypedWhileTheRequestIsPendingAreDiscardedEnterIncluded)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    const CommandProvider provider(command_reply_of("ls", "List"), true);
     LiveCore core(&provider);
     ask(core, 1, "ls\0"s, "ls");
     ASSERT_TRUE(provider.wait_for_requests(1));
@@ -1376,7 +1377,7 @@ TEST(AskCore, KeysTypedWhileTheRequestIsPendingAreDiscardedEnterIncluded)
 
 TEST(AskCore, ALineThatCannotBeSentRingsTheBellAndSendsNothing)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    const CommandProvider provider(command_reply_of("ls", "List"));
     // An exactly empty line starts recall instead (ASK-4, AIH-5).
     const std::pair<std::string, RequestLineError> lines[] = {
         {"   ", RequestLineError::Blank},
@@ -1415,18 +1416,15 @@ TEST(AskCore, NothingToPlaceRingsTheBellAndTheLineStays)
              .outcome = ai::command_reply::Unable{.reason = "Which \x1b[2Jdirectory?\r\n"}},
          ask_outcome::Unable{.reason = "Which \x1b[2Jdirectory?\r\n"},
          "No command suggested: Which [2Jdirectory?\033[39m"},
-        // Every command fails `CommandLine`: the request is kept as it was (AIR-6).
-        {commands_reply(
-             {{.command = "ls\nrm -rf ~", .description = "Two lines"},
-              {.command = std::string(5000, 'x'), .description = "Too long"}}),
-         ask_outcome::Suggested{.suggestions = {}},
-         "No suggested command could be placed: the first is split over several lines."},
-        // One command: the reason, in Ben's words, never the command or its description (CMD-6).
-        {commands_reply({{.command = "printf 'secret\x1b[2J'", .description = "Clears \x1b[2Jthe screen"}}),
+        // A command that fails `CommandLine`: the request is kept as it was (AIR-6).
+        {command_reply_of("ls\nrm -rf ~", "Two lines"), ask_outcome::Suggested{.suggestions = {}},
+         "No suggested command could be placed: it is split over several lines."},
+        {command_reply_of(std::string(5000, 'x'), "Too long"), ask_outcome::Suggested{.suggestions = {}},
+         "No suggested command could be placed: it is too long for the command line."},
+        // The reason, in Ben's words, never the command or its description (CMD-6).
+        {command_reply_of("printf 'secret\x1b[2J'", "Clears \x1b[2Jthe screen"),
          ask_outcome::Suggested{.suggestions = {}},
          "No suggested command could be placed: it contains a control character."},
-        // A reply without commands has no reason to give.
-        {commands_reply({}), ask_outcome::Suggested{.suggestions = {}}, "No suggested command could be placed."},
     };
     for (const Case& test : cases)
     {
@@ -1450,7 +1448,7 @@ TEST(AskCore, NothingToPlaceRingsTheBellAndTheLineStays)
 
 TEST(AskCore, AConflictIsRecordedAndTheShortcutThenReachesBashUnchanged)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    const CommandProvider provider(command_reply_of("ls", "List"));
     LiveCore core(&provider);
     core.push(output("$ ", {core.message("ask-conflict"), core.message("prompt")}));
     core.type("a\0b"s);
@@ -1467,7 +1465,7 @@ TEST(AskCore, EachSupportedShortcutIsTheShortcutOnlyWhenConfigured)
     for (const AiShortcutKey& key : kAiShortcuts)
     {
         SCOPED_TRACE(key.name);
-        const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+        const CommandProvider provider(command_reply_of("ls", "List"));
         LiveCore core(&provider, nullptr, {}, key.shortcut);
         ask(core, 1, "list files" + std::string(key.bytes), "list files");
         ASSERT_TRUE(provider.wait_for_requests(1));
@@ -1499,14 +1497,12 @@ void ask_and_wait(LiveCore& core, const CommandProvider& provider, int id, std::
     ASSERT_TRUE(core.wait_for(kThinkingText, before)) << core.shown();
 }
 
-// AIH-1, AIH-2: the request exactly as submitted, its provider and model, and every command
-// of the reply in order, with whether it could be placed; AI text is stored without the
+// AIH-1, AIH-2: the request exactly as submitted, its provider and model, and the command of
+// the reply, with whether it could be placed; AI text is stored without the
 // characters that could move the cursor.
 TEST(AskCore, ARequestAndItsSuggestionsAreRecordedInAiHistory)
 {
-    const CommandProvider provider(commands_reply(
-        {{.command = "ls -lt", .description = "Newest first"},
-         {.command = "printf '\x1b[2J'", .description = "Not \x1b[2Jplaceable"}}));
+    const CommandProvider provider(command_reply_of("ls -lt", "Newest \x1b[2Jfirst"));
     LiveCore core(&provider);
     ask(core, 1, "list  files\0"s, "list  files");
     ASSERT_TRUE(provider.wait_for_requests(1));
@@ -1515,17 +1511,16 @@ TEST(AskCore, ARequestAndItsSuggestionsAreRecordedInAiHistory)
     core.finish();
 
     EXPECT_EQ(
-        core.recorded(),
-        (std::vector<RecordedRequest>{{
-            .request = "list  files",
-            .status = "Succeeded",
-            .provider = "Local",
-            .model = "stand-in",
-            .error_message = std::nullopt,
-            .text = "",
-            .suggestions = {{"ls -lt", "Newest first", true}, {"printf '�[2J'", "Not �[2Jplaceable", false}},
-            .classification = "CommandAssistance",
-        }}));
+        core.recorded(), (std::vector<RecordedRequest>{{
+                             .request = "list  files",
+                             .status = "Succeeded",
+                             .provider = "Local",
+                             .model = "stand-in",
+                             .error_message = std::nullopt,
+                             .text = "",
+                             .suggestions = {{"ls -lt", "Newest �[2Jfirst", true}},
+                             .classification = "CommandAssistance",
+                         }}));
 }
 
 // AIH-1, AIH-3: failed and unable requests are kept, with Ben's own message for a failure.
@@ -1557,7 +1552,7 @@ TEST(AskCore, FailedAndUnableRequestsAreRecorded)
           .text = "Which �[2Jdirectory?",
           .suggestions = {},
           .classification = "CommandAssistance"}},
-        {commands_reply({{.command = "ls\nrm", .description = "Two lines"}}),
+        {command_reply_of("ls\nrm", "Two lines"),
          {.request = "list files",
           .status = "Failed",
           .provider = "Local",
@@ -1581,7 +1576,7 @@ TEST(AskCore, FailedAndUnableRequestsAreRecorded)
 
 TEST(AskCore, ACancelledRequestIsRecordedAndARefusedLineIsNot)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    const CommandProvider provider(command_reply_of("ls", "List"), true);
     LiveCore core(&provider);
     ask_and_wait(core, provider, 1, "show me the largest files");
     core.type("\x1b");
@@ -1611,7 +1606,7 @@ TEST(AskCore, EachRequestIsClassifiedFirstWithOnlyTheLineAndThenAnswered)
     };
     for (const auto& [kind, stored] : kinds)
     {
-        CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+        CommandProvider provider(command_reply_of("ls -lt", "Newest first"));
         provider.classification = kind;
         LiveCore core(&provider);
         ask(core, 1, "why  did it fail?\0"s, "why  did it fail?");
@@ -1634,7 +1629,7 @@ TEST(AskCore, EachRequestIsClassifiedFirstWithOnlyTheLineAndThenAnswered)
 // is recorded as failed with Ben's message. The AI shortcut asks again.
 TEST(AskCore, AClassificationFailureKeepsTheLineAndOnlyTheShortcutAsksAgain)
 {
-    CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    CommandProvider provider(command_reply_of("ls", "List"));
     provider.classification = std::unexpected(ai::ProviderError{.message = "Anthropic declined to answer"});
     LiveCore core(&provider);
     ask(core, 1, "list files\0"s, "list files");
@@ -1674,7 +1669,7 @@ TEST(AskCore, AClassificationFailureKeepsTheLineAndOnlyTheShortcutAsksAgain)
 // late classification is ignored.
 TEST(AskCore, EscapeCancelsAClassificationAndItsLateResultIsIgnored)
 {
-    CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    CommandProvider provider(command_reply_of("ls", "List"));
     provider.hold_classification = true;
     LiveCore core(&provider);
     const std::size_t before = core.shown().size();
@@ -1700,7 +1695,7 @@ TEST(AskCore, EscapeCancelsAClassificationAndItsLateResultIsIgnored)
 // meanwhile are discarded.
 TEST(AskCore, KeysAreDiscardedFromTheClassificationThroughTheAnswer)
 {
-    CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    CommandProvider provider(command_reply_of("ls", "List"));
     provider.hold_classification = true;
     LiveCore core(&provider);
     const std::size_t before = core.shown().size();
@@ -1723,7 +1718,7 @@ TEST(AskCore, KeysAreDiscardedFromTheClassificationThroughTheAnswer)
 
 TEST(AskCore, TheThinkingLineIsShownWhilePendingAndRemovedWhenTheReplyComes)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true);
+    const CommandProvider provider(command_reply_of("ls -lS", "Largest first"), true);
     LiveCore core(&provider);
     ask_and_wait(core, provider, 1, "show me the largest files");
     const std::size_t shown_at = core.shown().rfind(kThinkingText);
@@ -1767,7 +1762,7 @@ TEST(AskCore, AnErrorOrATimeoutRemovesTheThinkingLineAndRingsTheBell)
 
 TEST(AskCore, EscapeCancelsAtOnceStopsTheRequestAndKeysReachBashAgain)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true);
+    const CommandProvider provider(command_reply_of("ls -lS", "Largest first"), true);
     LiveCore core(&provider);
     ask_and_wait(core, provider, 1, "show me the largest files");
     const std::size_t shown_at = core.shown().size();
@@ -1786,8 +1781,7 @@ TEST(AskCore, EscapeCancelsAtOnceStopsTheRequestAndKeysReachBashAgain)
 TEST(AskCore, ALateReplyAfterCancellingIsIgnored)
 {
     // The provider cannot be interrupted: its reply comes after the cancel.
-    const CommandProvider provider(
-        commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true, Stops::Ignored);
+    const CommandProvider provider(command_reply_of("ls -lS", "Largest first"), true, Stops::Ignored);
     LiveCore core(&provider);
     ask_and_wait(core, provider, 1, "show me the largest files");
     core.type("\x1b");
@@ -1807,8 +1801,7 @@ TEST(AskCore, ALateReplyAfterCancellingIsIgnored)
 
 TEST(AskCore, ANewRequestStartsAtOnceWhileACancelledOneIsStillEnding)
 {
-    const CommandProvider provider(
-        commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true, Stops::Ignored);
+    const CommandProvider provider(command_reply_of("ls -lS", "Largest first"), true, Stops::Ignored);
     LiveCore core(&provider);
     ask_and_wait(core, provider, 1, "show me the largest files");
     core.type("\x1b");
@@ -1835,7 +1828,7 @@ TEST(AskCore, ANewRequestStartsAtOnceWhileACancelledOneIsStillEnding)
 
 TEST(AskCore, RepeatedCancellingLeavesTheShortcutWorkingAndRingsNoBell)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true);
+    const CommandProvider provider(command_reply_of("ls -lS", "Largest first"), true);
     LiveCore core(&provider);
     for (int id = 1; id <= 3; ++id)
     {
@@ -1862,7 +1855,7 @@ TEST(AskCore, RepeatedCancellingLeavesTheShortcutWorkingAndRingsNoBell)
 
 TEST(AskCore, WhicheverOfEscapeAndTheReplyComesFirstDecides)
 {
-    const ai::CommandReplyResult reply = commands_reply({{.command = "ls -lS", .description = "Largest first"}});
+    const ai::CommandReplyResult reply = command_reply_of("ls -lS", "Largest first");
     for (const bool reply_first : {true, false})
     {
         // The provider's own reply is held back; the test queues one for the request instead.
@@ -1905,7 +1898,7 @@ TEST(AskCore, EscapeRacingARealReplyHasOneConsistentOutcome)
     // The reply comes at once, on the worker thread, while Escape follows the confirmation.
     for (int round = 0; round < 25; ++round)
     {
-        const CommandProvider provider(commands_reply({{.command = "ls -lS", .description = "Largest first"}}));
+        const CommandProvider provider(command_reply_of("ls -lS", "Largest first"));
         LiveCore core(&provider);
         ask(core, 1, "list files\0"s, "list files");
         core.type("\x1b");
@@ -1945,7 +1938,7 @@ TEST(AskCore, EscapeRacingARealReplyHasOneConsistentOutcome)
 
 TEST(AskCore, EscapeWhileBashConfirmsCancelsBeforeAnythingIsSent)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    const CommandProvider provider(command_reply_of("ls", "List"));
     LiveCore core(&provider);
     // Escape is held with the keys after the shortcut, until bash confirms.
     ask(core, 1, "list files\0\x1b"s, "list files");
@@ -1960,7 +1953,7 @@ TEST(AskCore, EscapeWhileBashConfirmsCancelsBeforeAnythingIsSent)
 
 TEST(AskCore, KeySequencesAndPastesWhilePendingAreDiscardedWithoutCancelling)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    const CommandProvider provider(command_reply_of("ls", "List"), true);
     LiveCore core(&provider);
     ask_and_wait(core, provider, 1, "list files");
     // An arrow, Alt+F, and Escape inside a paste: none of them is a lone Escape.
@@ -1983,7 +1976,7 @@ TEST(AskCore, KeySequencesAndPastesWhilePendingAreDiscardedWithoutCancelling)
 
 TEST(AskCore, BashOutputWhilePendingIsShownWithTheThinkingLineBelowIt)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    const CommandProvider provider(command_reply_of("ls", "List"), true);
     LiveCore core(&provider);
     ask_and_wait(core, provider, 1, "list files");
     const std::size_t before = core.shown().size();
@@ -2004,7 +1997,7 @@ TEST(AskCore, BashOutputWhilePendingIsShownWithTheThinkingLineBelowIt)
 
 TEST(AskCore, AResizeDrawsTheThinkingLineAgainAtTheNewWidth)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}), true);
+    const CommandProvider provider(command_reply_of("ls", "List"), true);
     LiveCore core(&provider);
     ask_and_wait(core, provider, 1, "list files");
     std::size_t before = core.shown().size();
@@ -2045,7 +2038,7 @@ void ask_and_place(LiveCore& core, const CommandProvider& provider, int id = 1)
 
 TEST(AskCore, UpAndDownAfterAPlacementAreBashsOwn)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    const CommandProvider provider(command_reply_of("ls -lt", "Newest first"));
     LiveCore core(&provider);
     ask_and_place(core, provider);
     // Up and Down, in normal and application-cursor form: forwarded as they are (SUG-10).
@@ -2060,7 +2053,7 @@ TEST(AskCore, UpAndDownAfterAPlacementAreBashsOwn)
 
 TEST(AskCore, ABashToggleAsksNothingAndTheKeysHeldMeanwhileFollowIt)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    const CommandProvider provider(command_reply_of("ls -lt", "Newest first"));
     LiveCore core(&provider);
     ask_and_place(core, provider);
     // The shortcut, and keys typed before bash answers: held.
@@ -2088,7 +2081,7 @@ TEST(AskCore, ABashToggleAsksNothingAndTheKeysHeldMeanwhileFollowIt)
 
 TEST(AskCore, AHeldPasteIsStillAPasteAfterTheToggle)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    const CommandProvider provider(command_reply_of("ls -lt", "Newest first"));
     LiveCore core(&provider);
     ask_and_place(core, provider);
     // A paste starts behind the shortcut, and holds the shortcut's byte: once given back, the
@@ -2106,7 +2099,7 @@ TEST(AskCore, AHeldPasteIsStillAPasteAfterTheToggle)
 // and never runs it. Other held keys, and Enter inside a paste, follow the toggle as typed.
 TEST(AskCore, EnterHeldBehindTheShortcutNeverRunsARestoredCommand)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    const CommandProvider provider(command_reply_of("ls -lt", "Newest first"));
     LiveCore core(&provider);
     ask_and_place(core, provider);
     // To the question, nothing held.
@@ -2136,7 +2129,7 @@ TEST(AskCore, EnterHeldBehindTheShortcutNeverRunsARestoredCommand)
 
 TEST(AskCore, EnterInsideAHeldPasteStaysAndOverTheQuestionIsKept)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    const CommandProvider provider(command_reply_of("ls -lt", "Newest first"));
     LiveCore core(&provider);
     ask_and_place(core, provider);
     core.type("\0"s);
@@ -2159,7 +2152,7 @@ TEST(AskCore, EnterInsideAHeldPasteStaysAndOverTheQuestionIsKept)
 
 TEST(AskCore, TheShortcutCancelsAPendingRequestLikeEscape)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lS", .description = "Largest first"}}), true);
+    const CommandProvider provider(command_reply_of("ls -lS", "Largest first"), true);
     LiveCore core(&provider);
     ask_and_wait(core, provider, 1, "show me the largest files");
     const std::size_t shown_at = core.shown().size();
@@ -2177,7 +2170,7 @@ TEST(AskCore, TheShortcutCancelsAPendingRequestLikeEscape)
 
 TEST(AskCore, TheShortcutAgainWhileBashConfirmsCancelsBeforeAnythingIsSent)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    const CommandProvider provider(command_reply_of("ls", "List"));
     LiveCore core(&provider);
     ask(core, 1, "list files\0\0"s, "list files");
     core.push(event::OutputClosed{});
@@ -2222,7 +2215,7 @@ Snapshots snapshots_until(LiveCore& core, std::string_view text, std::size_t fro
 
 TEST(AskCore, ThePlacedCommandsRedrawIsTypedOutWithReadlinesOwnBytes)
 {
-    const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+    const CommandProvider provider(command_reply_of(std::string(kLongCommand), "Big"));
     LiveCore core(&provider);
     ask(core, 1, "list big files\0"s, "list big files");
     const std::optional<PlaceCommand> place = wait_for_place(core);
@@ -2263,7 +2256,7 @@ TEST(AskCore, TheInsertDelayPacesTheTypingAndZeroShowsTheCommandAtOnce)
     for (const auto delay : {0ms, 100ms})
     {
         SCOPED_TRACE(delay.count());
-        const CommandProvider provider(commands_reply({{.command = "ls -la", .description = "List"}}));
+        const CommandProvider provider(command_reply_of("ls -la", "List"));
         LiveCore core(&provider, nullptr, {}, AiShortcut::CtrlSpace, delay);
         ask(core, 1, "list files\0"s, "list files");
         acknowledge_placement(core, "list files", "ls -la");
@@ -2287,7 +2280,7 @@ TEST(AskCore, TheInsertDelayPacesTheTypingAndZeroShowsTheCommandAtOnce)
 
 TEST(AskCore, AResizeShowsTheRestOfASlowlyTypedCommandAtOnce)
 {
-    const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+    const CommandProvider provider(command_reply_of(std::string(kLongCommand), "Big"));
     LiveCore core(&provider, nullptr, {}, AiShortcut::CtrlSpace, kMaxCommandInsertDelay);
     ask(core, 1, "list big files\0"s, "list big files");
     acknowledge_placement(core, "list big files", kLongCommand);
@@ -2310,7 +2303,7 @@ TEST(AskCore, AKeyEndsTheTypingAtOnceAndEnterIsDiscarded)
 {
     for (const bool enter : {false, true})
     {
-        const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+        const CommandProvider provider(command_reply_of(std::string(kLongCommand), "Big"));
         LiveCore core(&provider);
         ask(core, 1, "list big files\0"s, "list big files");
         acknowledge_placement(core, "list big files", kLongCommand);
@@ -2343,7 +2336,7 @@ TEST(AskCore, CtrlOWhileTheCommandIsTypedIsDiscardedInEmacsOnly)
     for (const std::string_view mode : {"emacs", "vi"})
     {
         SCOPED_TRACE(mode);
-        const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+        const CommandProvider provider(command_reply_of(std::string(kLongCommand), "Big"));
         LiveCore core(&provider);
         ask(core, 1, "list big files\0"s, "list big files");
         const std::optional<PlaceCommand> place = wait_for_place(core);
@@ -2371,7 +2364,7 @@ TEST(AskCore, CtrlOWhileTheCommandIsTypedIsDiscardedInEmacsOnly)
 
 TEST(AskCore, OutputDuringTheTypingComesAfterTheWholeCommand)
 {
-    const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+    const CommandProvider provider(command_reply_of(std::string(kLongCommand), "Big"));
     LiveCore core(&provider);
     ask(core, 1, "list big files\0"s, "list big files");
     acknowledge_placement(core, "list big files", kLongCommand);
@@ -2392,7 +2385,7 @@ TEST(AskCore, OutputDuringTheTypingComesAfterTheWholeCommand)
 
 TEST(AskCore, ATogglesRedrawAndAnyOtherOutputAppearAtOnce)
 {
-    const CommandProvider provider(commands_reply({{.command = std::string(kLongCommand), .description = "Big"}}));
+    const CommandProvider provider(command_reply_of(std::string(kLongCommand), "Big"));
     LiveCore core(&provider);
     ask(core, 1, "list big files\0"s, "list big files");
     acknowledge_placement(core, "list big files", kLongCommand);
@@ -2425,7 +2418,7 @@ TEST(AskCore, AWrappedOrLongCommandIsNotTyped)
              std::pair{long_command, redraw(long_command)},
          })
     {
-        const CommandProvider provider(commands_reply({{.command = command, .description = "List"}}));
+        const CommandProvider provider(command_reply_of(command, "List"));
         LiveCore core(&provider);
         ask(core, 1, "list files\0"s, "list files");
         acknowledge_placement(core, "list files", command);
@@ -2447,7 +2440,7 @@ TEST(AskCore, ARefusedPlacementRingsTheBellShowsWhyAndKeepsTheLine)
     };
     for (const auto& [outcome, status] : refusals)
     {
-        const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+        const CommandProvider provider(command_reply_of("ls -lt", "Newest first"));
         LiveCore core(&provider);
         ask(core, 1, "list files\0"s, "list files");
         const std::optional<PlaceCommand> place = wait_for_place(core);
@@ -2466,7 +2459,7 @@ TEST(AskCore, ARefusedPlacementRingsTheBellShowsWhyAndKeepsTheLine)
 
 TEST(AskCore, AnUnconfirmedPlacementIsReportedNotRetriedAndSuspendsPlacements)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    const CommandProvider provider(command_reply_of("ls -lt", "Newest first"));
     LiveCore core(&provider);
     ask(core, 1, "list files\0"s, "list files");
     ASSERT_TRUE(wait_for_place(core));
@@ -2491,7 +2484,7 @@ TEST(AskCore, NothingIsPlacedOnceBashHasLeftThePromptTheRequestCameFrom)
 {
     for (const std::string_view message : {"start", "prompt"})
     {
-        const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}), true);
+        const CommandProvider provider(command_reply_of("ls -lt", "Newest first"), true);
         LiveCore core(&provider);
         ask_and_wait(core, provider, 1, "list files");
         core.push(output("", {core.message(message)}));
@@ -2510,7 +2503,7 @@ TEST(AskCore, NothingIsPlacedOnceBashHasLeftThePromptTheRequestCameFrom)
 
 TEST(AskCore, AStatusFollowsBashsOutputAtThePromptUntilAKeyIsTyped)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
+    const CommandProvider provider(command_reply_of("ls -lt", "Newest first"));
     LiveCore core(&provider);
     ask(core, 1, "list files\0"s, "list files");
     reply_to_place(core, *wait_for_place(core), "changed", "list files");
@@ -2545,131 +2538,25 @@ constexpr std::string_view kPrevious = "\x1b[1;5A";
 // What removing the indicator writes (`LineBelow::hide`), as for the thinking line.
 constexpr std::string_view kIndicatorRemoved = kThinkingRemoved;
 
-// The indicator for suggestion `selected` (from 1) of three.
-std::string indicator(int selected)
-{
-    return std::format("  Suggestion {} of 3 · Ctrl+↑/↓ to cycle", selected);
-}
+// The line beneath a placed command, with the shortcut these tests configure (SUG-2).
+constexpr std::string_view kIndicator = "  Ctrl+Space shows your request \u00b7 or add a correction, then Ctrl+Space";
 
-// A reply with three commands.
-ai::CommandReplyResult three_reply()
+ai::CommandReplyResult listing_reply()
 {
-    return commands_reply(
-        {{.command = "ls -lt", .description = "Newest first"},
-         {.command = "ls -ltr", .description = "Oldest first"},
-         {.command = std::string(kLongCommand), .description = "Big files"}});
+    return command_reply_of("ls -lt", "Newest first");
 }
 
 // Asks for "list files", plays bash's acknowledgement of `ls -lt` in `mode`, and waits for the
-// indicator. Nothing is sent to bash after that yet.
-void ask_and_show_first(LiveCore& core, const CommandProvider& provider, std::string_view mode = "emacs")
+// line beneath it. Nothing is sent to bash after that yet.
+void ask_and_show(LiveCore& core, const CommandProvider& provider, std::string_view mode = "emacs")
 {
     ask(core, 1, "list files\0"s, "list files");
     ASSERT_TRUE(provider.wait_for_requests(1));
     const std::optional<PlaceCommand> place = wait_for_place(core);
     ASSERT_TRUE(place) << core.answers();
     reply_to_place(core, *place, "placed", "ls -lt", mode);
-    ASSERT_TRUE(core.wait_for(indicator(1))) << core.shown();
+    ASSERT_TRUE(core.wait_for(kIndicator)) << core.shown();
     EXPECT_EQ(core.sent_to_bash(), "list files\x18\x06\x18\x02");
-}
-
-// Types `key` and plays bash's acknowledgement, in `mode`, of the `count`th placement, which
-// must place `command` over `line`. Waits for the indicator of `selected`.
-void cycle_to(
-    LiveCore& core,
-    std::string_view key,
-    std::string_view line,
-    std::string_view command,
-    std::size_t count,
-    int selected,
-    std::string_view mode = "emacs")
-{
-    const std::size_t before = core.shown().size();
-    core.type(key);
-    const std::optional<PlaceCommand> place = wait_for_place(core, count);
-    ASSERT_TRUE(place) << core.answers();
-    EXPECT_EQ(place->expected, to_hex(line));
-    EXPECT_EQ(place->command, to_hex(command));
-    reply_to_place(core, *place, "placed", command, mode);
-    ASSERT_TRUE(core.wait_for(indicator(selected), before)) << ::testing::PrintToString(core.shown().substr(before));
-    EXPECT_EQ(core.sent_to_bash(), "\x18\x02") << "the replace key only: never Enter, never the arrow";
-}
-
-TEST(SuggestionCore, CtrlUpAndDownCycleThroughTheSuggestionsWrappingWithoutARequest)
-{
-    const CommandProvider provider(three_reply());
-    LiveCore core(&provider);
-    ask_and_show_first(core, provider);
-    const std::size_t placed = core.shown().size();
-    // Each over the command selected before, which bash replaces only if it is still exactly
-    // that (SUG-4, SUG-9).
-    cycle_to(core, kNext, "ls -lt", "ls -ltr", 2, 2);
-    cycle_to(core, kNext, "ls -ltr", kLongCommand, 3, 3);
-    cycle_to(core, kNext, kLongCommand, "ls -lt", 4, 1);
-    cycle_to(core, kPrevious, "ls -lt", kLongCommand, 5, 3);
-    cycle_to(core, kPrevious, kLongCommand, "ls -ltr", 6, 2);
-    core.push(event::OutputClosed{});
-    core.finish();
-    EXPECT_EQ(provider.requests().size(), 1U) << "cycling asks nothing";
-    EXPECT_EQ(core.shown().find(kThinkingText, placed), std::string::npos) << "no thinking line for a cycle";
-    EXPECT_EQ(core.shown().find(kBell), std::string::npos);
-    EXPECT_EQ(
-        core.placement_outcome(), std::optional<PlacementOutcome>(placement_outcome::Placed{.command = "ls -ltr"}));
-}
-
-TEST(SuggestionCore, ACycledCommandAppearsAtOnceAndTheIndicatorAfterIt)
-{
-    const CommandProvider provider(three_reply());
-    LiveCore core(&provider);
-    ask_and_show_first(core, provider);
-    const std::size_t before = core.shown().size();
-    core.type(kNext);
-    core.type(kNext);
-    // The second Ctrl+Down came while bash placed the first: discarded, not queued.
-    acknowledge_placement(core, "ls -lt", "ls -ltr", 2);
-    ASSERT_TRUE(core.wait_for(indicator(2), before));
-    EXPECT_EQ(core.sent_to_bash(), "\x18\x02");
-    core.type(kNext);
-    acknowledge_placement(core, "ls -ltr", kLongCommand, 3);
-    // Readline's redraw of a long command: written as it comes, not typed (SUG-12 is for a new
-    // command only), with the indicator below it.
-    const std::size_t cycled = core.shown().size();
-    core.push(output(redraw(kLongCommand)));
-    const Snapshots snapshots = snapshots_until(core, redraw(kLongCommand), cycled);
-    EXPECT_LT(snapshots.elapsed, 150ms);
-    ASSERT_TRUE(core.wait_for(indicator(3), cycled));
-    const std::string after = core.shown().substr(cycled);
-    EXPECT_LT(after.find(kIndicatorRemoved), after.find(redraw(kLongCommand))) << "removed before the redraw";
-    EXPECT_LT(after.find(redraw(kLongCommand)), after.rfind(indicator(3))) << "drawn again after it";
-    core.push(event::OutputClosed{});
-    core.finish();
-    EXPECT_EQ(provider.requests().size(), 1U);
-}
-
-TEST(SuggestionCore, TheIndicatorWaitsForTheTypedCommandAndFollowsResizes)
-{
-    const CommandProvider provider(three_reply());
-    LiveCore core(&provider);
-    ask(core, 1, "list files\0"s, "list files");
-    ASSERT_TRUE(provider.wait_for_requests(1));
-    const std::optional<PlaceCommand> place = wait_for_place(core);
-    ASSERT_TRUE(place);
-    const std::size_t before = core.shown().size();
-    // Readline's redraw first, then the acknowledgement, as bash writes them.
-    core.push(output(
-        redraw("ls -lt"),
-        {core.message(
-            std::format(
-                "placement;request={};outcome=placed;mode=emacs;line={};point=6", place->request, to_hex("ls -lt")))}));
-    ASSERT_TRUE(core.wait_for(indicator(1), before));
-    const std::string shown = core.shown().substr(before);
-    EXPECT_LT(shown.find("ls -lt"), shown.find(indicator(1))) << "drawn once the command is fully shown";
-    // A narrower terminal: drawn again at its width, before the last column.
-    const std::size_t resized = core.shown().size();
-    core.resize(WindowSize{.rows = 24, .columns = 20});
-    ASSERT_TRUE(core.wait_for("  Suggestion 1 of 3\x1b[39m", resized)) << core.shown().substr(resized);
-    core.push(event::OutputClosed{});
-    core.finish();
 }
 
 // How many `place` commands the core has written.
@@ -2682,6 +2569,52 @@ std::size_t place_count(const LiveCore& core)
         ++count;
     }
     return count;
+}
+
+TEST(SuggestionCore, OneCommandIsPlacedAndNothingCyclesIt)
+{
+    const CommandProvider provider(listing_reply());
+    LiveCore core(&provider);
+    ask_and_show(core, provider);
+    // Ctrl+Down and Ctrl+Up are bash's: no other command is offered, and nothing more placed.
+    core.type(kNext);
+    EXPECT_EQ(core.sent_to_bash(), kNext);
+    core.type(kPrevious);
+    EXPECT_EQ(core.sent_to_bash(), kPrevious);
+    core.watch(100ms);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(place_count(core), 1U);
+    EXPECT_EQ(provider.requests().size(), 1U);
+    EXPECT_EQ(core.shown().find("Suggestion"), std::string::npos);
+}
+
+TEST(SuggestionCore, TheLineBeneathWaitsForTheTypedCommandAndFollowsResizes)
+{
+    const CommandProvider provider(listing_reply());
+    LiveCore core(&provider);
+    ask(core, 1, "list files\0"s, "list files");
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    const std::optional<PlaceCommand> place = wait_for_place(core);
+    ASSERT_TRUE(place);
+    const std::size_t before = core.shown().size();
+    // Readline's redraw first, then the acknowledgement, as bash writes them.
+    core.push(output(
+        redraw("ls -lt"),
+        {core.message(
+            std::format(
+                "placement;request={};outcome=placed;mode=emacs;line={};point=6", place->request, to_hex("ls -lt")))}));
+    ASSERT_TRUE(core.wait_for(kIndicator, before));
+    const std::string shown = core.shown().substr(before);
+    EXPECT_LT(shown.find("ls -lt"), shown.find(kIndicator)) << "drawn once the command is fully shown";
+    // Screen only: bash was asked to place the command and nothing with it.
+    EXPECT_EQ(place->command, to_hex("ls -lt"));
+    // A narrower terminal: drawn again at its width, before the last column.
+    const std::size_t resized = core.shown().size();
+    core.resize(WindowSize{.rows = 24, .columns = 20});
+    ASSERT_TRUE(core.wait_for("  Ctrl+Space shows \x1b[39m", resized)) << core.shown().substr(resized);
+    core.push(event::OutputClosed{});
+    core.finish();
 }
 
 TEST(SuggestionCore, CursorMovementKeepsSuggestionModeAndAnyOtherKeyEndsIt)
@@ -2702,109 +2635,63 @@ TEST(SuggestionCore, CursorMovementKeepsSuggestionModeAndAnyOtherKeyEndsIt)
     };
     for (const Case& test : cases)
     {
-        const CommandProvider provider(three_reply());
+        const CommandProvider provider(listing_reply());
         LiveCore core(&provider);
-        ask_and_show_first(core, provider, test.mode);
-        std::size_t count = 1;
+        ask_and_show(core, provider, test.mode);
+        const std::size_t before = core.shown().size();
         for (const std::string_view key : test.movement)
         {
-            const std::size_t before = core.shown().size();
             core.type(key);
             EXPECT_EQ(core.sent_to_bash(), key) << test.mode << ": forwarded unchanged";
-            // The cursor may have left the end of the line: the indicator goes, and stays away.
-            ASSERT_TRUE(core.wait_for(kIndicatorRemoved, before)) << test.mode;
-            core.watch(50ms);
-            EXPECT_EQ(core.shown().find("Suggestion", before), std::string::npos) << test.mode;
-            // Still suggestion mode: Ctrl+Down and Ctrl+Up cycle, and the indicator is back.
-            cycle_to(core, kNext, "ls -lt", "ls -ltr", ++count, 2, test.mode);
-            cycle_to(core, kPrevious, "ls -ltr", "ls -lt", ++count, 1, test.mode);
         }
-        // Any other key may edit: forwarded, and Ctrl+Up and Ctrl+Down are bash's again.
+        // The cursor may have left the end of the line: the line beneath goes, and stays away.
+        ASSERT_TRUE(core.wait_for(kIndicatorRemoved, before)) << test.mode;
+        core.watch(100ms);
+        EXPECT_EQ(core.shown().find("shows your request", before), std::string::npos) << test.mode;
         core.type(test.edit);
         EXPECT_EQ(core.sent_to_bash(), test.edit) << test.mode;
-        core.type(kNext);
-        EXPECT_EQ(core.sent_to_bash(), kNext) << test.mode;
-        core.watch(100ms);
-        EXPECT_EQ(place_count(core), count) << test.mode << ": no placement after an edit";
         core.push(event::OutputClosed{});
         core.finish();
+        EXPECT_EQ(place_count(core), 1U);
     }
 }
 
-TEST(SuggestionCore, CtrlKeysReachBashOutsideSuggestionModeAndCtrlLeftAndRightAlways)
+TEST(SuggestionCore, EnterRemovesTheLineBeneathAndIsForwarded)
 {
-    const CommandProvider provider(three_reply());
+    const CommandProvider provider(listing_reply());
     LiveCore core(&provider);
-    core.push(output("$ ", {core.message("ask-available"), core.message("prompt")}));
-    // Before any suggestion.
-    core.type(kNext);
-    core.type(kPrevious);
-    EXPECT_EQ(core.sent_to_bash(), std::string(kNext) + std::string(kPrevious));
-    ask_and_show_first(core, provider);
-    // In suggestion mode, Ctrl+Left and Ctrl+Right still reach bash.
-    core.type("\x1b[1;5D");
-    core.type("\x1b[1;5C");
-    EXPECT_EQ(core.sent_to_bash(), "\x1b[1;5D\x1b[1;5C");
-    // Up and Down are history: forwarded, and they end suggestion mode.
-    core.type("\x1b[A");
-    core.type(kNext);
-    EXPECT_EQ(core.sent_to_bash(), "\x1b[A" + std::string(kNext));
-    // A new prompt ends it too.
-    core.push(output("$ ", {core.message("prompt")}));
-    core.type(kPrevious);
-    EXPECT_EQ(core.sent_to_bash(), kPrevious);
-    // Inside a paste, the bytes are pasted text.
-    core.type("\x1b[200~");
-    core.type(kNext);
-    core.type("\x1b[201~");
-    EXPECT_EQ(core.sent_to_bash(), "\x1b[200~" + std::string(kNext) + "\x1b[201~");
-    core.push(event::OutputClosed{});
-    core.finish();
-    EXPECT_EQ(place_count(core), 1U);
-}
-
-TEST(SuggestionCore, EnterRemovesTheIndicatorAndIsForwarded)
-{
-    const CommandProvider provider(three_reply());
-    LiveCore core(&provider);
-    ask_and_show_first(core, provider);
+    ask_and_show(core, provider);
     const std::size_t before = core.shown().size();
     core.type("\r");
     EXPECT_EQ(core.sent_to_bash(), "\r");
     ASSERT_TRUE(core.wait_for(kIndicatorRemoved, before));
-    // Bash runs the line and shows its output: the indicator does not come back.
+    // Bash runs the line and shows its output: the line beneath does not come back.
     core.push(output("\r\nlisted\r\n", {core.message("start")}));
     core.push(output("$ ", {core.message("prompt")}));
     core.watch(100ms);
     core.push(event::OutputClosed{});
     core.finish();
-    EXPECT_EQ(core.shown().find("Suggestion", before), std::string::npos);
+    EXPECT_EQ(core.shown().find("shows your request", before), std::string::npos);
 }
 
-TEST(SuggestionCore, TheToggleSuspendsSuggestionModeAndBringsBackTheSelectedSuggestion)
+TEST(SuggestionCore, TheToggleSuspendsSuggestionModeAndBringsBackTheCommand)
 {
-    const CommandProvider provider(three_reply());
+    const CommandProvider provider(listing_reply());
     LiveCore core(&provider);
-    ask_and_show_first(core, provider);
-    cycle_to(core, kNext, "ls -lt", "ls -ltr", 2, 2);
-    // The shortcut: bash puts the question back. Ctrl+Up and Ctrl+Down are then bash's.
+    ask_and_show(core, provider);
+    // The shortcut: bash puts the question back, and nothing is shown beneath it.
     std::size_t before = core.shown().size();
     core.type("\0"s);
     EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
     core.push(output(redraw("list files"), {core.message("toggled;id=2;shown=question")}));
     ASSERT_TRUE(core.wait_for(redraw("list files"), before));
-    core.type(kNext);
-    EXPECT_EQ(core.sent_to_bash(), kNext);
     core.watch(100ms);
-    EXPECT_EQ(core.shown().find("Suggestion", before), std::string::npos) << "no indicator over the question";
-    // Again: bash brings back the selected command, the second, and suggestion mode resumes
-    // with it, not with the first (SUG-10).
+    EXPECT_EQ(core.shown().find("shows your request", before), std::string::npos);
     before = core.shown().size();
     core.type("\0"s);
     EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
-    core.push(output(redraw("ls -ltr"), {core.message("toggled;id=3;shown=command")}));
-    ASSERT_TRUE(core.wait_for(indicator(2), before));
-    cycle_to(core, kNext, "ls -ltr", kLongCommand, 3, 3);
+    core.push(output(redraw("ls -lt"), {core.message("toggled;id=3;shown=command")}));
+    ASSERT_TRUE(core.wait_for(kIndicator, before));
     core.push(event::OutputClosed{});
     core.finish();
     EXPECT_EQ(provider.requests().size(), 1U);
@@ -2812,10 +2699,9 @@ TEST(SuggestionCore, TheToggleSuspendsSuggestionModeAndBringsBackTheSelectedSugg
 
 TEST(SuggestionCore, EscapeInEmacsPutsTheQuestionBackThroughBashsToggle)
 {
-    const CommandProvider provider(three_reply());
+    const CommandProvider provider(listing_reply());
     LiveCore core(&provider);
-    ask_and_show_first(core, provider);
-    cycle_to(core, kNext, "ls -lt", "ls -ltr", 2, 2);
+    ask_and_show(core, provider);
     const std::size_t before = core.shown().size();
     core.type("\x1b");
     // The ask sequence in its place, never Escape (SUG-11).
@@ -2839,9 +2725,9 @@ TEST(SuggestionCore, EscapeInEmacsPutsTheQuestionBackThroughBashsToggle)
 // reaches bash behind it and no answer can be taken for another's.
 TEST(SuggestionCore, KeysAfterEscapeInEmacsAreDiscardedUntilBashAnswers)
 {
-    const CommandProvider provider(three_reply());
+    const CommandProvider provider(listing_reply());
     LiveCore core(&provider);
-    ask_and_show_first(core, provider);
+    ask_and_show(core, provider);
     core.type("\x1b");
     EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
     // The shortcut and Enter, before bash answers: discarded, never held or replayed.
@@ -2866,9 +2752,9 @@ TEST(SuggestionCore, AfterEscapeADeclinedLineOrNoAnswerLetsKeysThroughAgain)
 {
     {
         // Bash found the line edited after all: it declines, and keys reach it again.
-        const CommandProvider provider(three_reply());
+        const CommandProvider provider(listing_reply());
         LiveCore core(&provider);
-        ask_and_show_first(core, provider);
+        ask_and_show(core, provider);
         core.type("\x1b");
         EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
         core.push(output("", {core.message("activate;id=2")}));
@@ -2886,9 +2772,9 @@ TEST(SuggestionCore, AfterEscapeADeclinedLineOrNoAnswerLetsKeysThroughAgain)
     }
     {
         // No answer: after the activation timeout, keys reach bash again.
-        const CommandProvider provider(three_reply());
+        const CommandProvider provider(listing_reply());
         LiveCore core(&provider);
-        ask_and_show_first(core, provider);
+        ask_and_show(core, provider);
         core.type("\x1b");
         EXPECT_EQ(core.sent_to_bash(), "\x18\x06");
         core.type("a");
@@ -2903,83 +2789,62 @@ TEST(SuggestionCore, AfterEscapeADeclinedLineOrNoAnswerLetsKeysThroughAgain)
 
 TEST(SuggestionCore, EscapeInViIsForwardedAndKeepsSuggestionMode)
 {
-    const CommandProvider provider(three_reply());
+    const CommandProvider provider(listing_reply());
     LiveCore core(&provider);
-    ask_and_show_first(core, provider, "vi");
+    ask_and_show(core, provider, "vi");
     core.type("\x1b");
     EXPECT_EQ(core.sent_to_bash(), "\x1b");
-    cycle_to(core, kNext, "ls -lt", "ls -ltr", 2, 2, "vi");
     core.type("\x1b");
     EXPECT_EQ(core.sent_to_bash(), "\x1b") << "still vi, as bash reported";
     core.push(event::OutputClosed{});
     core.finish();
 }
 
-TEST(SuggestionCore, ARefusedCycleEndsSuggestionModeAndKeepsTheLine)
+TEST(SuggestionCore, ANewRequestReplacesTheCommand)
 {
-    const CommandProvider provider(three_reply());
+    const CommandProvider provider(listing_reply());
     LiveCore core(&provider);
-    ask_and_show_first(core, provider);
-    const std::size_t before = core.shown().size();
-    // A key Ben took for movement changed the line, through a binding of the user's own.
-    core.type(kNext);
-    const std::optional<PlaceCommand> place = wait_for_place(core, 2);
-    ASSERT_TRUE(place);
-    reply_to_place(core, *place, "changed", "ls -lt --mine");
-    ASSERT_TRUE(core.wait_for("The line changed", before)) << core.shown().substr(before);
-    EXPECT_NE(core.shown().find(kBell, before), std::string::npos);
-    // The line is the user's: Ctrl+Down is bash's.
-    EXPECT_EQ(core.sent_to_bash(), "\x18\x02");
-    core.type(kNext);
-    EXPECT_EQ(core.sent_to_bash(), kNext);
-    core.push(event::OutputClosed{});
-    core.finish();
-    EXPECT_EQ(place_count(core), 2U);
-    EXPECT_EQ(
-        core.placement_outcome(),
-        std::optional<PlacementOutcome>(placement_outcome::Refused{.result = readline::PlacementResult::Changed}));
-}
-
-TEST(SuggestionCore, OneSuggestionHasNothingToCycle)
-{
-    const CommandProvider provider(commands_reply({{.command = "ls -lt", .description = "Newest first"}}));
-    LiveCore core(&provider);
-    ask(core, 1, "list files\0"s, "list files");
-    ASSERT_TRUE(provider.wait_for_requests(1));
-    acknowledge_placement(core, "list files", "ls -lt");
-    ASSERT_TRUE(core.wait_for("  Suggestion 1 of 1\x1b[39m")) << core.shown();
-    EXPECT_EQ(core.shown().find("to cycle"), std::string::npos);
-    EXPECT_EQ(core.sent_to_bash(), "list files\x18\x06\x18\x02");
-    // Taken, as in suggestion mode, but there is nothing else to show.
-    core.type(kNext);
-    core.type(kPrevious);
-    EXPECT_EQ(core.sent_to_bash(), "");
-    core.push(event::OutputClosed{});
-    core.finish();
-    EXPECT_EQ(place_count(core), 1U);
-}
-
-TEST(SuggestionCore, ANewRequestReplacesTheSuggestions)
-{
-    const CommandProvider provider(three_reply());
-    LiveCore core(&provider);
-    ask_and_show_first(core, provider);
-    cycle_to(core, kNext, "ls -lt", "ls -ltr", 2, 2);
+    ask_and_show(core, provider);
     // An edit, then the shortcut: bash asks about the edited line.
     core.type("x");
     core.type("\0"s);
     EXPECT_EQ(core.sent_to_bash(), "x\x18\x06");
     core.push(output("", {core.message("activate;id=2")}));
-    core.push(output("", {core.message(std::format("focused;id=2;line={};point=8", to_hex("ls -ltrx")))}));
+    core.push(output("", {core.message(std::format("focused;id=2;line={};point=7", to_hex("ls -ltx")))}));
     ASSERT_TRUE(provider.wait_for_requests(2));
-    // The new reply's first command over the edited line, and its indicator from the start.
     const std::size_t before = core.shown().size();
-    acknowledge_placement(core, "ls -ltrx", "ls -lt", 3);
-    ASSERT_TRUE(core.wait_for(indicator(1), before));
+    acknowledge_placement(core, "ls -ltx", "ls -lt", 2);
+    ASSERT_TRUE(core.wait_for(kIndicator, before));
     EXPECT_EQ(core.sent_to_bash(), "\x18\x02");
-    cycle_to(core, kNext, "ls -lt", "ls -ltr", 4, 2);
     core.push(event::OutputClosed{});
     core.finish();
+}
+
+TEST(SuggestionCore, AReasonForNoCommandWrapsOntoAtMostThreeRows)
+{
+    std::string reason;
+    for (int word = 1; word <= 60; ++word)
+    {
+        reason += std::format("word{:02} ", word);
+    }
+    const CommandProvider provider(
+        ai::CommandReplyResult(
+            ai::CommandReply{
+                .source = ai::reply_source::LocalStandIn{},
+                .outcome = ai::command_reply::Unable{.reason = reason},
+            }));
+    LiveCore core(&provider);
+    core.resize(WindowSize{.rows = 24, .columns = 40});
+    ask(core, 1, "list files\0"s, "list files");
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    ASSERT_TRUE(core.wait_for("word12")) << core.shown();
+    core.watch(100ms);
+    core.push(event::OutputClosed{});
+    core.finish();
+    // Some words are on later rows, and what is beyond three rows is not shown.
+    EXPECT_NE(core.shown().find("\033D\r"), std::string::npos);
+    EXPECT_EQ(core.shown().find("word40"), std::string::npos);
+    EXPECT_EQ(place_count(core), 0U);
 }
 
 // A made-up conversation for the shelf's keys and placement.
@@ -3232,12 +3097,10 @@ constexpr std::string_view kAskedLineRan = "asked-line";
 constexpr std::string_view kSuggested = "echo sug\"\"gested-command";
 constexpr std::string_view kSuggestedRan = "suggested-command\r\n";
 
-// A reply whose first command is `kSuggested`.
+// A reply whose command is `kSuggested`.
 ai::CommandReplyResult suggested_reply()
 {
-    return commands_reply(
-        {{.command = std::string(kSuggested), .description = "Shows a marker"},
-         {.command = "ls", .description = "Second"}});
+    return command_reply_of(std::string(kSuggested), "Shows a marker");
 }
 
 // Long enough for bash to have run a line it was given.
@@ -3374,13 +3237,11 @@ TEST(AskWithBash, TheShortcutAtAContinuationPromptAsksNothingInEveryKeymap)
 // stays on the line, and nothing runs.
 TEST(AskWithBash, NoPlaceableCommandSaysWhyAndKeepsTheQuestion)
 {
-    const CommandProvider provider(commands_reply(
-        {{.command = "echo un\nsafe-marker", .description = "Splits \x1b[2Jthe line"},
-         {.command = "printf 'x\x1b[2J'", .description = "Escape"}}));
+    const CommandProvider provider(command_reply_of("echo un\nsafe-marker", "Splits \x1b[2Jthe line"));
     AskSession session(provider, std::nullopt, AiShortcut::CtrlBracket);
     session.type(std::string(kAskedLine) + std::string(ai_shortcut_key(AiShortcut::CtrlBracket).bytes));
     ASSERT_TRUE(provider.wait_for_requests(1));
-    ASSERT_TRUE(session.wait_for("No suggested command could be placed: the first is split over several lines."))
+    ASSERT_TRUE(session.wait_for("No suggested command could be placed: it is split over several lines."))
         << session.shown();
     session.watch(kRunWait);
     EXPECT_EQ(session.shown().find("safe-marker"), std::string::npos) << "never shown or run";
@@ -3417,7 +3278,7 @@ TEST(AskWithBash, TheShortcutTwiceInOneReadCancelsAndOnceMoreAsks)
 
 TEST(AskWithBash, ALineThatCannotBeSentIsKeptAndNothingIsSent)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    const CommandProvider provider(command_reply_of("ls", "List"));
     {
         // More than 2,000 characters.
         AskSession session(provider);
@@ -3463,7 +3324,7 @@ TEST(AskWithBash, ALineThatCannotBeSentIsKeptAndNothingIsSent)
 
 TEST(AskWithBash, ARunningProgramAndAPasteReceiveTheKeyAsItIs)
 {
-    const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+    const CommandProvider provider(command_reply_of("ls", "List"));
     AskSession session(provider);
     // A foreground program reads the key itself.
     session.type("cat -v\r");
@@ -3493,7 +3354,7 @@ TEST(AskWithBash, AUserBindingOfTheKeyOrTheSequenceIsKeptAndReported)
     };
     for (const char* bashrc : bashrcs)
     {
-        const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+        const CommandProvider provider(command_reply_of("ls", "List"));
         AskSession session(provider, std::string(bashrc));
         EXPECT_TRUE(session.wait_for("ben: the AI shortcut Ctrl+Space is unavailable")) << session.shown();
         session.type("\0"s);
@@ -3514,7 +3375,7 @@ TEST(AskWithBash, TheHandlerIsBoundInEveryKeymapAndTheSettingIsNotPassedOn)
     {
         const std::string key = std::format("\"{}\" \"__ben_ask \\\"$_\\\"\"", ai_shortcut_key(shortcut).readline);
         SCOPED_TRACE(key);
-        const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+        const CommandProvider provider(command_reply_of("ls", "List"));
         AskSession session(provider, std::nullopt, shortcut);
         session.type(
             "bind -m emacs -X; bind -m vi-insert -X; bind -m vi-command -X; echo \"[${BEN_AI_SHORTCUT-unset}]\"\r");
@@ -3546,7 +3407,7 @@ TEST(AskWithBash, AnFKeySplitAcrossReadsReachesBashsOwnBindingAndRunsNothing)
         {
             const std::string_view key = ai_shortcut_key(shortcut).bytes;
             SCOPED_TRACE(std::format("{} {}", ai_shortcut_key(shortcut).name, bashrc));
-            const CommandProvider provider(commands_reply({{.command = "ls", .description = "List"}}));
+            const CommandProvider provider(command_reply_of("ls", "List"));
             AskSession session(provider, std::string(bashrc), shortcut);
             session.type(kAskedLine);
             ASSERT_TRUE(session.wait_for(kAskedLine)) << session.shown();
@@ -4026,115 +3887,50 @@ TEST(AskWithBash, TheQuestionNeverEntersTheHistory)
 
 // Suggestion mode with real bash in every keymap (SUG-2 to SUG-6, SUG-11, TEST-38).
 
-// The other two suggestions, and what running each displays. Each starts differently from the
-// others, so readline draws it whole.
-constexpr std::string_view kSecond = "printf '%s\\n' sec\"\"ond-command";
-constexpr std::string_view kSecondRan = "second-command\r\n";
-constexpr std::string_view kThird = "true; echo thi\"\"rd-command";
-constexpr std::string_view kThirdRan = "third-command\r\n";
+// What these tests configure the sessions' line beneath a placed command to say (SUG-2).
+constexpr std::string_view kBeneath = "Ctrl+Space shows your request";
 
-// A reply with `kSuggested`, `kSecond` and `kThird`, in that order.
-ai::CommandReplyResult three_suggestions_reply()
-{
-    return commands_reply(
-        {{.command = std::string(kSuggested), .description = "First"},
-         {.command = std::string(kSecond), .description = "Second"},
-         {.command = std::string(kThird), .description = "Third"}});
-}
-
-// Types `key` and waits until bash shows `line` with the indicator for `selected` of three.
-void cycle_in(AskSession& session, std::string_view key, std::string_view line, int selected, const char* name)
-{
-    const std::size_t before = session.shown().size();
-    session.type(key);
-    ASSERT_TRUE(session.wait_for(line, before))
-        << name << ": " << ::testing::PrintToString(session.shown().substr(before));
-    ASSERT_TRUE(session.wait_for(std::format("Suggestion {} of 3", selected), before)) << name;
-}
-
-TEST(AskWithBash, CtrlUpAndDownCycleInEveryKeymapAndNothingRuns)
+TEST(AskWithBash, TheCommandIsPlacedWithItsLineBeneathAndEnterRunsItAloneInEveryKeymap)
 {
     for (const Keymap& keymap : kKeymaps)
     {
-        const CommandProvider provider(three_suggestions_reply());
+        const CommandProvider provider(suggested_reply());
         AskSession session(provider, std::string(keymap.bashrc));
         ask_and_place_in(session, provider, keymap);
-        ASSERT_TRUE(session.wait_for("Suggestion 1 of 3 · Ctrl+↑/↓ to cycle")) << keymap.name;
-        // Moving the cursor keeps suggestion mode.
-        session.type("\x1b[D");
-        session.watch(200ms);
-        cycle_in(session, kNext, kSecond, 2, keymap.name);
-        cycle_in(session, kNext, kThird, 3, keymap.name);
-        cycle_in(session, kNext, kSuggested, 1, keymap.name);
-        cycle_in(session, kPrevious, kThird, 3, keymap.name);
-        session.watch(kRunWait);
-        // Enter runs the command shown, as the user's own.
-        EXPECT_TRUE(session.enter_until(kThirdRan)) << keymap.name;
-        session.finish();
-        EXPECT_EQ(provider.requests().size(), 1U) << keymap.name << ": cycling asks nothing";
-        for (const std::string_view ran : {kSuggestedRan, kSecondRan, kAskedLineRan})
-        {
-            EXPECT_EQ(session.shown().find(ran), std::string::npos) << keymap.name << ": " << ran;
-        }
-    }
-}
-
-TEST(AskWithBash, TheToggleAfterCyclingBringsBackTheSelectedSuggestionInEveryKeymap)
-{
-    for (const Keymap& keymap : kKeymaps)
-    {
-        const CommandProvider provider(three_suggestions_reply());
-        AskSession session(provider, std::string(keymap.bashrc));
-        ask_and_place_in(session, provider, keymap);
-        cycle_in(session, kNext, kSecond, 2, keymap.name);
-        session.watch(200ms);
-        std::size_t before = session.shown().size();
-        session.type("\0"s);
-        ASSERT_TRUE(session.wait_for(kAskedLine, before)) << keymap.name;
-        session.watch(200ms);
-        // Over the question, Ctrl+Down is bash's own: the line stays.
+        ASSERT_TRUE(session.wait_for(kBeneath)) << keymap.name;
+        // Ctrl+Down reaches bash, which by default does nothing with it: the line stays.
         session.type(kNext);
-        session.watch(200ms);
-        before = session.shown().size();
-        session.type("\0"s);
-        ASSERT_TRUE(session.wait_for(kSecond, before)) << keymap.name;
-        ASSERT_TRUE(session.wait_for("Suggestion 2 of 3", before)) << keymap.name;
         session.watch(kRunWait);
-        EXPECT_TRUE(session.enter_until(kSecondRan)) << keymap.name;
+        // Enter runs the command shown, as the user's own, and the line beneath is no part of it.
+        EXPECT_TRUE(session.enter_until(kSuggestedRan)) << keymap.name;
         session.finish();
         EXPECT_EQ(provider.requests().size(), 1U) << keymap.name;
-        EXPECT_EQ(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name;
+        EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << keymap.name;
+        EXPECT_EQ(session.shown().find("command not found"), std::string::npos) << keymap.name;
     }
 }
 
-TEST(AskWithBash, AnEditedSuggestionEndsSuggestionModeAndIsNeverReplaced)
+TEST(AskWithBash, AnEditedCommandEndsSuggestionModeAndIsRunAsEdited)
 {
     for (const Keymap& keymap : {kKeymaps[0], kKeymaps[1]})
     {
-        const CommandProvider provider(three_suggestions_reply());
+        const CommandProvider provider(suggested_reply());
         AskSession session(provider, std::string(keymap.bashrc));
         ask_and_place_in(session, provider, keymap);
         session.type("; echo edi\"\"ted");
         ASSERT_TRUE(session.wait_for("edi\"\"ted")) << keymap.name;
         session.watch(200ms);
-        // Ctrl+Down now reaches bash, which by default does nothing with it.
-        const std::size_t before = session.shown().size();
-        session.type(kNext);
-        session.watch(300ms);
-        EXPECT_EQ(session.shown().find("Suggestion 2", before), std::string::npos) << keymap.name;
         EXPECT_TRUE(session.enter_until("edited\r\n")) << keymap.name;
         session.finish();
         EXPECT_NE(session.shown().find(kSuggestedRan), std::string::npos) << keymap.name << ": the edited line ran";
-        EXPECT_EQ(session.shown().find(kSecondRan), std::string::npos) << keymap.name;
     }
 }
 
-TEST(AskWithBash, EscapeInEmacsPutsTheQuestionBackAndTheShortcutTheSelectedCommand)
+TEST(AskWithBash, EscapeInEmacsPutsTheQuestionBackAndTheShortcutTheCommand)
 {
-    const CommandProvider provider(three_suggestions_reply());
+    const CommandProvider provider(suggested_reply());
     AskSession session(provider, "set -o emacs\n");
     ask_and_place_in(session, provider, kKeymaps[0]);
-    cycle_in(session, kNext, kSecond, 2, "emacs");
     session.watch(200ms);
     std::size_t before = session.shown().size();
     session.type("\x1b");
@@ -4143,9 +3939,9 @@ TEST(AskWithBash, EscapeInEmacsPutsTheQuestionBackAndTheShortcutTheSelectedComma
     session.watch(800ms);
     before = session.shown().size();
     session.type("\0"s);
-    ASSERT_TRUE(session.wait_for(kSecond, before));
+    ASSERT_TRUE(session.wait_for(kSuggested, before));
     session.watch(kRunWait);
-    EXPECT_TRUE(session.enter_until(kSecondRan));
+    EXPECT_TRUE(session.enter_until(kSuggestedRan));
     session.finish();
     EXPECT_EQ(provider.requests().size(), 1U);
 }
@@ -5365,303 +5161,111 @@ struct AiShelf
         screen.answered = session.shown().size();
     }
 
-    // Submits `line` and waits until the shelf shows it being thought about.
-    void ask(std::string_view line)
-    {
-        if (!line.empty())
-        {
-            session.type(line);
-            ASSERT_TRUE(session.wait_for(line));
-        }
-        const std::size_t before = session.shown().size();
-        session.type(kAsk);
-        ASSERT_TRUE(screen.shows("Thinking, please wait", before))
-            << ::testing::PrintToString(session.shown().substr(before));
-        screen.settle();
-    }
-
     AskSession session;
     ShelfScreen screen;
 };
 
-ai::CommandReplyResult two_commands()
+ai::CommandReplyResult listing_command()
 {
-    return commands_reply(
-        {{.command = "ls -la", .description = "List every file"}, {.command = "pwd", .description = "Show where"}});
+    return command_reply_of("ls -la", "List every file");
 }
 
 constexpr std::string_view kCursorLeft = "\x1b[D";
 
-TEST(ShelfAssistance, TheReplyShowsInTheShelfAndNothingIsPlacedUntilChosen)
+// Command assistance with the AI shelf available (D-64): inline, whatever the shelf does.
+TEST(InlineWithShelf, TheCommandReplacesTheLineAndTheShelfStaysClosedInEveryKeymap)
 {
     for (const ShelfKeymap& keymap : kShelfKeymaps)
     {
-        SCOPED_TRACE(keymap.name);
-        const CommandProvider provider(two_commands(), true);
-        AiShelf shelf(provider, keymap.bashrc);
-        AskSession& session = shelf.session;
-        type_in(session, keymap, "list files");
-        for (int step = 0; step < 4; ++step)
+        for (const ai::RequestKind classification :
+             {ai::RequestKind::CommandAssistance, ai::RequestKind::SessionTroubleshooting})
         {
-            session.type(kCursorLeft);
+            SCOPED_TRACE(keymap.name);
+            // Troubleshooting requests get one command inline until S5 (D-66b).
+            CommandProvider provider(listing_command(), true);
+            provider.classification = classification;
+            AiShelf shelf(provider, keymap.bashrc);
+            AskSession& session = shelf.session;
+            type_in(session, keymap, "list files");
+            const std::size_t before = session.shown().size();
+            session.type(kAsk);
+            ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", before));
+            provider.release();
+            ASSERT_TRUE(shelf.screen.shows("shows your request", before))
+                << ::testing::PrintToString(session.shown().substr(before));
+            EXPECT_EQ(session.pty_rows(), 24) << "the shelf was not opened";
+            EXPECT_EQ(session.shown().find("Bash focus", before), std::string::npos);
+            ASSERT_EQ(provider.requests().size(), 1U);
+            expect_line(session, "ls -la", std::nullopt);
+            clear_line(session);
+            session.finish();
+            EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
         }
-        session.watch(100ms);
-        const std::size_t before = session.shown().size();
-        session.type(kAsk);
-        ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", before));
-        EXPECT_EQ(session.pty_rows(), 14);
-        const std::size_t replied = session.shown().size();
-        provider.release();
-        ASSERT_TRUE(shelf.screen.shows("List every file", replied));
-        shelf.screen.settle(700ms);
-        EXPECT_NE(session.shown().find("Bash focus", replied), std::string::npos);
-        // Only the line, classified once and answered once.
-        ASSERT_EQ(provider.classifications().size(), 1U);
-        ASSERT_EQ(provider.requests().size(), 1U);
-        // The line and the cursor are where they were.
-        std::size_t report = session.shown().size();
-        session.type("\x07");
-        ASSERT_TRUE(session.wait_for(keymap.command_mode ? "<list files|" : "<list files|6>", report))
-            << ::testing::PrintToString(session.shown().substr(report));
-        shelf.screen.press(kFocusKey);
-        shelf.screen.press("\r");
-        shelf.screen.settle(800ms);
-        expect_line(session, "ls -la", keymap.command_mode ? std::nullopt : std::optional<std::size_t>(6));
-        clear_line(session);
-        session.finish();
-        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
     }
 }
 
-TEST(ShelfAssistance, TheShelfWorksWhileARequestIsPendingAndAScrolledViewStays)
+TEST(InlineWithShelf, TheShelfWorksWhileARequestIsPendingAndTheReplyIsPlacedInline)
 {
     for (const ShelfKeymap& keymap : kShelfKeymaps)
     {
-        SCOPED_TRACE(keymap.name);
-        const CommandProvider provider(two_commands(), true);
-        AiShelf shelf(provider, keymap.bashrc, sample_conversation());
-        AskSession& session = shelf.session;
-        type_in(session, keymap, "list files");
-        shelf.ask("");
-        EXPECT_NE(shelf.screen.press(kFocusKey).find("Shelf focus"), std::string::npos);
-        EXPECT_NE(shelf.screen.press("\x1b[H").find("how do I find"), std::string::npos);
-        // Nothing is placed while the request is pending.
-        EXPECT_NE(shelf.screen.press("\r").find("Waiting for the reply"), std::string::npos);
-        // Closed, opened and left again.
-        shelf.screen.press("q");
-        ASSERT_TRUE(wait_for_pty_rows(session, 24));
-        shelf.screen.press(kFocusKey);
-        ASSERT_TRUE(wait_for_pty_rows(session, 14));
-        shelf.screen.press("\x1b");
-        // Back at bash, keys are still discarded, Enter included.
-        shelf.screen.press("x\r");
-        const std::size_t replied = session.shown().size();
-        provider.release();
-        ASSERT_TRUE(shelf.screen.shows("newer", replied)) << ::testing::PrintToString(session.shown().substr(replied));
-        shelf.screen.settle(700ms);
-        EXPECT_EQ(session.shown().find("List every file", replied), std::string::npos) << "the view stayed";
-        expect_line(session, "list files", std::nullopt);
-        clear_line(session);
-        session.finish();
-        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
-    }
-}
-
-TEST(ShelfAssistance, ALongReplyShowsFromItsStartAndItsFirstCommandIsSelected)
-{
-    const std::string description(200, 'd');
-    const CommandProvider provider(
-        commands_reply(
-            {{.command = "echo first", .description = description},
-             {.command = "echo second", .description = description},
-             {.command = "echo third", .description = "The last one"}}),
-        true);
-    AiShelf shelf(provider);
-    AskSession& session = shelf.session;
-    shelf.ask("print things");
-    provider.release();
-    shelf.screen.settle(700ms);
-    EXPECT_NE(session.shown().find("echo first"), std::string::npos);
-    EXPECT_EQ(session.shown().find("The last one"), std::string::npos);
-    shelf.screen.press(kFocusKey);
-    shelf.screen.press("\r");
-    shelf.screen.settle(800ms);
-    expect_line(session, "echo first", 10);
-    clear_line(session);
-    session.finish();
-    EXPECT_TRUE(session.executions_after().empty());
-}
-
-TEST(ShelfAssistance, AnEnterAsTheReplyArrivesPlacesNothing)
-{
-    const CommandProvider provider(two_commands(), true);
-    AiShelf shelf(provider);
-    AskSession& session = shelf.session;
-    shelf.ask("list files");
-    shelf.screen.press(kFocusKey);
-    const std::size_t replied = session.shown().size();
-    provider.release();
-    ASSERT_TRUE(shelf.screen.shows("List every file", replied));
-    session.type("\r");
-    shelf.screen.settle(800ms);
-    shelf.screen.press("\x1b");
-    expect_line(session, "list files", 10);
-    clear_line(session);
-    session.finish();
-    EXPECT_TRUE(session.executions_after().empty());
-}
-
-TEST(ShelfAssistance, CancellingKeepsTheLineAndClosesOnlyAShelfTheRequestOpened)
-{
-    enum class Shelf
-    {
-        ClosedBefore,
-        OpenBefore,
-        UsedMeanwhile,
-    };
-    for (const Shelf state : {Shelf::ClosedBefore, Shelf::OpenBefore, Shelf::UsedMeanwhile})
-    {
-        SCOPED_TRACE(static_cast<int>(state));
-        const CommandProvider provider(two_commands(), true);
-        AiShelf shelf(provider);
-        AskSession& session = shelf.session;
-        if (state == Shelf::OpenBefore)
+        for (const bool shelf_keeps_focus : {false, true})
         {
-            shelf.screen.press(kFocusKey);
-            shelf.screen.press("\x1b");
-        }
-        shelf.ask("list files");
-        if (state == Shelf::UsedMeanwhile)
-        {
-            shelf.screen.press(kFocusKey);
-            shelf.screen.press("\x1b");
-        }
-        const std::string drawn = shelf.screen.press("\x1b");
-        ASSERT_TRUE(wait_for_pty_rows(session, state == Shelf::ClosedBefore ? 24 : 14));
-        if (state == Shelf::ClosedBefore)
-        {
-            EXPECT_NE(shelf.screen.press(kFocusKey).find("Cancelled"), std::string::npos);
-            shelf.screen.press("\x1b");
-        }
-        else
-        {
-            EXPECT_NE(drawn.find("Cancelled"), std::string::npos) << ::testing::PrintToString(drawn);
-        }
-        expect_line(session, "list files", 10);
-        clear_line(session);
-        session.finish();
-        EXPECT_TRUE(session.executions_after().empty());
-    }
-}
-
-TEST(ShelfAssistance, FailuresAndRefusalsAreShownInTheShelf)
-{
-    const std::pair<ai::CommandReplyResult, std::string_view> cases[] = {
-        {std::unexpected(ai::ProviderError{.message = "the network is down"}), "the network is down"},
-        {ai::CommandReply{
-             .source = ai::reply_source::LocalStandIn{}, .outcome = ai::command_reply::Unable{.reason = "too vague"}},
-         "too vague"},
-        {commands_reply({{.command = "printf '\x1b[2J'", .description = "Clears"}}), "could be placed"},
-    };
-    for (const auto& [reply, expected] : cases)
-    {
-        SCOPED_TRACE(expected);
-        const CommandProvider provider(reply, true);
-        AiShelf shelf(provider);
-        AskSession& session = shelf.session;
-        shelf.ask("do it");
-        const std::size_t replied = session.shown().size();
-        provider.release();
-        ASSERT_TRUE(shelf.screen.shows(expected, replied)) << ::testing::PrintToString(session.shown().substr(replied));
-        shelf.screen.settle();
-        expect_line(session, "do it", 5);
-        clear_line(session);
-        session.finish();
-        EXPECT_TRUE(session.executions_after().empty());
-    }
-}
-
-TEST(ShelfAssistance, AfterAFailureTheShelfKeysAndTheShortcutStillWork)
-{
-    for (const ShelfKeymap& keymap : kShelfKeymaps)
-    {
-        SCOPED_TRACE(keymap.name);
-        const CommandProvider provider(
-            std::unexpected(ai::ProviderError{.message = "a reason with success (after one correction attempt)"}),
-            true);
-        AiShelf shelf(provider, keymap.bashrc);
-        AskSession& session = shelf.session;
-        type_in(session, keymap, "list files");
-        for (int step = 0; step < 4; ++step)
-        {
-            session.type(kCursorLeft);
-        }
-        session.watch(100ms);
-        std::size_t before = session.shown().size();
-        session.type(kAsk);
-        ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", before));
-        provider.release();
-        ASSERT_TRUE(shelf.screen.shows("tries again. Esc returns", before))
-            << ::testing::PrintToString(session.shown().substr(before));
-        shelf.screen.settle(700ms);
-        EXPECT_NE(shelf.screen.press(kFocusKey).find("Shelf focus"), std::string::npos);
-        EXPECT_NE(shelf.screen.press("\r").find("No command to place"), std::string::npos);
-        EXPECT_NE(shelf.screen.press("\x1b").find("Bash focus"), std::string::npos);
-        // Closed by the dismiss key and by the focus key, and opened again.
-        for (const std::string_view close : {std::string_view("q"), kFocusKey})
-        {
-            shelf.screen.press(kFocusKey);
-            shelf.screen.press(close);
+            SCOPED_TRACE(keymap.name);
+            SCOPED_TRACE(shelf_keeps_focus ? "shelf focus" : "Bash focus");
+            const CommandProvider provider(listing_command(), true);
+            AiShelf shelf(provider, keymap.bashrc, sample_conversation());
+            AskSession& session = shelf.session;
+            type_in(session, keymap, "list files");
+            const std::size_t asked = session.shown().size();
+            session.type(kAsk);
+            ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", asked));
+            EXPECT_NE(shelf.screen.press(kFocusKey).find("Shelf focus"), std::string::npos);
+            EXPECT_NE(shelf.screen.press("\x1b[H").find("how do I find"), std::string::npos);
+            // Nothing is placed from the shelf while the request is pending.
+            EXPECT_NE(shelf.screen.press("\r").find("Waiting for the reply"), std::string::npos);
+            // Closed, opened and, for one case, left again.
+            shelf.screen.press("q");
             ASSERT_TRUE(wait_for_pty_rows(session, 24));
+            shelf.screen.press(kFocusKey);
+            ASSERT_TRUE(wait_for_pty_rows(session, 14));
+            if (!shelf_keeps_focus)
+            {
+                shelf.screen.press("\x1b");
+                // Back at bash, keys are still discarded, Enter included.
+                shelf.screen.press("x\r");
+            }
+            const std::size_t replied = session.shown().size();
+            provider.release();
+            ASSERT_TRUE(shelf.screen.shows("shows your request", replied))
+                << ::testing::PrintToString(session.shown().substr(replied));
+            shelf.screen.settle(700ms);
+            if (shelf_keeps_focus)
+            {
+                // The reply did not move the keyboard: Esc is the shelf's.
+                EXPECT_NE(shelf.screen.press("\x1b").find("Bash focus"), std::string::npos);
+            }
+            EXPECT_EQ(session.pty_rows(), 14);
+            expect_line(session, "ls -la", std::nullopt);
+            clear_line(session);
+            session.finish();
+            EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
         }
-        shelf.screen.press(kFocusKey);
-        ASSERT_TRUE(wait_for_pty_rows(session, 14));
-        // The shortcut in the shelf gives bash the focus and asks again with the line.
-        before = session.shown().size();
-        session.type(kAsk);
-        ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", before))
-            << ::testing::PrintToString(session.shown().substr(before));
-        shelf.screen.settle();
-        EXPECT_NE(session.shown().find("Bash focus", before), std::string::npos);
-        provider.release();
-        ASSERT_TRUE(provider.wait_for_returns(2));
-        shelf.screen.settle(700ms);
-        // And so does the shortcut from bash.
-        before = session.shown().size();
-        session.type(kAsk);
-        ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", before));
-        shelf.screen.settle();
-        provider.release();
-        ASSERT_TRUE(provider.wait_for_returns(3));
-        shelf.screen.settle(700ms);
-        ASSERT_EQ(provider.requests().size(), 3U);
-        for (const ai::CommandRequest& request : provider.requests())
-        {
-            EXPECT_EQ(request.line(), "list files");
-        }
-        // The line and the cursor are where they were.
-        const std::size_t report = session.shown().size();
-        session.type("\x07");
-        ASSERT_TRUE(session.wait_for(keymap.command_mode ? "<list files|" : "<list files|6>", report))
-            << ::testing::PrintToString(session.shown().substr(report));
-        clear_line(session);
-        session.finish();
-        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
     }
 }
 
-TEST(ShelfAssistance, TheShortcutInTheShelfCancelsAPendingRequestAsInBash)
+TEST(InlineWithShelf, TheShortcutInTheShelfCancelsAPendingRequestAsInBash)
 {
-    const CommandProvider provider(two_commands(), true);
+    const CommandProvider provider(listing_command(), true);
     AiShelf shelf(provider);
     AskSession& session = shelf.session;
-    shelf.screen.press(kFocusKey);
-    shelf.screen.press("\x1b");
-    shelf.ask("list files");
+    session.type("list files");
+    ASSERT_TRUE(session.wait_for("list files"));
+    const std::size_t asked = session.shown().size();
+    session.type(kAsk);
+    ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", asked));
     shelf.screen.press(kFocusKey);
     // Keys after it in the same read go nowhere.
     const std::string drawn = shelf.screen.press(std::string(kAsk) + "x\r");
-    EXPECT_NE(drawn.find("Cancelled"), std::string::npos) << ::testing::PrintToString(drawn);
     EXPECT_NE(drawn.find("Bash focus"), std::string::npos) << ::testing::PrintToString(drawn);
     ASSERT_TRUE(provider.wait_for_returns(1));
     EXPECT_EQ(provider.requests().size(), 1U);
@@ -5671,63 +5275,49 @@ TEST(ShelfAssistance, TheShortcutInTheShelfCancelsAPendingRequestAsInBash)
     EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }
 
-TEST(ShelfAssistance, AReplyForAShelfClosedMeanwhileSaysWhereItIs)
+TEST(InlineWithShelf, AfterAFailureOrARefusalTheLineIsKeptAndTheShortcutAsksAgain)
 {
-    const CommandProvider provider(two_commands(), true);
-    AiShelf shelf(provider);
-    AskSession& session = shelf.session;
-    shelf.ask("list files");
-    shelf.screen.press(kFocusKey);
-    shelf.screen.press("q");
-    ASSERT_TRUE(wait_for_pty_rows(session, 24));
-    const std::size_t replied = session.shown().size();
-    provider.release();
-    ASSERT_TRUE(shelf.screen.shows("The reply is in the AI shelf. Press F7", replied))
-        << ::testing::PrintToString(session.shown().substr(replied));
-    EXPECT_EQ(session.pty_rows(), 24);
-    EXPECT_NE(shelf.screen.press(kFocusKey).find("List every file"), std::string::npos);
-    shelf.screen.press("\x1b");
-    clear_line(session);
-    session.finish();
-}
-
-TEST(ShelfAssistance, WithoutTheShelfAssistanceIsInlineAndBenSaysWhyOnce)
-{
-    for (const bool small : {false, true})
+    const std::pair<ai::CommandReplyResult, std::string_view> cases[] = {
+        {std::unexpected(ai::ProviderError{.message = "the network is down"}), "the network is down"},
+        {ai::CommandReply{
+             .source = ai::reply_source::LocalStandIn{}, .outcome = ai::command_reply::Unable{.reason = "too vague"}},
+         "too vague"},
+        {command_reply_of("printf '\x1b[2J'", "Clears"), "could be placed"},
+    };
+    for (const ShelfKeymap& keymap : kShelfKeymaps)
     {
-        SCOPED_TRACE(small ? "too small" : "no cursor report");
-        const CommandProvider provider(two_commands());
-        AskSession session(
-            provider, std::string("PS1='$ '\n"), AiShortcut::CtrlSpace, {}, false, true, {}, Transcript{});
-        ASSERT_TRUE(session.wait_for(kCursorQuery));
-        if (small)
+        for (const auto& [reply, expected] : cases)
         {
-            session.type("\x1b[1;1R");
-            session.watch(200ms);
-            session.resize_screen(WindowSize{.rows = 9, .columns = 80});
-            session.watch(200ms);
+            SCOPED_TRACE(keymap.name);
+            SCOPED_TRACE(expected);
+            const CommandProvider provider(reply, true);
+            AiShelf shelf(provider, keymap.bashrc);
+            AskSession& session = shelf.session;
+            type_in(session, keymap, "list files");
+            for (int step = 0; step < 4; ++step)
+            {
+                session.type(kCursorLeft);
+            }
+            session.watch(100ms);
+            for (std::size_t round = 1; round <= 2; ++round)
+            {
+                const std::size_t before = session.shown().size();
+                session.type(kAsk);
+                ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", before));
+                provider.release();
+                ASSERT_TRUE(shelf.screen.shows(expected, before))
+                    << ::testing::PrintToString(session.shown().substr(before));
+                shelf.screen.settle();
+            }
+            EXPECT_EQ(provider.requests().size(), 2U);
+            EXPECT_EQ(session.pty_rows(), 24) << "the shelf was not opened";
+            // The line is as it was. The cursor is at its end, where bash moved it for the
+            // thinking line below.
+            expect_line(session, "list files", std::nullopt);
+            clear_line(session);
+            session.finish();
+            EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
         }
-        else
-        {
-            // The check is given up.
-            session.watch(1300ms);
-        }
-        const std::string_view note = small ? "(no AI shelf: terminal too small)" : "(no AI shelf: no cursor report)";
-        for (int round = 0; round < 2; ++round)
-        {
-            session.type("list files");
-            ASSERT_TRUE(session.wait_for("list files"));
-            const std::size_t before = session.shown().size();
-            session.type(kAsk);
-            // Placed inline, as before.
-            ASSERT_TRUE(session.wait_for("Suggestion 1 of 2", before))
-                << ::testing::PrintToString(session.shown().substr(before));
-            EXPECT_EQ(session.shown().find(note, before) != std::string::npos, round == 0);
-            session.type("\x15");
-            session.watch(300ms);
-        }
-        session.finish();
-        EXPECT_TRUE(session.executions_after().empty());
     }
 }
 

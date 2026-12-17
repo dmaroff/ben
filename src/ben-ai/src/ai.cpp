@@ -216,16 +216,12 @@ CommandReplyResult LocalStandIn::generate_commands(CommandRequest /*request*/, s
     {
         return std::unexpected(ProviderError{.message = "the request was stopped"});
     }
-    // Two fixed commands, so the inline flow can be tried without the API.
+    // A fixed command, so the inline flow can be tried without the API.
     return CommandReply{
         .source = reply_source::LocalStandIn{},
         .outcome =
             command_reply::Success{
-                .commands =
-                    {
-                        {.command = "ls -la", .description = "List files, including hidden ones"},
-                        {.command = "pwd", .description = "Show the current directory"},
-                    },
+                .suggestion = {.command = "ls -la", .description = "List files, including hidden ones"},
             },
     };
 }

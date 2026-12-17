@@ -1873,14 +1873,14 @@ void ask_for(const TmuxBen& ben, std::string_view request)
     ben.press("C-]");
 }
 
-TEST(ShelfInTmux, ARequestIsAnsweredInTheShelfAndItsCommandPlacedOnlyWhenChosen)
+TEST(ShelfInTmux, ACommandIsPlacedOnTheLineWithoutOpeningTheShelfOrRunningIt)
 {
     const std::optional<fs::path> tmux = find_tmux();
     if (!tmux)
     {
         GTEST_SKIP() << "tmux is needed as the test's terminal";
     }
-    TestDir dir("shelf-keys");
+    TestDir dir("inline-command");
     TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
     ben.type("clear");
@@ -1891,34 +1891,12 @@ TEST(ShelfInTmux, ARequestIsAnsweredInTheShelfAndItsCommandPlacedOnlyWhenChosen)
             return !rows.empty() && rows.front().ends_with(" $");
         }));
     ASSERT_NO_FATAL_FAILURE(ask_for(ben, "list files"));
-    // Opened by the request, which bash keeps the focus of.
+    // One command on the line, what to do next beneath it, and no shelf.
     ASSERT_TRUE(ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
-            return focus_is(rows, "Bash focus");
-        }))
-        << ::testing::PrintToString(ben.rows());
-    ASSERT_TRUE(ben.wait_for("Thinking, please wait")) << ::testing::PrintToString(ben.rows());
-    // Usable while the request is pending, and nothing typed reaches the line.
-    ASSERT_TRUE(focus_shelf(ben)) << ::testing::PrintToString(ben.rows());
-    ben.type("abc");
-    ASSERT_TRUE(ben.wait_for("List files, including hidden ones")) << ::testing::PrintToString(ben.rows());
-    EXPECT_TRUE(ben.rows().front().ends_with("$ list files")) << ::testing::PrintToString(ben.rows());
-    // An Enter as the reply arrives places nothing.
-    std::this_thread::sleep_for(std::chrono::milliseconds(700));
-    // The focus stays in the shelf across a new size.
-    ben.resize(80, 30);
-    ASSERT_TRUE(ben.wait_until(
-        [](const std::vector<std::string>& rows)
-        {
-            return focus_is(rows, "Shelf focus", 20);
-        }))
-        << ::testing::PrintToString(ben.rows());
-    ben.press("Enter");
-    ASSERT_TRUE(ben.wait_until(
-        [](const std::vector<std::string>& rows)
-        {
-            return focus_is(rows, "Bash focus", 20) && rows.front().ends_with("$ ls -la");
+            return no_shelf(rows) && rows.size() > 1 && rows.front().ends_with("$ ls -la") &&
+                   rows[1].find("Ctrl+] shows your request") != std::string::npos;
         }))
         << ::testing::PrintToString(ben.rows());
     std::this_thread::sleep_for(std::chrono::milliseconds(800));
@@ -2131,49 +2109,6 @@ TEST(ShelfInTmux, BensOwnLinesBelowThePromptNeverCostALineOfOutput)
     ASSERT_TRUE(open_shelf(ben)) << ::testing::PrintToString(ben.rows());
     ASSERT_TRUE(close_shelf(ben));
     EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << ::testing::PrintToString(ben.history());
-}
-
-TEST(ShelfInTmux, TheConversationIsAlignedAndDrawnAgainAtEachWidth)
-{
-    const std::optional<fs::path> tmux = find_tmux();
-    if (!tmux)
-    {
-        GTEST_SKIP() << "tmux is needed as the test's terminal";
-    }
-    TestDir dir("shelf-conversation");
-    TmuxBen ben(*tmux, dir);
-    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
-    // A request cancelled with the shelf open: it stays, on the right, its state on the left.
-    ASSERT_TRUE(open_shelf(ben)) << ::testing::PrintToString(ben.rows());
-    ASSERT_NO_FATAL_FAILURE(ask_for(ben, "compress the logs folder"));
-    ASSERT_TRUE(ben.wait_for("Thinking, please wait")) << ::testing::PrintToString(ben.rows());
-    ben.press("Escape");
-    ASSERT_TRUE(ben.wait_for("Cancelled")) << ::testing::PrintToString(ben.rows());
-    ben.press("C-u");
-    for (int cycle = 0; cycle < 3; ++cycle)
-    {
-        ASSERT_TRUE(close_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
-        ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
-        const std::vector<std::string> rows = ben.rows();
-        EXPECT_TRUE(rows[16].ends_with(std::string(20, ' ') + "compress the logs folder")) << rows[16];
-        EXPECT_EQ(rows[17], " Cancelled") << ::testing::PrintToString(rows);
-    }
-    ben.resize(50, 24);
-    EXPECT_TRUE(ben.wait_until(
-        [](const std::vector<std::string>& rows)
-        {
-            return shelf_below(rows, 14) && rows[16].ends_with(" compress the logs folder") && rows[16].size() == 49 &&
-                   rows[17] == " Cancelled";
-        }))
-        << ::testing::PrintToString(ben.rows());
-    // Ten rows of a 12-row terminal would leave bash too few: four, and the newest still shows.
-    ben.resize(80, 12);
-    EXPECT_TRUE(ben.wait_until(
-        [](const std::vector<std::string>& rows)
-        {
-            return shelf_below(rows, 8) && rows.size() == 12 && rows[11] == " Cancelled";
-        }))
-        << ::testing::PrintToString(ben.rows());
 }
 
 } // namespace

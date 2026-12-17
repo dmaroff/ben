@@ -414,7 +414,7 @@ public:
     }
 
     // Asks once whether the terminal reports the cursor, without opening the shelf or holding
-    // bash's output, so a request knows whether the shelf can show it (SHF-14).
+    // bash's output, so it is known by the time the shelf is wanted (SHF-14).
     [[nodiscard]] ShelfStep probe(readline::Clock::time_point now);
     [[nodiscard]] bool probing() const
     {

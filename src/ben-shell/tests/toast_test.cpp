@@ -518,4 +518,44 @@ TEST(TypingEffect, ThereIsNoEffectWhenTheCommandIsNotThereWholeOrIsTooLong)
     EXPECT_TRUE(typing.start("$ " + longest, longest, start, kPace));
 }
 
+TEST(Toast, WithMoreLinesAllowedWrapsBetweenWordsAndRemovesEveryRow)
+{
+    constexpr WindowSize size{.rows = 6, .columns = 20};
+    Screen screen(size.rows, size.columns);
+    // The prompt on the last row but one: the screen scrolls to make room.
+    screen.put(4, "$ list files");
+    Toast toast;
+    screen.write(toast.show("one two three four five six seven eight nine ten eleven", size, {}, kToastLifetime, 3));
+    EXPECT_EQ(screen.row(2), "$ list files");
+    EXPECT_EQ(screen.row(3), "  one two three");
+    EXPECT_EQ(screen.row(4), "  four five six");
+    EXPECT_EQ(screen.row(5), "  seven eight nine") << "what is beyond three rows is not shown";
+    EXPECT_EQ(screen.cursor_row(), 2U);
+    EXPECT_EQ(screen.cursor_column(), 12U);
+    screen.write(toast.dismiss());
+    for (std::size_t row = 3; row < size.rows; ++row)
+    {
+        EXPECT_EQ(screen.row(row), "") << row;
+    }
+    EXPECT_EQ(screen.row(2), "$ list files");
+}
+
+// With rows below that are not the toast's, such as the shelf's, only its own are cleared.
+TEST(Toast, DismissingSeveralRowsLeavesTheReservedRowsBelow)
+{
+    constexpr WindowSize size{.rows = 6, .columns = 20};
+    Screen screen(size.rows, size.columns);
+    screen.put(3, "shelf");
+    screen.put(0, "$ x");
+    Toast toast;
+    toast.set_rows_below_reserved(true);
+    screen.write(toast.show("one two three four five", size, {}, kToastLifetime, 2));
+    EXPECT_EQ(screen.row(1), "  one two three");
+    EXPECT_EQ(screen.row(2), "  four five");
+    screen.write(toast.dismiss());
+    EXPECT_EQ(screen.row(1), "");
+    EXPECT_EQ(screen.row(2), "");
+    EXPECT_EQ(screen.row(3), "shelf");
+}
+
 } // namespace

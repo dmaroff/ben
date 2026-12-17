@@ -132,7 +132,7 @@ std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPay
 
 std::string Answer::command() const
 {
-    const std::string_view name = kind == Kind::Focus ? "focus" : kind == Kind::Shelf ? "shelf" : "decline";
+    const std::string_view name = kind == Kind::Focus ? "focus" : "decline";
     return std::format("{} {}", name, id);
 }
 
@@ -324,12 +324,6 @@ std::optional<Resolution> Handoff::check_timeout(Clock::time_point now)
         state_ = Idle{};
     }
     return std::nullopt;
-}
-
-bool Handoff::holding_for_ask() const
-{
-    const Holding* holding = std::get_if<Holding>(&state_);
-    return holding != nullptr && holding->target == Target::Ask;
 }
 
 std::optional<Clock::time_point> Handoff::deadline() const

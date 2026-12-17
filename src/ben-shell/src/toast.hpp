@@ -59,13 +59,15 @@ class Toast
 public:
     // Shows `message` below the cursor, replacing any toast shown, on a terminal of `size`,
     // for `lifetime` from `now`. Characters that could move the cursor are dropped, and the
-    // message is cut to the width. On a terminal too small for it, nothing is shown, and any
-    // toast shown is removed. Returns what to write.
+    // message is cut to the width. With `max_lines` over 1 it is wrapped between words onto up
+    // to that many rows, as far as the terminal has them, and cut beyond. On a terminal too
+    // small for it, nothing is shown, and any toast shown is removed. Returns what to write.
     [[nodiscard]] std::string show(
         std::string_view message,
         WindowSize size,
         readline::Clock::time_point now,
-        readline::Clock::duration lifetime = kToastLifetime);
+        readline::Clock::duration lifetime = kToastLifetime,
+        std::size_t max_lines = 1);
 
     // Whether a toast is shown.
     [[nodiscard]] bool visible() const
@@ -99,8 +101,8 @@ public:
 private:
     struct Shown
     {
-        // The text as drawn, already safe and cut to the width.
-        std::string text;
+        // The rows as drawn, already safe and cut to the width. Not empty.
+        std::vector<std::string> lines;
         WindowSize size;
         readline::Clock::time_point start;
         readline::Clock::duration lifetime;

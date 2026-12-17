@@ -59,32 +59,30 @@
 // read holding a key that runs the line (Enter, Ctrl+J, and Ctrl+O in emacs mode) is
 // discarded, with the bell, so a command is never run before it is fully shown (D-28).
 //
-// Bash's acknowledgement of the first placement starts suggestion mode (SUG-2 to SUG-6,
-// D-40). `Suggestion 1 of 3 · Ctrl+↑/↓ to cycle` is drawn below the line, with the thinking
-// line's technique, once the command is fully shown. Ctrl+Down and Ctrl+Up, each alone in a
-// read at the prompt outside a paste, select the next or previous suggestion, wrapping: the
-// core sends a conditional placement over the selected command, which bash makes only if the
-// line is still exactly that command, at once, without the typing effect, and with no
-// request. Keys typed until bash replies are discarded, as for the first placement, but no
-// thinking line is shown. Keys that only move the cursor keep suggestion mode; any other key
-// ends it and is forwarded, and so do a prompt, a command start and a new request. Bash's
-// check, not Ben's list of keys, is what keeps an edited command from being replaced. Every
-// forwarded key removes the indicator first, as Enter must (SUG-6): once the cursor may have
-// moved, the row below it may be part of the line, so the indicator is drawn again only when
-// bash next leaves the cursor at the end, after a cycle or a toggle. In emacs mode Esc alone
-// puts the question back (SUG-11): the core forwards the ask sequence in its place, so bash's
-// toggle does it, and no request can follow, as nothing is held. Until bash answers it, with
-// `toggled` or `declined`, keys are discarded, so no AI shortcut reaches bash behind it whose
-// answer could be taken for this one's (D-28). In vi modes Esc is forwarded.
+// Bash's acknowledgement of the placement starts suggestion mode (SUG-2, SUG-5, SUG-6,
+// D-40, D-64). One command is placed. A line beneath it, `Ctrl+] shows your request · or add
+// a correction, then Ctrl+]`, with the configured shortcut, is drawn with the thinking line's
+// technique once the command is fully shown; it is only on the screen, never part of bash's
+// line. Keys that only move the cursor keep suggestion mode; any other key ends it and is
+// forwarded, and so do a prompt, a command start and a new request. Every forwarded key
+// removes that line first, as Enter must (SUG-6): once the cursor may have moved, the row
+// below it may be part of the command line, so it is drawn again only when bash next leaves
+// the cursor at the end, after a toggle. In emacs mode Esc alone puts the question back
+// (SUG-11): the core forwards the ask sequence in its place, so bash's toggle does it, and no
+// request can follow, as nothing is held. Until bash answers it, with `toggled` or
+// `declined`, keys are discarded, so no AI shortcut reaches bash behind it whose answer could
+// be taken for this one's (D-28). In vi modes Esc is forwarded.
+//
+// A reason for giving no command is shown below the prompt on up to three rows (SUG-7).
 //
 // The AI shortcut over the placed command, or over the question it replaced, swaps the two
 // back and forth (SUG-10, D-43). Bash decides, by comparing the line itself with both, and
 // swaps them without a request; Ben only ends its hold when bash says `toggled`, and handles
 // the keys held meanwhile as if just typed, except the keys that run the line when the
 // command comes back: typed before the command was on the screen, they are dropped, with the
-// bell (D-28). Bash keeps the command placed last, so
-// after cycling the toggle brings back the one selected, and suggestion mode resumes with it. Any other line is a new
-// request, whose reply replaces the suggestions. Up and Down are always bash's own.
+// bell (D-28). Suggestion mode resumes with the
+// command. Any other line is a new request, whose reply replaces it. Up and Down are always
+// bash's own.
 //
 // Recall (AIH-5 to AIH-12, D-47, D-54). The AI shortcut on an exactly empty line sends no
 // request: the core reads the session's distinct requests, newest first, from AI History and
@@ -290,8 +288,7 @@ struct Cancelled
     bool operator==(const Cancelled&) const = default;
 };
 
-// The commands of a successful reply that pass `CommandLine`, best first. Empty when none
-// passes.
+// The command of a successful reply, where it passes `CommandLine`. Empty when it does not.
 struct Suggested
 {
     std::vector<Suggestion> suggestions;
@@ -347,7 +344,7 @@ struct NotSent
 
 } // namespace placement_outcome
 
-// How the placement of the last request's first suggestion ended.
+// How the placement of the last request's command ended.
 using PlacementOutcome = std::variant<
     placement_outcome::Placed,
     placement_outcome::Refused,
@@ -415,7 +412,7 @@ public:
     // 24 rows of 80 columns when that fails. For tests. Call before `run`.
     void set_screen_size(std::function<WindowSize()> screen_size);
 
-    // The characters the terminal can show, for the suggestion indicator. `Charset::Utf8`
+    // The characters the terminal can show, for the line beneath a command. `Charset::Utf8`
     // unless set. Call before `run`.
     void set_charset(Charset charset);
 
@@ -439,10 +436,9 @@ public:
         resize_pty_ = std::move(resize_pty);
     }
 
-    // Turns on the AI shelf, which shows the AI shortcut's requests and replies where the
-    // terminal allows (SHF-14): the focus shortcut at the prompt moves the focus to it,
-    // opening it. `conversation` is what it starts with, for tests.
-    // Call after `set_charset`, `set_screen_size` and `set_pty_resize`, and before `run`.
+    // Turns on the AI shelf, where the terminal allows (SHF-14): the focus shortcut at the prompt moves the focus to
+    // it, opening it. `conversation` is what it starts with, for tests. Call after `set_charset`, `set_screen_size` and
+    // `set_pty_resize`, and before `run`.
     void enable_shelf(
         ShelfAppearance appearance = {},
         ShelfOptions options = {},
@@ -575,8 +571,6 @@ private:
         const Suggestion& suggestion,
         const std::string& expected,
         bool type_out);
-    // Places the next or previous suggestion over the selected one (SUG-4).
-    [[nodiscard]] std::expected<void, IoError> cycle(CycleDirection direction);
     // Starts recall over the empty line with the newest request, or says there is none (AIH-5).
     [[nodiscard]] std::expected<void, IoError> start_recall();
     // Places the older or newer request over the one shown, or the empty line past the newest
@@ -600,7 +594,7 @@ private:
     [[nodiscard]] std::expected<void, IoError> placement_timed_out();
     // Rings the bell and shows `message` below the prompt, as a status that bash's output at
     // the prompt moves below the line again until a key is typed or it fades.
-    [[nodiscard]] std::expected<void, IoError> show_status(std::string_view message);
+    [[nodiscard]] std::expected<void, IoError> show_status(std::string_view message, std::size_t max_lines = 1);
     // Whether `bytes` hold the AI shortcut, whole.
     [[nodiscard]] bool has_ai_shortcut(std::string_view bytes) const;
     // Whether keys are discarded: a request, a placement, or the toggle Esc asked for is pending.
@@ -618,28 +612,17 @@ private:
         }
         return recall_ ? recall_->mode : readline::EditingMode::Emacs;
     }
-    // Whether the shelf's keys work: also while a request shown in it is being answered, but not
-    // while bash places a command.
+    // Whether the shelf's keys work: also while a request is being answered, but not while bash
+    // places a command.
     [[nodiscard]] bool shelf_takes_keys() const
     {
-        return shelf_ && !placing_ && !escape_toggle_until_ && (!pending_ask_ || pending_exchange_);
+        return shelf_ && !placing_ && !escape_toggle_until_;
     }
-    // Whether a request made now is shown in the shelf.
-    [[nodiscard]] bool shelf_usable() const;
-    // Added to the thinking line, once, when the shelf cannot be used and the user has not
-    // been told why (SHF-14).
-    [[nodiscard]] std::string shelf_unavailable_note();
-    // Adds the request to the transcript and opens the shelf, the focus left with bash.
-    [[nodiscard]] std::expected<void, IoError> show_request_in_shelf(const std::string& line);
-    // Gives the pending request in the shelf its outcome.
-    [[nodiscard]] std::expected<void, IoError> resolve_in_shelf(Outcome outcome);
-    // Brings a reply into a view that follows the newest messages, and selects its first command.
-    void show_reply(std::uint64_t exchange);
     // Whether the thinking line is wanted: a request or its first placement is pending, not a
-    // cycle or a recall.
+    // recall.
     [[nodiscard]] bool thinking() const
     {
-        return !pending_exchange_ && (pending_ask_ || (placing_ && !cycling_to_ && !recalling_ && !shelf_placing_));
+        return pending_ask_ || (placing_ && !recalling_ && !shelf_placing_);
     }
     // The terminal's size, as `set_screen_size` decides.
     [[nodiscard]] WindowSize screen_size() const;
@@ -719,18 +702,6 @@ private:
     CommandSelection shelf_selection_;
     // Why nothing was placed, until the next key in the shelf or change of focus.
     std::string shelf_notice_;
-    // The request being confirmed by bash is to be shown in the shelf.
-    bool ask_in_shelf_ = false;
-    // The pending request in the transcript, while the shelf shows it.
-    std::optional<std::uint64_t> pending_exchange_;
-    // The shelf was closed before that request, and the user has not touched it since.
-    bool shelf_opened_by_ask_ = false;
-    // Where bash's cursor was when it confirmed the last request.
-    bool ask_cursor_at_end_ = true;
-    // Enter in the shelf places nothing until then, after a reply arrived.
-    std::optional<readline::Clock::time_point> reply_guard_until_;
-    bool shelf_unavailable_said_ = false;
-    std::string thinking_text_{kThinkingText};
     // The pending placement is the shelf's.
     bool shelf_placing_ = false;
     // After a placement from the shelf, a key that runs the line is discarded for a moment, so
@@ -825,17 +796,13 @@ private:
     // Whether a placement awaits bash's reply, and how the last one ended.
     bool placing_ = false;
     std::optional<PlacementOutcome> placement_outcome_;
-    // The suggestions of the last request, from its reply until a new request, a prompt or a
-    // command start, or a placement bash did not make or did not confirm (SUG-2 to SUG-6).
+    // The command of the last request, from its reply until a new request, a prompt or a
+    // command start, or a placement bash did not make or did not confirm (SUG-2, SUG-5, SUG-6).
     struct SuggestionState
     {
-        std::vector<Suggestion> suggestions;
-        // The one bash placed last: the one the indicator names, and the one bash's toggle
-        // brings back.
-        std::size_t selected = 0;
-        // Suggestion mode: the selected command is on the line, placed or toggled back by bash,
-        // and only keys that move the cursor have been typed since. Only then do Ctrl+Up and
-        // Ctrl+Down cycle.
+        Suggestion suggestion;
+        // Suggestion mode: the command is on the line, placed or toggled back by bash, and only
+        // keys that move the cursor have been typed since. Only then is the line beneath shown.
         bool active = false;
         // The cursor is still at the end of the line, where bash left it: no key has been
         // forwarded since. Only then is the row below free for the indicator.
@@ -844,8 +811,6 @@ private:
         readline::EditingMode mode = readline::EditingMode::Emacs;
     };
     std::optional<SuggestionState> suggestions_;
-    // The suggestion a cycle is placing, until bash replies. Empty for the first placement.
-    std::optional<std::size_t> cycling_to_;
     // Recall (AIH-5 to AIH-12): the requests to browse, from its start until it ends.
     struct RecallState
     {
@@ -873,7 +838,7 @@ private:
     // Esc in emacs sent the ask sequence for bash's toggle: until bash says `toggled` or
     // `declined`, a prompt or a command start, or this deadline, keys are discarded (D-28).
     std::optional<readline::Clock::time_point> escape_toggle_until_;
-    // `Suggestion <i> of <n>` below the line, in suggestion mode.
+    // The line beneath the placed command (`indicator_text`), in suggestion mode.
     LineBelow indicator_;
     Charset charset_ = Charset::Utf8;
     // The command whose redraw by readline is to be typed out, from its placement until the
@@ -889,6 +854,8 @@ private:
     // The status shown below the prompt, and whether bash's output still moves it below the
     // line: until a key is typed or it fades.
     std::string status_;
+    // How many rows it may take.
+    std::size_t status_lines_ = 1;
     bool status_follows_output_ = false;
     // Answers the pending AI shortcut request. A new one replaces it only after the previous
     // reply has arrived, or once the previous request has been cancelled and its worker moved

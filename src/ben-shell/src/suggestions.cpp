@@ -10,31 +10,14 @@
 namespace ben::shell
 {
 
-std::vector<Suggestion> placeable_suggestions(const ai::command_reply::Success& success)
+std::expected<Suggestion, CommandLineError> placeable_suggestion(const ai::command_reply::Success& success)
 {
-    std::vector<Suggestion> suggestions;
-    for (const ai::CommandSuggestion& entry : success.commands)
+    std::expected<CommandLine, CommandLineError> command = CommandLine::create(success.suggestion.command);
+    if (!command)
     {
-        std::expected<CommandLine, CommandLineError> command = CommandLine::create(entry.command);
-        if (command)
-        {
-            suggestions.push_back(Suggestion{.command = std::move(*command), .description = entry.description});
-        }
+        return std::unexpected(command.error());
     }
-    return suggestions;
-}
-
-std::optional<CommandLineError> first_rejection(const ai::command_reply::Success& success)
-{
-    for (const ai::CommandSuggestion& entry : success.commands)
-    {
-        std::expected<CommandLine, CommandLineError> command = CommandLine::create(entry.command);
-        if (!command)
-        {
-            return command.error();
-        }
-    }
-    return std::nullopt;
+    return Suggestion{.command = std::move(*command), .description = success.suggestion.description};
 }
 
 std::string_view rejection_reason(const CommandLineError& error)
@@ -150,15 +133,6 @@ std::optional<CycleDirection> cycle_direction(std::string_view bytes)
     return std::nullopt;
 }
 
-std::size_t cycled(std::size_t selected, std::size_t count, CycleDirection direction)
-{
-    if (direction == CycleDirection::Next)
-    {
-        return (selected + 1) % count;
-    }
-    return selected == 0 ? count - 1 : selected - 1;
-}
-
 bool only_cursor_movement(std::string_view bytes, readline::EditingMode mode)
 {
     if (bytes.empty())
@@ -177,14 +151,11 @@ bool only_cursor_movement(std::string_view bytes, readline::EditingMode mode)
     return true;
 }
 
-std::string indicator_text(std::size_t selected, std::size_t count, Charset charset)
+std::string indicator_text(std::string_view shortcut, Charset charset)
 {
-    std::string text = std::format("Suggestion {} of {}", selected + 1, count);
-    if (count > 1)
-    {
-        text += charset == Charset::Utf8 ? " \u00b7 Ctrl+\u2191/\u2193 to cycle" : " - Ctrl+Up/Down to cycle";
-    }
-    return text;
+    return std::format(
+        "{0} shows your request {1} or add a correction, then {0}", shortcut,
+        charset == Charset::Utf8 ? "\u00b7" : "-");
 }
 
 } // namespace ben::shell

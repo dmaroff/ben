@@ -176,10 +176,6 @@ private:
     MachineFingerprint fingerprint_;
 };
 
-// The most commands a command-generation reply may hold (AIR-1). A reply with more is
-// rejected whole, not cut.
-inline constexpr std::size_t kMaxCommandSuggestions = 3;
-
 // The most characters (Unicode code points) a command's description may hold. A reply with a
 // longer one is rejected whole, not cut, as the schema cannot enforce the limit.
 inline constexpr std::size_t kMaxCommandDescriptionCharacters = 256;
@@ -199,10 +195,10 @@ struct CommandSuggestion
 namespace command_reply
 {
 
-// One to `kMaxCommandSuggestions` commands, the best first.
+// The one best command (D-64).
 struct Success
 {
-    std::vector<CommandSuggestion> commands;
+    CommandSuggestion suggestion{};
 
     bool operator==(const Success&) const = default;
 };
