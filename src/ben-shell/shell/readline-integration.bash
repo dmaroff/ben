@@ -215,7 +215,7 @@ __ben_replace_line() {
     local token kind request hex line
     __ben_read_latest_command
     __ben_is_authentic "$token" || return
-    if [ "$kind" = place ] || [ "$kind" = shelf ] || [ "$kind" = recall ]; then
+    if [ "$kind" = place ] || [ "$kind" = refine ] || [ "$kind" = shelf ] || [ "$kind" = recall ]; then
         __ben_place "$request" "$hex" "$kind"
         return
     fi
@@ -305,10 +305,12 @@ __ben_place() {
                 ( $kind != shelf || ( -n $READLINE_LINE && ( -z $previous || $READLINE_LINE != "$previous" ) ) ) ]]; then
                 outcome=changed
             else
-                if [[ $kind != place ]]; then
+                if [[ $kind != place && $kind != refine ]]; then
                     __ben_question= __ben_suggestion= __ben_shown=
                 else
-                    if [[ -z $__ben_suggestion || $expected != "$__ben_suggestion" ]]; then
+                    # A refinement replaces the command and its correction: the question
+                    # stays the request first made.
+                    if [[ $kind == place && ( -z $__ben_suggestion || $expected != "$__ben_suggestion" ) ]]; then
                         __ben_question=$expected
                     fi
                     __ben_suggestion=$command
@@ -588,7 +590,13 @@ __ben_ask() {
         printf '\033]7777;token=%s;toggled;id=%s;shown=%s\007' "$__ben_session_token" "$id" "$__ben_shown"
         return
     fi
-    __ben_question= __ben_suggestion=
+    if [[ -n $__ben_suggestion && $READLINE_LINE == "$__ben_suggestion "* ]]; then
+        # The command with a correction after it: both are kept, so the command still
+        # toggles if the correction is removed, and a refinement keeps its question.
+        __ben_shown=command
+    else
+        __ben_question= __ben_suggestion=
+    fi
     printf '\033]7777;token=%s;activate;id=%s\007' "$__ben_session_token" "$id"
     __ben_await_answer "$id"
     if [[ $answer == focus ]] && ! read -t 0 && __ben_encode_line; then

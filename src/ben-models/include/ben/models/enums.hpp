@@ -45,12 +45,15 @@ enum class RequestClassification
     CommandAssistance,
     SessionTroubleshooting,
     SessionTroubleshootingWithHistory,
+    // Not the classifier's: a correction of Ben's placed command, never classified (SUG-13).
+    Refinement,
 };
 
 inline constexpr std::array kAllRequestClassifications{
     RequestClassification::CommandAssistance,
     RequestClassification::SessionTroubleshooting,
     RequestClassification::SessionTroubleshootingWithHistory,
+    RequestClassification::Refinement,
 };
 
 // Where an AI request stands (AIH-1, D-46). `Pending` until it ends, then exactly one of

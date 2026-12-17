@@ -362,6 +362,12 @@ public:
     {
         return std::unexpected(ai::ProviderError{.message = "not used"});
     }
+
+    [[nodiscard]] ai::CommandReplyResult refine_command(ai::RefinementRequest /*request*/, std::stop_token /*stop*/)
+        const override
+    {
+        return std::unexpected(ai::ProviderError{.message = "not used"});
+    }
 };
 
 // How the core enters the alternate screen for a dialog, and leaves it.
@@ -1110,6 +1116,62 @@ public:
         return result_;
     }
 
+    // A refinement is answered with the next of `refined`, or with the fixed result once none
+    // is left, and is held and counted among the returns as `generate_commands` is.
+    [[nodiscard]] ai::CommandReplyResult refine_command(ai::RefinementRequest request, std::stop_token stop)
+        const override
+    {
+        std::unique_lock lock(mutex_);
+        refinements_.push_back(std::move(request));
+        changed_.notify_all();
+        if (held_)
+        {
+            changed_.wait_for(
+                lock, stop, support::kWaitLimit,
+                [this]
+                {
+                    return releases_ > 0;
+                });
+            if (releases_ > 0)
+            {
+                --releases_;
+            }
+        }
+        ++returned_;
+        changed_.notify_all();
+        if (stop.stop_requested())
+        {
+            return std::unexpected(ai::ProviderError{.message = "the request was stopped"});
+        }
+        if (refined.empty())
+        {
+            return result_;
+        }
+        ai::CommandReplyResult next = std::move(refined.front());
+        refined.erase(refined.begin());
+        return next;
+    }
+
+    bool wait_for_refinements(std::size_t count) const
+    {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(
+            lock, support::kWaitLimit,
+            [&]
+            {
+                return refinements_.size() >= count;
+            });
+    }
+
+    [[nodiscard]] std::vector<ai::RefinementRequest> refinements() const
+    {
+        const std::scoped_lock lock(mutex_);
+        return refinements_;
+    }
+
+    // Set before the first refinement.
+    mutable std::vector<ai::CommandReplyResult> refined;
+
     // Waits until `count` requests have returned, and returns how many of them had been asked to
     // stop.
     std::optional<int> wait_for_returns(int count) const
@@ -1197,6 +1259,7 @@ private:
     mutable std::vector<ai::CommandRequest> requests_;
     mutable std::vector<ai::ClassificationRequest> classifications_;
     mutable int classified_ = 0;
+    mutable std::vector<ai::RefinementRequest> refinements_;
     mutable int releases_ = 0;
     mutable int returned_ = 0;
     mutable int stopped_ = 0;
@@ -1259,6 +1322,7 @@ std::string sent_until_forwarded(LiveCore& core, char probe = 'z')
 // <expected hex> <command hex>`.
 struct PlaceCommand
 {
+    std::string kind{};
     std::string request;
     std::uint64_t expiry = 0;
     std::string expected;
@@ -1272,19 +1336,28 @@ std::optional<PlaceCommand> wait_for_place(const LiveCore& core, std::size_t cou
     while (std::chrono::steady_clock::now() < deadline)
     {
         const std::string answers = core.answers();
+        // A refinement's placement is a `refine` command, otherwise the same.
         std::size_t found = 0;
         std::size_t last = std::string::npos;
-        for (std::size_t at = answers.find(" place "); at != std::string::npos; at = answers.find(" place ", at + 1))
+        for (std::size_t at = 0; at < answers.size(); at = answers.find('\n', at) + 1)
         {
-            ++found;
-            last = at;
+            const std::string_view line = std::string_view(answers).substr(at, answers.find('\n', at) - at);
+            if (line.contains(" place ") || line.contains(" refine "))
+            {
+                ++found;
+                last = line.find(" place ") != std::string_view::npos ? at + line.find(" place ")
+                                                                      : at + line.find(" refine ");
+            }
+            if (answers.find('\n', at) == std::string::npos)
+            {
+                break;
+            }
         }
         if (found >= count)
         {
             std::istringstream fields(answers.substr(last, answers.find('\n', last) - last));
-            std::string kind;
             PlaceCommand place;
-            fields >> kind >> place.request >> place.expiry >> place.expected >> place.command;
+            fields >> place.kind >> place.request >> place.expiry >> place.expected >> place.command;
             return place;
         }
         std::this_thread::sleep_for(10ms);
@@ -2847,6 +2920,211 @@ TEST(SuggestionCore, AReasonForNoCommandWrapsOntoAtMostThreeRows)
     EXPECT_EQ(place_count(core), 0U);
 }
 
+// Refinement in the core (SUG-13 to SUG-16, TEST-66).
+
+// Types `typed`, which ends with the shortcut, after a placed command, and plays bash
+// confirming `line` as activation `id`, at the same prompt.
+void ask_again(LiveCore& core, int id, std::string_view typed, std::string_view line)
+{
+    core.type(typed);
+    core.push(output("", {core.message(std::format("activate;id={}", id))}));
+    core.push(output("", {core.message(std::format("focused;id={};line={};point={}", id, to_hex(line), line.size()))}));
+}
+
+// Acknowledges the `count`th placement as `acknowledge_placement`, and checks that it is a
+// refinement's, which bash places without changing its question.
+void acknowledge_refinement(LiveCore& core, std::string_view line, std::string_view command, std::size_t count)
+{
+    const std::optional<PlaceCommand> place = wait_for_place(core, count);
+    ASSERT_TRUE(place) << core.answers();
+    EXPECT_EQ(place->kind, "refine");
+    EXPECT_EQ(place->expected, to_hex(line));
+    EXPECT_EQ(place->command, to_hex(command));
+    reply_to_place(core, *place, "placed", command);
+}
+
+TEST(RefinementCore, ACorrectionIsSentWithTheOriginalRequestUnclassifiedAndReplacesTheLine)
+{
+    CommandProvider provider(listing_reply());
+    provider.refined = {command_reply_of("ls -lS", "Largest first")};
+    LiveCore core(&provider);
+    ask_and_show(core, provider);
+    const std::size_t before = core.shown().size();
+    ask_again(core, 2, " by size\0"s, "ls -lt by size");
+    ASSERT_TRUE(provider.wait_for_refinements(1));
+    acknowledge_refinement(core, "ls -lt by size", "ls -lS", 2);
+    ASSERT_TRUE(core.wait_for(kIndicator, before));
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.classifications().size(), 1U) << "a refinement is not classified";
+    EXPECT_EQ(provider.requests().size(), 1U);
+    ASSERT_EQ(provider.refinements().size(), 1U);
+    EXPECT_EQ(
+        provider.refinements()[0],
+        ai::RefinementRequest("list files", {}, "ls -lt", "by size", ai::MachineFingerprint()));
+    ASSERT_EQ(core.recorded().size(), 2U);
+    EXPECT_EQ(core.recorded()[1].request, "ls -lt by size") << "as typed, which recall shows";
+    EXPECT_EQ(core.recorded()[1].classification, "Refinement");
+}
+
+TEST(RefinementCore, CorrectionsChainFromTheOriginalRequestAndTheOldestAreDropped)
+{
+    CommandProvider provider(listing_reply());
+    for (int number = 1; number <= 7; ++number)
+    {
+        provider.refined.push_back(command_reply_of(std::format("ls -{}", number), "Numbered"));
+    }
+    LiveCore core(&provider);
+    ask_and_show(core, provider);
+    std::string command = "ls -lt";
+    for (int number = 1; number <= 7; ++number)
+    {
+        const std::string line = std::format("{} change{}", command, number);
+        ask_again(core, number + 1, std::format(" change{}", number) + "\0"s, line);
+        ASSERT_TRUE(provider.wait_for_refinements(static_cast<std::size_t>(number)));
+        command = std::format("ls -{}", number);
+        acknowledge_refinement(core, line, command, static_cast<std::size_t>(number) + 1);
+    }
+    core.push(event::OutputClosed{});
+    core.finish();
+    const std::vector<ai::RefinementRequest> sent = provider.refinements();
+    ASSERT_EQ(sent.size(), 7U);
+    EXPECT_EQ(sent[1], ai::RefinementRequest("list files", {"change1"}, "ls -1", "change2", ai::MachineFingerprint()));
+    EXPECT_EQ(
+        sent[6], ai::RefinementRequest(
+                     "list files", {"change2", "change3", "change4", "change5", "change6"}, "ls -6", "change7",
+                     ai::MachineFingerprint()));
+}
+
+// A line is a new request, classified as usual, whenever the command is not Ben's own or the
+// line is not that command with a correction.
+TEST(RefinementCore, AHistoryOrClearingKeyEndsOwnershipAndMatchingTextNeverRestoresIt)
+{
+    for (const std::string_view key :
+         {"\x1b[A", "\x1b[B", "\x1b[5~", "\x1b[6~", "\x10", "\x0e", "\x12", "\x13", "\x15"})
+    {
+        SCOPED_TRACE(::testing::PrintToString(key));
+        const CommandProvider provider(listing_reply());
+        LiveCore core(&provider);
+        ask_and_show(core, provider);
+        core.type(key);
+        // Bash confirms a line that reads as the command with a correction.
+        ask_again(core, 2, " more\0"s, "ls -lt more");
+        ASSERT_TRUE(provider.wait_for_requests(2));
+        core.push(event::OutputClosed{});
+        core.finish();
+        EXPECT_TRUE(provider.refinements().empty());
+        EXPECT_EQ(provider.classifications().size(), 2U);
+        EXPECT_EQ(provider.requests()[1].line(), "ls -lt more");
+    }
+}
+
+TEST(RefinementCore, MovementAndPastedTextKeepOwnership)
+{
+    const CommandProvider provider(listing_reply());
+    LiveCore core(&provider);
+    ask_and_show(core, provider);
+    core.type("\x1b[D");
+    core.type("\x1b[F");
+    core.type("\x1b[200~ pasted\x1b[201~");
+    ask_again(core, 2, "\0"s, "ls -lt pasted");
+    ASSERT_TRUE(provider.wait_for_refinements(1));
+    core.push(event::OutputClosed{});
+    core.finish();
+}
+
+TEST(RefinementCore, AnotherLineOrAnotherPromptIsANewRequest)
+{
+    struct Case
+    {
+        std::string_view line;
+        bool new_prompt;
+    };
+    for (const Case& test : {Case{"ls -l more", false}, Case{"ls -ltr", false}, Case{"ls -lt more", true}})
+    {
+        SCOPED_TRACE(test.line);
+        const CommandProvider provider(listing_reply());
+        LiveCore core(&provider);
+        ask_and_show(core, provider);
+        if (test.new_prompt)
+        {
+            core.push(output("$ ", {core.message("prompt")}));
+        }
+        ask_again(core, 2, "\0"s, test.line);
+        ASSERT_TRUE(provider.wait_for_requests(2));
+        core.push(event::OutputClosed{});
+        core.finish();
+        EXPECT_TRUE(provider.refinements().empty());
+    }
+}
+
+TEST(RefinementCore, AFailedUnableOrRejectedRefinementKeepsTheRecordForAnotherTry)
+{
+    CommandProvider provider(listing_reply());
+    provider.refined = {
+        std::unexpected(ai::ProviderError{.message = "could not reach Anthropic"}),
+        ai::CommandReply{
+            .source = ai::reply_source::LocalStandIn{}, .outcome = ai::command_reply::Unable{.reason = "which size?"}},
+        command_reply_of("ls\nrm", "Two lines"),
+        command_reply_of("ls -lS", "Largest first"),
+    };
+    LiveCore core(&provider);
+    ask_and_show(core, provider);
+    const std::string_view statuses[] = {"could not reach Anthropic", "which size?", "split over several lines"};
+    int id = 2;
+    std::string_view typed = " by size";
+    for (const std::string_view status : statuses)
+    {
+        const std::size_t before = core.shown().size();
+        ask_again(core, id, std::string(typed) + "\0"s, "ls -lt by size");
+        ASSERT_TRUE(core.wait_for(status, before)) << core.shown();
+        typed = "";
+        ++id;
+    }
+    ask_again(core, id, "\0"s, "ls -lt by size");
+    acknowledge_refinement(core, "ls -lt by size", "ls -lS", 2);
+    core.push(event::OutputClosed{});
+    core.finish();
+    ASSERT_EQ(provider.refinements().size(), 4U);
+    EXPECT_EQ(provider.refinements()[3], provider.refinements()[0]) << "no failed correction is kept";
+    EXPECT_EQ(provider.requests().size(), 1U);
+}
+
+TEST(RefinementCore, ACancelledRefinementKeepsTheRecordForAnotherTry)
+{
+    const CommandProvider provider(listing_reply(), true);
+    LiveCore core(&provider);
+    ask(core, 1, "list files\0"s, "list files");
+    ASSERT_TRUE(provider.wait_for_requests(1));
+    provider.release();
+    acknowledge_placement(core, "list files", "ls -lt");
+    ask_again(core, 2, " by size\0"s, "ls -lt by size");
+    ASSERT_TRUE(provider.wait_for_refinements(1));
+    core.type("\x1b");
+    ASSERT_TRUE(provider.wait_for_returns(2));
+    ask_again(core, 3, "\0"s, "ls -lt by size");
+    ASSERT_TRUE(provider.wait_for_refinements(2));
+    provider.release();
+    acknowledge_refinement(core, "ls -lt by size", "ls -lt", 2);
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.refinements()[0], provider.refinements()[1]);
+}
+
+// D-66b: a command placed inline for a troubleshooting request can be refined until S5.
+TEST(RefinementCore, ACommandForATroubleshootingRequestCanBeRefined)
+{
+    CommandProvider provider(listing_reply());
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    LiveCore core(&provider);
+    ask_and_show(core, provider);
+    ask_again(core, 2, " more\0"s, "ls -lt more");
+    ASSERT_TRUE(provider.wait_for_refinements(1));
+    core.push(event::OutputClosed{});
+    core.finish();
+    EXPECT_EQ(provider.classifications().size(), 1U);
+}
+
 // A made-up conversation for the shelf's keys and placement.
 Transcript sample_conversation()
 {
@@ -3691,14 +3969,15 @@ TEST(AskWithBash, AnEditedCommandIsNeverReplacedAndTheShortcutThenAsksAboutIt)
         const CommandProvider provider(suggested_reply());
         AskSession session(provider, std::string(keymap.bashrc));
         ask_and_place_in(session, provider, keymap);
-        // The user's edit makes the line theirs: the shortcut does not toggle it away.
-        session.type(" edi\"\"ted");
+        // The user's edit makes the line theirs: the shortcut does not toggle it away. No space
+        // follows the command, so it is not a refinement either (SUG-13).
+        session.type("; echo edi\"\"ted");
         ASSERT_TRUE(session.wait_for("edi\"\"ted")) << keymap.name;
         session.watch(200ms);
         const std::size_t before = session.shown().size();
         session.type("\0"s);
         ASSERT_TRUE(provider.wait_for_requests(2)) << keymap.name << ": " << session.shown();
-        EXPECT_EQ(provider.requests().at(1).line(), std::string(kSuggested) + " edi\"\"ted") << keymap.name;
+        EXPECT_EQ(provider.requests().at(1).line(), std::string(kSuggested) + "; echo edi\"\"ted") << keymap.name;
         // Placed before bash stops, so the placement is not written to a closed pipe.
         ASSERT_TRUE(session.wait_for(kSuggested, before)) << keymap.name << ": " << session.shown();
         session.finish();
@@ -3908,6 +4187,101 @@ TEST(AskWithBash, TheCommandIsPlacedWithItsLineBeneathAndEnterRunsItAloneInEvery
         EXPECT_EQ(session.shown().find(kAskedLineRan), std::string::npos) << keymap.name;
         EXPECT_EQ(session.shown().find("command not found"), std::string::npos) << keymap.name;
     }
+}
+
+// The command a refinement gives, and what running it displays. It starts differently from
+// the others, so readline draws it whole.
+constexpr std::string_view kRefined = "true; echo ref\"\"ined-command";
+constexpr std::string_view kRefinedRan = "refined-command\r\n";
+
+TEST(AskWithBash, ARefinementReplacesTheLineAndTheShortcutThenTogglesTheOriginalRequestInEveryKeymap)
+{
+    for (const Keymap& keymap : kKeymaps)
+    {
+        CommandProvider provider(suggested_reply());
+        provider.refined = {
+            std::unexpected(ai::ProviderError{.message = "could not reach Anthropic"}),
+            command_reply_of(std::string(kRefined), "Refined"),
+        };
+        AskSession session(provider, std::string(keymap.bashrc));
+        ask_and_place_in(session, provider, keymap);
+        // Vi command mode: back to insert mode, at the end, to type the correction.
+        const std::string_view append = keymap.after_placement.empty() ? "" : "A";
+        session.type(std::string(append) + " please");
+        ASSERT_TRUE(session.wait_for("please")) << keymap.name;
+        // A failure keeps the line, and the shortcut asks again.
+        std::size_t before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for("could not reach Anthropic", before)) << keymap.name << ": " << session.shown();
+        session.watch(200ms);
+        before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kRefined, before)) << keymap.name << ": " << session.shown();
+        session.watch(500ms);
+        // The toggle is between the refined command and the request first made.
+        before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kAskedLine, before)) << keymap.name;
+        session.watch(200ms);
+        before = session.shown().size();
+        session.type("\0"s);
+        ASSERT_TRUE(session.wait_for(kRefined, before)) << keymap.name;
+        session.watch(kRunWait);
+        EXPECT_TRUE(session.enter_until(kRefinedRan)) << keymap.name;
+        session.finish();
+        EXPECT_EQ(provider.requests().size(), 1U) << keymap.name;
+        ASSERT_EQ(provider.refinements().size(), 2U) << keymap.name;
+        EXPECT_EQ(provider.refinements()[1].original(), kAskedLine) << keymap.name;
+        EXPECT_EQ(provider.refinements()[1].command(), kSuggested) << keymap.name;
+        EXPECT_EQ(provider.refinements()[1].correction(), "please") << keymap.name;
+        for (const std::string_view ran : {kSuggestedRan, kAskedLineRan})
+        {
+            EXPECT_EQ(session.shown().find(ran), std::string::npos) << keymap.name << ": " << ran;
+        }
+    }
+}
+
+// A refinement that failed keeps the toggle: removing the correction gives the command again.
+TEST(AskWithBash, ARemovedCorrectionLeavesTheCommandTogglingAsBefore)
+{
+    CommandProvider provider(suggested_reply());
+    provider.refined = {std::unexpected(ai::ProviderError{.message = "could not reach Anthropic"})};
+    AskSession session(provider, "set -o emacs\n");
+    ask_and_place_in(session, provider, kKeymaps[0]);
+    session.type(" no");
+    ASSERT_TRUE(session.wait_for(" no"));
+    std::size_t before = session.shown().size();
+    session.type("\0"s);
+    ASSERT_TRUE(session.wait_for("could not reach Anthropic", before));
+    session.watch(200ms);
+    session.type("\x7f\x7f\x7f");
+    session.watch(300ms);
+    before = session.shown().size();
+    session.type("\0"s);
+    ASSERT_TRUE(session.wait_for(kAskedLine, before)) << session.shown();
+    session.finish();
+    EXPECT_EQ(provider.requests().size(), 1U);
+    EXPECT_EQ(provider.refinements().size(), 1U);
+}
+
+// Real history: a line brought back with Up is the user's, even where it reads as Ben's
+// command with a correction.
+TEST(AskWithBash, ALineFromHistoryIsNeverARefinement)
+{
+    const CommandProvider provider(suggested_reply());
+    AskSession session(provider, "set -o emacs\n");
+    ask_and_place_in(session, provider, kKeymaps[0]);
+    // Up and Down, back to the placed command, then more text.
+    session.type("\x1b[A");
+    session.watch(300ms);
+    session.type("\x1b[B");
+    session.watch(300ms);
+    session.type(" extra\0"s);
+    ASSERT_TRUE(provider.wait_for_requests(2)) << session.shown();
+    session.watch(500ms);
+    session.finish();
+    EXPECT_TRUE(provider.refinements().empty());
+    EXPECT_EQ(provider.requests()[1].line(), std::string(kSuggested) + " extra");
 }
 
 TEST(AskWithBash, AnEditedCommandEndsSuggestionModeAndIsRunAsEdited)

@@ -681,4 +681,80 @@ TEST(CommandGeneration, TheLocalStandInGivesAFixedCommandAndSendsNothing)
             }));
 }
 
+// Refinement (SUG-14, TEST-66).
+
+CommandReplyResult refine(const AnthropicProvider& provider, std::vector<std::string> earlier)
+{
+    return provider.refine_command(
+        ben::ai::RefinementRequest(
+            "list files", std::move(earlier), "ls -lS", "include \"hidden\" ones", fingerprint()),
+        {});
+}
+
+// The JSON object in the request's second text block.
+json refinement_sent(const std::string& body)
+{
+    const json request = json::parse(body);
+    return json::parse(request.at("messages").at(0).at("content").at(1).at("text").get<std::string>());
+}
+
+TEST(Refinement, SendsTheRequestTheCorrectionsAndTheCommandAndNothingElse)
+{
+    Sent sent;
+    const CommandReplyResult result = refine(provider_with(sent, replying(kSuccess)), {"by size", "largest first"});
+    ASSERT_TRUE(result.has_value()) << error_of(result);
+    ASSERT_EQ(sent.requests.size(), 1U);
+    const json request = json::parse(sent.requests[0].body);
+    ASSERT_EQ(request.at("messages").size(), 1U);
+    ASSERT_EQ(request.at("messages").at(0).at("content").size(), 2U);
+    EXPECT_EQ(
+        refinement_sent(sent.requests[0].body),
+        json::parse(R"({"original_request": "list files", "earlier_corrections": ["by size", "largest first"],
+                        "current_command": "ls -lS", "correction": "include \"hidden\" ones"})"));
+    // The same schema as a command request, so the reply is checked the same way.
+    Sent command;
+    ASSERT_TRUE(generate(provider_with(command, replying(kSuccess))).has_value());
+    EXPECT_EQ(request.at("output_config"), json::parse(command.requests[0].body).at("output_config"));
+    const std::string instructions = request.at("system").get<std::string>();
+    EXPECT_NE(instructions.find("added a correction"), std::string::npos);
+    EXPECT_FALSE(request.contains("tools"));
+}
+
+TEST(Refinement, KeepsTheFiveNewestEarlierCorrections)
+{
+    Sent sent;
+    ASSERT_TRUE(refine(provider_with(sent, replying(kSuccess)), {"1", "2", "3", "4", "5", "6", "7"}).has_value());
+    const json refinement = refinement_sent(sent.requests[0].body);
+    EXPECT_EQ(refinement.at("earlier_corrections"), json::parse(R"(["3", "4", "5", "6", "7"])"));
+    EXPECT_EQ(refinement.at("original_request"), "list files");
+}
+
+TEST(Refinement, AMalformedReplyIsCorrectedOnceAndThenFinal)
+{
+    Sent sent;
+    const CommandReplyResult result =
+        refine(scripted_provider(sent, {reason_with_success(), reason_with_success(), replying(kSuccess)}), {});
+    EXPECT_EQ(
+        error_of(result),
+        "Anthropic's reply was not in the expected form: a reason with success (after one correction attempt)");
+    ASSERT_EQ(sent.requests.size(), 2U);
+    json first = json::parse(sent.requests[0].body);
+    json second = json::parse(sent.requests[1].body);
+    const std::string instructions = first.at("system").get<std::string>();
+    EXPECT_TRUE(second.at("system").get<std::string>().starts_with(instructions));
+    first.erase("system");
+    second.erase("system");
+    EXPECT_EQ(first, second);
+    EXPECT_EQ(sent.requests[1].body.find("SECRET-REPLY-TEXT"), std::string::npos);
+}
+
+TEST(Refinement, TheLocalStandInGivesAnotherFixedCommand)
+{
+    const LocalStandIn stand_in(std::chrono::milliseconds{0});
+    const CommandReplyResult result = stand_in.refine_command(
+        ben::ai::RefinementRequest("list files", {}, "ls -la", "and below", MachineFingerprint()), {});
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(std::get<command_reply::Success>(result->outcome).suggestion.command, "ls -laR");
+}
+
 } // namespace

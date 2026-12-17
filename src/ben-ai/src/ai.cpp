@@ -226,4 +226,17 @@ CommandReplyResult LocalStandIn::generate_commands(CommandRequest /*request*/, s
     };
 }
 
+CommandReplyResult LocalStandIn::refine_command(RefinementRequest request, std::stop_token stop) const
+{
+    CommandReplyResult reply =
+        generate_commands(CommandRequest(request.original(), request.fingerprint()), std::move(stop));
+    if (reply)
+    {
+        reply->outcome = command_reply::Success{
+            .suggestion = {.command = "ls -laR", .description = "List files in every folder below"},
+        };
+    }
+    return reply;
+}
+
 } // namespace ben::ai

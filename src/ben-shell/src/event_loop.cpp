@@ -580,6 +580,7 @@ std::expected<void, IoError> Core::handle_shelf_placement(const readline::Placem
     }
     // The line no longer holds what inline assistance or recall put there.
     suggestions_.reset();
+    owned_.reset();
     recall_.reset();
     enter_guard_ = EnterGuard{.until = readline::Clock::now() + kShelfEnterGuard, .mode = reply.mode};
     shelf_placed_ = shelf_pending_;
@@ -1083,9 +1084,15 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
             return hidden;
         }
     }
+    const readline::PasteTracker paste_before = paste_;
     readline::InputDecision decision = handoff_.input(bytes, paste_, at_prompt, readline::Clock::now());
     if (!decision.forward.empty())
     {
+        // Once a key has left the line, matching text never makes it Ben's again (SUG-13).
+        if (owned_ && leaves_the_line(decision.forward, paste_before))
+        {
+            owned_.reset();
+        }
         // What bash prints next is the key's doing, not the placed command's redraw.
         awaited_redraw_.reset();
         // Fails only once bash's input is closed, when its output is about to end too.
@@ -1136,9 +1143,6 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
     }
     if (granted->target == readline::Target::Ask)
     {
-        // Bash has forgotten the question and the suggestions: this line is a new request, or
-        // starts recall.
-        suggestions_.reset();
         recall_.reset();
         // The bytes held after the shortcut are dropped (ASK-6). An Escape that ends them, or
         // the shortcut again, was pressed while bash confirmed: the request is cancelled
@@ -1178,6 +1182,34 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
     EventQueue& replies = assistant_->replies;
     // Recorded exactly as submitted, before it is sent (AIH-1, AIH-3).
     pending_message_ = history_ ? history_->request_submitted(line, provider.source()) : std::nullopt;
+    refinement_.reset();
+    if (const std::optional<std::string> correction = owned_ ? correction_of(line, owned_->command) : std::nullopt)
+    {
+        // Ben's own command with a correction after it: not classified (SUG-14).
+        refinement_.emplace(owned_->request, owned_->corrections, owned_->command, *correction, fingerprint_);
+        asked_ = *owned_;
+        asked_->corrections.push_back(*correction);
+        if (asked_->corrections.size() > ai::kMaxEarlierCorrections)
+        {
+            asked_->corrections.erase(asked_->corrections.begin());
+        }
+        if (history_ && pending_message_)
+        {
+            history_->request_refinement(*pending_message_);
+        }
+        pending_ask_ = id;
+        ask_line_ = line;
+        ask_shell_messages_ = shell_messages_;
+        if (std::expected<void, IoError> started = start_answer(); !started || !pending_ask_)
+        {
+            return started;
+        }
+        return write_screen(thinking_.show(kThinkingText, screen_size()));
+    }
+    // Another request: what Ben placed before is no longer its own.
+    suggestions_.reset();
+    owned_.reset();
+    asked_ = OwnedCommand{.request = line};
     try
     {
         // Classified first, with only the line (CLS-1, CLS-2); the core then decides the next
@@ -1262,16 +1294,18 @@ std::expected<void, IoError> Core::start_answer()
     try
     {
         ask_worker_ = std::jthread(
-            [&provider, &replies, id,
-             request = ai::CommandRequest(ask_line_, fingerprint_)](std::stop_token stop) mutable
+            [&provider, &replies, id, request = ai::CommandRequest(ask_line_, fingerprint_),
+             refinement = refinement_](std::stop_token stop) mutable
             {
                 ai::CommandReplyResult result =
                     std::unexpected(ai::ProviderError{.message = "the request ended unexpectedly"});
                 try
                 {
-                    // Only the line, unchanged, and the fingerprint (ASK-3). `stop` is the
-                    // worker's own, requested when the request is cancelled.
-                    result = provider.generate_commands(std::move(request), std::move(stop));
+                    // A refinement sends what SUG-14 names; any other request only the line,
+                    // unchanged, and the fingerprint (ASK-3). `stop` is the worker's own,
+                    // requested when the request is cancelled.
+                    result = refinement ? provider.refine_command(std::move(*refinement), std::move(stop))
+                                        : provider.generate_commands(std::move(request), std::move(stop));
                 }
                 catch (...)
                 {
@@ -1340,6 +1374,10 @@ std::expected<void, IoError> Core::handle_command_reply(event::CommandReply repl
                 record_request_end(end);
                 ask_outcome_ = ask_outcome::Suggested{.suggestions = {*suggestion}};
                 // The thinking line stays until bash acknowledges the placement.
+                if (asked_)
+                {
+                    asked_->command = suggestion->command.text();
+                }
                 suggestions_ = SuggestionState{.suggestion = std::move(*suggestion)};
                 return place(suggestions_->suggestion, ask_line_, true);
             }
@@ -1393,7 +1431,7 @@ std::expected<void, IoError> Core::place(const Suggestion& suggestion, const std
                  {
                      return pty_.send(keys);
                  },
-                 readline::Clock::now(), kPlacementTimeout);
+                 readline::Clock::now(), kPlacementTimeout, refinement_.has_value());
              !started)
     {
         not_sent = readline::to_string(started.error());
@@ -1429,6 +1467,8 @@ std::expected<void, IoError> Core::place(const Suggestion& suggestion, const std
 
 std::expected<void, IoError> Core::start_recall()
 {
+    suggestions_.reset();
+    owned_.reset();
     std::vector<std::string> recalled;
     if (history_)
     {
@@ -1563,6 +1603,8 @@ std::expected<void, IoError> Core::handle_placement(const readline::PlacementMes
         // Placed, not executed, with the cursor at the end. Readline redraws the line after
         // bash's handler, unless the redraw has come already and is being typed.
         placement_outcome_ = placement_outcome::Placed{.command = reply.line};
+        // Bash placed it: the command is Ben's own from here.
+        owned_ = std::exchange(asked_, std::nullopt);
         if (awaited_redraw_)
         {
             awaited_redraw_->until = readline::Clock::now() + kRedrawWait;
@@ -1577,7 +1619,8 @@ std::expected<void, IoError> Core::handle_placement(const readline::PlacementMes
     }
     awaited_redraw_.reset();
     placement_outcome_ = placement_outcome::Refused{.result = reply.result};
-    // Refused: the line is the user's, and bash holds nothing.
+    // Refused: the line is the user's, and nothing was placed. A refinement's earlier record
+    // stays, as bash's does.
     suggestions_.reset();
     return show_status(refusal_text(reply.result, false));
 }
@@ -1589,6 +1632,7 @@ std::expected<void, IoError> Core::placement_timed_out()
     placement_outcome_ = placement_outcome::NotConfirmed{};
     // Bash may have placed it or not: nothing it holds is known any more.
     suggestions_.reset();
+    owned_.reset();
     recall_.reset();
     recalling_.reset();
     shelf_placed_.reset();
@@ -1975,6 +2019,7 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         awaited_redraw_.reset();
         shelf_placed_.reset();
         suggestions_.reset();
+        owned_.reset();
         recall_.reset();
         escape_toggle_until_.reset();
         if (*message == readline::ShellMessage::Prompt)

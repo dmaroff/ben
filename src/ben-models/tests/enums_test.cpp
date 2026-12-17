@@ -30,7 +30,7 @@ TEST(Enums, StoredNamesAreFixed)
     EXPECT_EQ(
         names(kAllRequestClassifications),
         (std::vector<std::string_view>{
-            "CommandAssistance", "SessionTroubleshooting", "SessionTroubleshootingWithHistory"}));
+            "CommandAssistance", "SessionTroubleshooting", "SessionTroubleshootingWithHistory", "Refinement"}));
     EXPECT_EQ(
         names(kAllMessageStatuses),
         (std::vector<std::string_view>{"Pending", "Succeeded", "Unable", "Failed", "Cancelled"}));

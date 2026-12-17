@@ -36,6 +36,11 @@ static_assert(std::has_virtual_destructor_v<Provider>);
 // one for the fingerprint or shell context, changes its size and stops the build until it is
 // reviewed.
 static_assert(sizeof(ClassificationRequest) == sizeof(std::string));
+// A refinement request holds what SUG-14 names and nothing more: the request, the earlier
+// corrections, the command, the correction and the fingerprint.
+static_assert(
+    sizeof(ben::ai::RefinementRequest) ==
+    3 * sizeof(std::string) + sizeof(std::vector<std::string>) + sizeof(ben::ai::MachineFingerprint));
 
 // Records the requests it is asked to classify, and answers each with `answer`.
 class RecordingClassifier final : public Provider
@@ -59,6 +64,13 @@ public:
 
     [[nodiscard]] ben::ai::CommandReplyResult generate_commands(
         ben::ai::CommandRequest /*request*/,
+        std::stop_token /*stop*/) const override
+    {
+        return std::unexpected(ProviderError{.message = "not used"});
+    }
+
+    [[nodiscard]] ben::ai::CommandReplyResult refine_command(
+        ben::ai::RefinementRequest /*request*/,
         std::stop_token /*stop*/) const override
     {
         return std::unexpected(ProviderError{.message = "not used"});

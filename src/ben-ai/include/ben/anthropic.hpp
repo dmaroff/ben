@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stop_token>
@@ -80,6 +81,7 @@ public:
     [[nodiscard]] ReplySource source() const override;
     [[nodiscard]] ClassificationResult classify(ClassificationRequest request, std::stop_token stop) const override;
     [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const override;
+    [[nodiscard]] CommandReplyResult refine_command(RefinementRequest request, std::stop_token stop) const override;
 
     // Stops every request, for good: one in progress ends soon after, usually within a
     // second, while connecting or waiting for data, and any later one sends nothing. Each
@@ -88,6 +90,12 @@ public:
     void stop();
 
 private:
+    // Sends the request `body` builds from `instructions`, and reads a command reply, with the
+    // one correction attempt of AIR-9.
+    [[nodiscard]] CommandReplyResult command_exchange(
+        std::string_view instructions,
+        const std::function<std::string(std::string_view)>& body,
+        std::stop_token stop) const;
     // Sends one Messages request with `body` and returns the reply's text, once the stream
     // has ended normally, or why there is none. The transfer stops when `stop` does, or the
     // provider's `stop`.

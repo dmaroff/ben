@@ -42,6 +42,8 @@ std::string_view to_string(RequestClassification value)
             return "SessionTroubleshooting";
         case RequestClassification::SessionTroubleshootingWithHistory:
             return "SessionTroubleshootingWithHistory";
+        case RequestClassification::Refinement:
+            return "Refinement";
     }
     std::unreachable();
 }

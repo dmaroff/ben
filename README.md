@@ -24,11 +24,12 @@ The AI helps you build commands. It is an advisor, not an operator. Ben's own sc
 - **Commands from plain words.** Type what you want where you would type a command, for example `β ~/projects $ list files by modification date`, and press `Ctrl+]`. Enter still runs the line in Bash as always. You can choose another key: see [Settings](#settings).
 - **A moment to think.** Your request stays on the line while `Thinking, please wait...` shows beneath the prompt. Keys you type meanwhile, Enter included, are ignored, so nothing runs by accident. Bash keeps running, and `Esc` cancels, leaving your request on the line.
 - **The command on your line.** Ben replaces your request with one command, for example `ls -lt`, which appears as if typed, where you can read it, edit it, run it with Enter, or delete it. Press `Ctrl+]` again to see your request, and once more for the command, without asking the AI again; once you edit either, `Ctrl+]` asks about your edited line. Up and Down browse your Bash history, as always. Ben never presses Enter for you, and never runs a command itself.
+- **Change it in your own words.** Not quite right? Add a correction after the command, separated by a space, for example `ls -lt include hidden files`, and press `Ctrl+]` again. Ben sends your first request, the command and your corrections, and replaces the whole line with a better command, still never run. This works while the command is the one Ben just placed: after `Up`, `Down`, `Ctrl+R`, `Ctrl+U` and other keys that bring another line or clear it, `Ctrl+]` sends your line as a new request.
 - **Commands that fit your system.** Ben tells the AI a few facts about your machine, such as your Linux distribution and Bash version, so it suggests commands that work there. See [Your Data Stays Yours](#your-data-stays-yours).
 - **One request at a time.** Each request stands on its own: Ben does not hold a conversation.
 - **The AI shelf.** `F7` opens a few rows below Bash, kept for troubleshooting, which is not built yet, so they are empty for now. `F7` moves to them and `q` or `F7` closes them; `Esc` returns to Bash. If Claude's answer is not in the expected form, Ben asks once more before showing an error.
 
-**Changing next.** If a command is not what you meant, you will add a correction after it and press `Ctrl+]` again; today that sends the whole line as a new request. The rows below Bash will hold troubleshooting, where Claude explains, proposes one step at a time, and places its command on your line when you approve it. Nothing will run until you press Enter.
+**Changing next.** The rows below Bash will hold troubleshooting, where Claude explains, proposes one step at a time, and places its command on your line when you approve it. Nothing will run until you press Enter.
 
 In progress, in the Session History milestone: `Ctrl+]` on an empty line brings back your earlier requests (available now), and next you will be able to ask why a command failed, with Ben offering your recent commands and their output only once you have seen exactly what would be sent and chosen to send it. Planned next, in the AI shelf milestone: troubleshooting in a few rows at the bottom of the terminal, below Bash, which Bash never writes into. A troubleshooting question can have follow-ups until you end the session, and closing the rows does not end it. Terminals where those rows cannot work have commands from plain words but no troubleshooting. Scripts for bigger jobs are deferred. Each has to fit the same principle: Bash comes first.
 
@@ -47,9 +48,11 @@ When you press the AI shortcut (`Ctrl+]` unless you chose another key), Ben send
    | CPU architecture | `x86_64` |
    | Bash version | `5.3.9(1)-release` |
 
-Ben asks in two steps. First it sends only the line you typed, with Ben's instructions for telling what kind of request it is: a request for a command, or for help with a problem. Then it sends the line and the description of your system, to answer it. For now every request is answered with commands.
+Ben asks in two steps. First it sends only the line you typed, with Ben's instructions for telling what kind of request it is: a request for a command, or for help with a problem. Then it sends the line and the description of your system, to answer it. For now every request is answered with a command.
 
-Pressing the AI shortcut is your permission to send those two things, for that one request. Nothing else goes with them: not your user name, host name or IP address, not your environment variables, working directory or files, not your command history or output, and not your earlier requests or Ben's earlier answers. Ben reads the system description from the operating system itself, and the Bash version from the Bash running in your session, without running other programs.
+When you add a correction to a command Ben placed, there is one step: Ben sends your first request, up to five earlier corrections, the command, your new correction and the description of your system.
+
+Pressing the AI shortcut is your permission to send these, for that one request. Nothing else goes with them: not your user name, host name or IP address, not your environment variables, working directory or files, not your command history or output, and not other requests or Ben's other answers. Ben reads the system description from the operating system itself, and the Bash version from the Bash running in your session, without running other programs.
 
 Run `ben fingerprint` to see the description exactly as it would be sent. It reads no settings and sends nothing. Outside a Ben session no Bash is running in it, so it shows `Bash: unknown`.
 
@@ -83,7 +86,7 @@ Cancelling before sending sends nothing. If sending has started, the provider ma
 | AI integration | Implemented: Anthropic, used by Ben Setup and the AI shortcut |
 | Chat preview | Removed. See [The Chat preview (removed)](#the-chat-preview-removed) |
 | The AI shelf: troubleshooting in rows below Bash, reached with a key | In progress: `F7` opens it and moves to it, and `q` or `F7` closes it. Troubleshooting is not built yet |
-| Refining a command by adding a correction | Planned next |
+| Refining a command by adding a correction | Implemented: `Ctrl+]` on the command Ben placed, followed by a space and your correction |
 | Troubleshooting with your session history, with Send, Review and Cancel, and follow-up questions | Planned, in the AI shelf |
 | Scripts | Deferred |
 | Windows and macOS support | Planned |
@@ -162,7 +165,7 @@ The box is drawn on a screen of its own, so your shell's screen is hidden while 
 | Key | Where | What it does | Status |
 |---|---|---|---|
 | `Enter` | Bash prompt | Bash runs the line, as always | |
-| `Ctrl+]` | Bash prompt | The AI shortcut, unless you chose another key: sends the line to the AI as a request for a command; Bash never sees it, and the line is never run. The best command then replaces it on the line. Pressed again over that command, as long as neither is edited, it switches back to your request, and again to the command, without asking the AI again; over an edited line it asks about that line. While `Thinking, please wait...` is shown, it cancels | Implemented |
+| `Ctrl+]` | Bash prompt | The AI shortcut, unless you chose another key: sends the line to the AI as a request for a command; Bash never sees it, and the line is never run. The best command then replaces it on the line. Pressed again over that command, as long as neither is edited, it switches back to your request, and again to the command, without asking the AI again; with a space and a correction after the command, it asks for a better one; over any other edited line it asks about that line. While `Thinking, please wait...` is shown, it cancels | Implemented |
 | `Ctrl+Up` / `Ctrl+Down` | While an earlier request is recalled | Older or newer requests. At other times the keys go to Bash | Implemented |
 | `Up` / `Down` | Bash prompt | Bash's history, as always | Implemented |
 | `Esc` | While `Thinking, please wait...` is shown | Cancels the request, in every editing mode, and leaves your request on the line | Implemented |

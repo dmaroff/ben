@@ -85,7 +85,8 @@ std::expected<void, LineError> LineAccess::start_place(
     const CommandLine& command,
     const KeySender& keys,
     Clock::time_point now,
-    Clock::duration timeout)
+    Clock::duration timeout,
+    bool refinement)
 {
     // Bash has no steady clock, so the expiry is on the system clock. Both are read now.
     const auto expiry = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -94,9 +95,9 @@ std::expected<void, LineError> LineAccess::start_place(
         std::to_string(expiry.count()) + " " + encode_hex(expected) + " " + encode_hex(command.text());
     return start(
         token,
-        [&fields](std::uint64_t request)
+        [&fields, refinement](std::uint64_t request)
         {
-            return "place " + std::to_string(request) + " " + fields;
+            return std::string(refinement ? "refine " : "place ") + std::to_string(request) + " " + fields;
         },
         kReplaceTrigger, keys, now, timeout, true);
 }

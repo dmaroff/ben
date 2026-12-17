@@ -125,14 +125,16 @@ public:
     // Asks bash to replace the line with `command`, but only if the line is still exactly
     // `expected`, and only before `now + timeout`, on the system clock as well. Only a
     // validated `CommandLine` can be placed (SH-7). The reply arrives through
-    // `handle_placement`, or the request times out as a line request does.
+    // `handle_placement`, or the request times out as a line request does. For a refinement
+    // bash keeps the question it holds, the original request, in place of `expected`.
     [[nodiscard]] std::expected<void, LineError> start_place(
         const SessionToken& token,
         std::string_view expected,
         const CommandLine& command,
         const KeySender& keys,
         Clock::time_point now,
-        Clock::duration timeout);
+        Clock::duration timeout,
+        bool refinement = false);
 
     // As `start_place`, for a command chosen in the AI shelf (D-61): bash places it over
     // `expected`, the request it answers, over an exactly empty line, or over `previous`, the

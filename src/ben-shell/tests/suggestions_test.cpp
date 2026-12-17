@@ -188,3 +188,47 @@ TEST(ExecutionKeys, RemovedOutsideAPasteAndKeptInsideOne)
 }
 
 } // namespace
+
+// What makes a line a refinement, and what ends Ben's ownership of a command (SUG-13).
+
+namespace
+{
+
+using ben::shell::correction_of;
+using ben::shell::leaves_the_line;
+using ben::shell::readline::PasteTracker;
+
+TEST(Refinement, ACorrectionIsTheCommandThenASpaceThenText)
+{
+    EXPECT_EQ(correction_of("ls -l and hidden", "ls -l"), "and hidden");
+    EXPECT_EQ(correction_of("ls -l  twice spaced ", "ls -l"), " twice spaced ");
+    for (const std::string_view line :
+         {"", "ls -l", "ls -l ", "ls -l    ", "ls -la more", "ls -lmore", "ls -l\tmore", "ls more", " ls -l more",
+          "LS -L more"})
+    {
+        EXPECT_EQ(correction_of(line, "ls -l"), std::nullopt) << ::testing::PrintToString(line);
+    }
+    EXPECT_EQ(correction_of(" more", ""), std::nullopt) << "no command is owned";
+}
+
+TEST(Refinement, HistoryAndLineClearingKeysLeaveTheLine)
+{
+    for (const std::string_view key :
+         {"\x1b[A", "\x1bOA", "\x1b[B", "\x1bOB", "\x1b[5~", "\x1b[6~", "\x10", "\x0e", "\x12", "\x13", "\x15", "\x0b",
+          "\x1bp", "\x1bn", "\x1b<", "\x1b>", "more\x15", "\x1b[200~x\x1b[201~\x15"})
+    {
+        EXPECT_TRUE(leaves_the_line(key, PasteTracker{})) << ::testing::PrintToString(key);
+    }
+    for (const std::string_view key :
+         {"", " and hidden", "\x1b[D", "\x1b[C", "\x1b[H", "\x1b[F", "\x1b[1;5D", "\x7f", "\x08", "\t", "\r", "\x01",
+          "\x05", "\x17", "\x1b", "\x1b[200~a\x15\x1b[A\x1b[201~"})
+    {
+        EXPECT_FALSE(leaves_the_line(key, PasteTracker{})) << ::testing::PrintToString(key);
+    }
+    // A paste that began before these bytes.
+    PasteTracker pasting;
+    pasting.observe("\x1b[200~");
+    EXPECT_FALSE(leaves_the_line("\x15\x1b[201~", pasting));
+}
+
+} // namespace

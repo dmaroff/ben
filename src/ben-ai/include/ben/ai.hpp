@@ -176,6 +176,67 @@ private:
     MachineFingerprint fingerprint_;
 };
 
+// How many corrections made before the current one a refinement sends (D-66c).
+inline constexpr std::size_t kMaxEarlierCorrections = 5;
+
+// A request to improve the command Ben placed on the line (SUG-14). It holds exactly what is
+// sent: the original request, the earlier corrections, the current command, the new
+// correction and the fingerprint. It has no field for output, history or a working directory,
+// so none can be sent by mistake; a test fixes its size, so adding one stops the build.
+class RefinementRequest
+{
+public:
+    // Of `earlier`, oldest first, only the newest `kMaxEarlierCorrections` are kept.
+    RefinementRequest(
+        std::string original,
+        std::vector<std::string> earlier,
+        std::string command,
+        std::string correction,
+        MachineFingerprint fingerprint)
+        : original_(std::move(original)), earlier_(std::move(earlier)), command_(std::move(command)),
+          correction_(std::move(correction)), fingerprint_(std::move(fingerprint))
+    {
+        if (earlier_.size() > kMaxEarlierCorrections)
+        {
+            earlier_.erase(earlier_.begin(), earlier_.end() - static_cast<std::ptrdiff_t>(kMaxEarlierCorrections));
+        }
+    }
+
+    [[nodiscard]] const std::string& original() const noexcept
+    {
+        return original_;
+    }
+
+    [[nodiscard]] const std::vector<std::string>& earlier() const noexcept
+    {
+        return earlier_;
+    }
+
+    [[nodiscard]] const std::string& command() const noexcept
+    {
+        return command_;
+    }
+
+    [[nodiscard]] const std::string& correction() const noexcept
+    {
+        return correction_;
+    }
+
+    [[nodiscard]] const MachineFingerprint& fingerprint() const noexcept
+    {
+        return fingerprint_;
+    }
+
+    bool operator==(const RefinementRequest&) const = default;
+
+private:
+    std::string original_;
+    std::vector<std::string> earlier_;
+    std::string command_;
+    std::string correction_;
+    MachineFingerprint fingerprint_;
+};
+
 // The most characters (Unicode code points) a command's description may hold. A reply with a
 // longer one is rejected whole, not cut, as the schema cannot enforce the limit.
 inline constexpr std::size_t kMaxCommandDescriptionCharacters = 256;
@@ -264,6 +325,10 @@ public:
     // progress ends as soon as the implementation can end it, and an error is returned.
     [[nodiscard]] virtual CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const = 0;
 
+    // Recommends an improved command for a refinement (SUG-14), with a reply of the same form
+    // as `generate_commands` gives, and `stop` as there. It is not classified first.
+    [[nodiscard]] virtual CommandReplyResult refine_command(RefinementRequest request, std::stop_token stop) const = 0;
+
 protected:
     Provider() = default;
     Provider(const Provider&) = default;
@@ -286,6 +351,8 @@ public:
     [[nodiscard]] ClassificationResult classify(ClassificationRequest request, std::stop_token stop) const override;
     // Waits for `delay`, or until `stop`, before answering.
     [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const override;
+    // As `generate_commands`, with another fixed command.
+    [[nodiscard]] CommandReplyResult refine_command(RefinementRequest request, std::stop_token stop) const override;
 
     std::chrono::milliseconds delay{std::chrono::seconds{1}};
 };

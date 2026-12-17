@@ -90,6 +90,18 @@ enum class CycleDirection
 // cannot be told from typed text, so they are not counted. Empty `bytes` are not movement.
 [[nodiscard]] bool only_cursor_movement(std::string_view bytes, readline::EditingMode mode);
 
+// The correction `line` adds to `command`, the command Ben placed: the line is exactly that
+// command, a space, and text that is not blank (SUG-13). Empty for any other line. It says
+// only what the line holds; whether the command is still Ben's is the core's record.
+[[nodiscard]] std::optional<std::string> correction_of(std::string_view line, std::string_view command);
+
+// Whether `bytes`, outside a paste, hold a key that leaves the line being typed for another:
+// one that walks bash's history (Up, Down, Page Up, Page Down, C-p, C-n, C-r, C-s, M-p, M-n,
+// M-<, M->) or clears the line (C-u, C-k). After one, Ben no longer takes the line for the
+// command it placed (SUG-13). `paste` is the paste state before these bytes. Keys bound by
+// the user, and vi command mode's, cannot be told from typed text and are not recognized.
+[[nodiscard]] bool leaves_the_line(std::string_view bytes, readline::PasteTracker paste);
+
 // The line beneath a placed command (SUG-2, D-66), which names the configured AI shortcut.
 // It is only drawn on the screen: it is never part of bash's line.
 [[nodiscard]] std::string indicator_text(std::string_view shortcut, Charset charset);

@@ -355,7 +355,7 @@ A toast is a brief message on the row below the Bash prompt. It fades and then g
 
 ### Inline assistance (D-23)
 
-**Revised 2026-12-16 (D-64), built in R1:** one command in place of three, and no cycling. Refinement is R2 ([AI interaction model](#ai-interaction-model-d-64)). The history of the decisions below (D-25, D-40, D-43) describes what was decided then.
+**Revised 2026-12-16 (D-64), built in R1:** one command in place of three, and no cycling. Refinement is built in R2 ([AI interaction model](#ai-interaction-model-d-64)). The history of the decisions below (D-25, D-40, D-43) describes what was decided then.
 
 **The AI shelf (D-64).** Command assistance is inline in every terminal; the [AI shelf](#ai-shelf) never opens for it. Recall (D-47) and placement through `place` are used as before.
 
@@ -967,7 +967,7 @@ The worker does one step at a time and the core decides the next one, because on
 
 ## AI interaction model (D-64)
 
-**Decided 2026-12-16.** R1, one command on the command line, is built; R2 brings refinement, S5 and S6 troubleshooting. Until S5 a troubleshooting classification is answered with one command inline (D-66). The troubleshooting sections after this one are not built yet.
+**Decided 2026-12-16.** R1, one command on the command line, and R2, refinement, are built; S5 and S6 bring troubleshooting. Until S5 a troubleshooting classification is answered with one command inline (D-66). The troubleshooting sections after this one are not built yet.
 
 Every request goes through the same start: the thinking line beneath the prompt and the classifier (CLS). The classification then chooses the workflow, so **the choice between the command line and the shelf is made after classification**, not when bash confirms the request as in S4. Bash's ask handler is therefore always answered `focus`, which moves readline's point to the end of the line for the thinking line.
 
@@ -980,7 +980,12 @@ Every request goes through the same start: the thinking line beneath the prompt 
 | Placement | Automatic, over the request | Automatic, over the command and correction | Only on the user's approval (TRB-21) |
 
 - **One command (R1).** The reply schema becomes `result` as either `{ status: success, command, description }` or `{ status: unable, reason }`, with the same strict validation and single correction attempt (AIR-5, AIR-9). Cycling and its indicator counts go. An `unable` reason wraps over at most three lines beneath the prompt. Placement, the acknowledgement, the typing speed setting and the toggle stay.
-- **Refinement (R2).** The core holds the chain: the original request, the corrections, the placed command. The record is what makes a line a refinement, and Bash confirms the line. Bash keeps the original request as the toggle's question when a refinement is placed, where today it would take the line it replaced. A separate request type in `ben-ai` has exactly the fields of SUG-14 and none for output or history.
+- **Refinement (R2, built).**
+  - **The record.** `Core::owned_` holds the original request, the corrections and the placed command. It is set only when bash acknowledges the placement (`asked_` holds it meanwhile), so a line's text alone never creates it. `correction_of` checks the content, and both are needed (SUG-13, D-67).
+  - **Losing it.** `leaves_the_line` looks at the bytes actually forwarded to bash, outside a paste, for the history and line-clearing keys of SUG-13. No binding is added or overridden. What cannot be seen this way (user bindings, vi command mode, retyping) is accepted.
+  - **The request.** `ai::RefinementRequest` has exactly the fields of SUG-14 and none for output or history; a `static_assert` on its size stops the build if one is added. It drops all but the five newest earlier corrections. `Provider::refine_command` sends the fingerprint and then those fields as one JSON object, with its own fixed instructions, and shares the reply schema, validation and single correction attempt of command generation.
+  - **Placement.** A `refine` command on the command pipe is `place`, except that bash keeps its question, so the toggle returns to the original request. The ask handler keeps its question and command when the line is the command followed by a space and more, so a failed or cancelled refinement leaves the toggle working once the correction is removed.
+  - **History.** The line as typed, classified `Refinement` (AIH-1).
 - **Troubleshooting session state.** A value owned by the core, apart from the shelf's `wanted` and `open` state and from `ShelfFocus`:
 
   | State | Holds | Becomes |
@@ -1555,7 +1560,7 @@ Context submissions and placements do not need their own timeline entries. A sub
 | Table | Columns |
 |---|---|
 | `shell_interaction` | Unchanged; `interaction_type` is `BashExecution` or `Message` (`InteractionType::Chat` becomes `Message`). |
-| `message` | `id`, `uid`, `interaction_id` (unique), `request`, `classification` (`CommandAssistance`, `SessionTroubleshooting`, `SessionTroubleshootingWithHistory`; null until known), `status` (`Pending`, `Succeeded`, `Unable`, `Failed`, `Cancelled`), `provider`, `model`, `created_at`, `completed_at`, `error_message`. No `chat_id` or sequence number of its own. |
+| `message` | `id`, `uid`, `interaction_id` (unique), `request`, `classification` (`CommandAssistance`, `SessionTroubleshooting`, `SessionTroubleshootingWithHistory`, `Refinement`; null until known), `status` (`Pending`, `Succeeded`, `Unable`, `Failed`, `Cancelled`), `provider`, `model`, `created_at`, `completed_at`, `error_message`. No `chat_id` or sequence number of its own. |
 | `ai_response` | `id`, `uid`, `message_id` (unique), `text`, `created_at`. No `response_type` or `recommended_command`. |
 | `ai_suggestion` | `id`, `response_id`, `position` (1 to 3, unique per response), `command`, `description`, `placeable`. |
 | `bash_execution` | `id`, `uid`, `interaction_id` (unique), `command`, `working_directory`, `final_working_directory`, `user_name`, `host_name`, `started_at`, `completed_at`, `exit_code`, `pipe_status`, `used_full_screen`, `output_evicted`. No `originating_message_id`, and its index is dropped. |

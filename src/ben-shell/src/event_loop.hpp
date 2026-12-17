@@ -811,6 +811,24 @@ private:
         readline::EditingMode mode = readline::EditingMode::Emacs;
     };
     std::optional<SuggestionState> suggestions_;
+    // The command Ben placed on this prompt's line, with what led to it: the record that makes
+    // that command, with a correction after it, a refinement (SUG-13). Set only when bash
+    // acknowledges a placement, so the text of a line alone never creates it. Cleared by a new
+    // prompt or command, another request, recall, a command placed from the shelf, an
+    // unconfirmed placement, and a key that leaves the line (`leaves_the_line`).
+    struct OwnedCommand
+    {
+        // The request as first typed.
+        std::string request;
+        // The corrections applied since, oldest first, at most `ai::kMaxEarlierCorrections`.
+        std::vector<std::string> corrections{};
+        std::string command{};
+    };
+    std::optional<OwnedCommand> owned_;
+    // What `owned_` becomes once bash places the reply of the pending request.
+    std::optional<OwnedCommand> asked_;
+    // The pending request, where it is a refinement.
+    std::optional<ai::RefinementRequest> refinement_;
     // Recall (AIH-5 to AIH-12): the requests to browse, from its start until it ends.
     struct RecallState
     {

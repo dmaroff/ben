@@ -151,6 +151,44 @@ bool only_cursor_movement(std::string_view bytes, readline::EditingMode mode)
     return true;
 }
 
+std::optional<std::string> correction_of(std::string_view line, std::string_view command)
+{
+    if (command.empty() || line.size() <= command.size() || !line.starts_with(command) || line[command.size()] != ' ')
+    {
+        return std::nullopt;
+    }
+    const std::string_view correction = line.substr(command.size() + 1);
+    if (correction.find_first_not_of(' ') == std::string_view::npos)
+    {
+        return std::nullopt;
+    }
+    return std::string(correction);
+}
+
+bool leaves_the_line(std::string_view bytes, readline::PasteTracker paste)
+{
+    std::string typed;
+    for (const char byte : bytes)
+    {
+        paste.observe(std::string_view(&byte, 1));
+        if (!paste.in_paste())
+        {
+            typed.push_back(byte);
+        }
+    }
+    // Up and Down in both forms, Page Up and Page Down, then M-p, M-n, M-< and M->.
+    static constexpr std::array<std::string_view, 10> kSequences{"\x1b[A",  "\x1bOA", "\x1b[B", "\x1bOB", "\x1b[5~",
+                                                                 "\x1b[6~", "\x1bp",  "\x1bn",  "\x1b<",  "\x1b>"};
+    // C-k, C-n, C-p, C-r, C-s and C-u.
+    static constexpr std::string_view kControls = "\x0b\x0e\x10\x12\x13\x15";
+    return typed.find_first_of(kControls) != std::string::npos || std::ranges::any_of(
+                                                                      kSequences,
+                                                                      [&typed](std::string_view sequence)
+                                                                      {
+                                                                          return typed.contains(sequence);
+                                                                      });
+}
+
 std::string indicator_text(std::string_view shortcut, Charset charset)
 {
     return std::format(

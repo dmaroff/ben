@@ -237,6 +237,18 @@ void SessionHistory::request_classified(std::int64_t id, ai::RequestKind kind)
     }
 }
 
+void SessionHistory::request_refinement(std::int64_t id)
+{
+    if (stopped_)
+    {
+        return;
+    }
+    if (!data::message_repository::set_classification(database_, id, models::RequestClassification::Refinement))
+    {
+        stopped_ = true;
+    }
+}
+
 void SessionHistory::request_ended(std::int64_t id, const RequestEnd& end)
 {
     if (stopped_)
