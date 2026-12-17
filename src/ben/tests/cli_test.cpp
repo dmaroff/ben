@@ -1592,10 +1592,16 @@ bool open_shelf(const TmuxBen& ben)
     }
     // The AI shortcut on an empty line gives Bash the keyboard and leaves the shelf open (D-69).
     ben.press("C-]");
+    // Ben's message about it, below the prompt, comes after the header names bash.
     return ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
-            return focus_is(rows, "Bash focus");
+            return focus_is(rows, "Bash focus") && std::ranges::any_of(
+                                                       rows,
+                                                       [](const std::string& row)
+                                                       {
+                                                           return row.contains("No requests to recall");
+                                                       });
         });
 }
 

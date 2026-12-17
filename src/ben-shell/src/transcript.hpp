@@ -79,7 +79,7 @@ public:
     // pending: a reply that comes after a cancellation is ignored.
     bool resolve(std::uint64_t id, Outcome outcome);
 
-    // Set by the core, so the shelf says it and offers `End conversation`.
+    // Set by the core, so the shelf says it.
     void set_conversation(ConversationState state)
     {
         conversation_ = state;

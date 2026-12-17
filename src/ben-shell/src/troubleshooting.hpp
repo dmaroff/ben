@@ -96,7 +96,7 @@ public:
     // A successful reply: the conversation's next turn, and its first if none was active.
     void answered(ai::TroubleshootingTurn turn);
 
-    // `End conversation`: the turns are dropped, and are never sent again (TRB-18).
+    // Ends the conversation: the turns are dropped, and are never sent again (TRB-18).
     void end() noexcept
     {
         turns_.clear();
