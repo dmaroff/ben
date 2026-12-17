@@ -32,6 +32,7 @@ add_library(ben-shell STATIC
     src/readline/activation.cpp
     src/model_dialog.cpp
     src/toast.cpp
+    src/troubleshooting.cpp
     src/readline/line_access.cpp
     src/readline/message.cpp
     src/readline/prompt.cpp
@@ -97,6 +98,7 @@ add_executable(ben-shell-tests
     tests/request_line_test.cpp
     tests/shelf_test.cpp
     tests/transcript_test.cpp
+    tests/troubleshooting_test.cpp
 )
 # The tests also cover the private parts, such as the message filter.
 target_include_directories(ben-shell-tests PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
