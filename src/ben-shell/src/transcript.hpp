@@ -30,6 +30,8 @@ struct AssistantReply
     std::string text{};
     // Each passed `CommandLine`, with the reply's description of it.
     std::vector<Suggestion> commands{};
+    // Ben's own words about the reply, under it.
+    std::vector<std::string> notes{};
 };
 
 struct Failed

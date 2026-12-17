@@ -430,6 +430,16 @@ public:
         return unsupported_ ? std::optional(false) : std::nullopt;
     }
 
+    // Why the shelf could not be shown on a terminal of `size`, or nothing where it could.
+    [[nodiscard]] std::optional<ShelfRefusal> unavailable(WindowSize size) const
+    {
+        if (unsupported_)
+        {
+            return ShelfRefusal::NoCursorReport;
+        }
+        return shelf_layout(size, rows_) ? std::nullopt : std::optional(ShelfRefusal::TooSmall);
+    }
+
     // Opens or closes the shelf, at bash's prompt.
     [[nodiscard]] ShelfStep toggle(const ShelfContext& context);
 

@@ -74,6 +74,8 @@ public:
     void request_classified(std::int64_t id, ai::RequestKind kind);
     // Records that request `id` is a refinement, in place of a classification (AIH-1).
     void request_refinement(std::int64_t id);
+    // Records that request `id` is a follow-up sent without being classified (AIH-1).
+    void request_follow_up(std::int64_t id);
     // Records how request `id` ended, with its response.
     void request_ended(std::int64_t id, const RequestEnd& end);
     // Records a finished execution with its output, and removes the oldest executions and

@@ -1,5 +1,6 @@
 #include "event_loop.hpp"
 
+#include <deque>
 #include <gtest/gtest.h>
 
 #include <fcntl.h>
@@ -1123,11 +1124,56 @@ public:
         return result_;
     }
 
-    [[nodiscard]] ai::TroubleshootingReplyResult troubleshoot(
-        ai::TroubleshootingRequest /*request*/,
-        std::stop_token /*stop*/) const override
+    // Answered with the next of `explained`, or with `explanation_of`'s fixed reply once none is
+    // left, and held as `generate_commands` is.
+    [[nodiscard]] ai::TroubleshootingReplyResult troubleshoot(ai::TroubleshootingRequest request, std::stop_token stop)
+        const override
     {
-        return std::unexpected(ai::ProviderError{.message = "not used"});
+        std::unique_lock lock(mutex_);
+        troubleshootings_.push_back(std::move(request));
+        changed_.notify_all();
+        if (held_)
+        {
+            const auto released = [this]
+            {
+                return releases_ > 0;
+            };
+            if (stops_ == Stops::Honoured)
+            {
+                changed_.wait_for(lock, stop, support::kWaitLimit, released);
+            }
+            else
+            {
+                changed_.wait_for(lock, support::kWaitLimit, released);
+            }
+            if (releases_ > 0)
+            {
+                --releases_;
+            }
+        }
+        ++returned_;
+        if (stop.stop_requested())
+        {
+            ++stopped_;
+        }
+        changed_.notify_all();
+        if (stops_ == Stops::Honoured && stop.stop_requested())
+        {
+            return std::unexpected(ai::ProviderError{.message = "the request was stopped"});
+        }
+        if (explained.empty())
+        {
+            return ai::TroubleshootingReply{.explanation = "Check the disk."};
+        }
+        ai::TroubleshootingReplyResult next = std::move(explained.front());
+        explained.pop_front();
+        return next;
+    }
+
+    [[nodiscard]] std::vector<ai::TroubleshootingRequest> troubleshootings() const
+    {
+        const std::scoped_lock lock(mutex_);
+        return troubleshootings_;
     }
 
     // A refinement is answered with the next of `refined`, or with the fixed result once none
@@ -1261,6 +1307,7 @@ public:
 
     // Set before the provider is used.
     ai::ClassificationResult classification = ai::RequestKind::CommandAssistance;
+    mutable std::deque<ai::TroubleshootingReplyResult> explained{};
     bool hold_classification = false;
 
 private:
@@ -1271,6 +1318,7 @@ private:
     // `_any`, to wait for a stop as well.
     mutable std::condition_variable_any changed_;
     mutable std::vector<ai::CommandRequest> requests_;
+    mutable std::vector<ai::TroubleshootingRequest> troubleshootings_;
     mutable std::vector<ai::ClassificationRequest> classifications_;
     mutable int classified_ = 0;
     mutable std::vector<ai::RefinementRequest> refinements_;
@@ -1688,8 +1736,6 @@ TEST(AskCore, EachRequestIsClassifiedFirstWithOnlyTheLineAndThenAnswered)
 {
     const std::pair<ai::RequestKind, std::string_view> kinds[] = {
         {ai::RequestKind::CommandAssistance, "CommandAssistance"},
-        {ai::RequestKind::SessionTroubleshooting, "SessionTroubleshooting"},
-        {ai::RequestKind::SessionTroubleshootingWithHistory, "SessionTroubleshootingWithHistory"},
     };
     for (const auto& [kind, stored] : kinds)
     {
@@ -3126,17 +3172,25 @@ TEST(RefinementCore, ACancelledRefinementKeepsTheRecordForAnotherTry)
 }
 
 // D-66b: a command placed inline for a troubleshooting request can be refined until S5.
-TEST(RefinementCore, ACommandForATroubleshootingRequestCanBeRefined)
+TEST(TroubleshootingCore, WithoutTheShelfTheLineIsKeptAndNothingMoreIsSent)
 {
-    CommandProvider provider(listing_reply());
-    provider.classification = ai::RequestKind::SessionTroubleshooting;
-    LiveCore core(&provider);
-    ask_and_show(core, provider);
-    ask_again(core, 2, " more\0"s, "ls -lt more");
-    ASSERT_TRUE(provider.wait_for_refinements(1));
-    core.push(event::OutputClosed{});
-    core.finish();
-    EXPECT_EQ(provider.classifications().size(), 1U);
+    for (const ai::RequestKind kind :
+         {ai::RequestKind::SessionTroubleshooting, ai::RequestKind::SessionTroubleshootingWithHistory})
+    {
+        CommandProvider provider(command_reply_of("ls -lt", "Newest first"));
+        provider.classification = kind;
+        LiveCore core(&provider);
+        ask(core, 1, "why did it fail?\0"s, "why did it fail?");
+        ASSERT_TRUE(core.wait_for("Troubleshooting needs the AI shelf")) << core.shown();
+        core.push(event::OutputClosed{});
+        core.finish();
+
+        EXPECT_TRUE(provider.requests().empty());
+        EXPECT_TRUE(provider.troubleshootings().empty());
+        EXPECT_EQ(core.answers().find(" recall "), std::string::npos) << "the line is not touched";
+        ASSERT_EQ(core.recorded().size(), 1U);
+        EXPECT_EQ(core.recorded()[0].status, "Failed");
+    }
 }
 
 // A made-up conversation for the shelf's keys and placement.
@@ -5565,13 +5619,9 @@ TEST(InlineWithShelf, TheCommandReplacesTheLineAndTheShelfStaysClosedInEveryKeym
 {
     for (const ShelfKeymap& keymap : kShelfKeymaps)
     {
-        for (const ai::RequestKind classification :
-             {ai::RequestKind::CommandAssistance, ai::RequestKind::SessionTroubleshooting})
         {
             SCOPED_TRACE(keymap.name);
-            // Troubleshooting requests get one command inline until S5 (D-66b).
-            CommandProvider provider(listing_command(), true);
-            provider.classification = classification;
+            const CommandProvider provider(listing_command(), true);
             AiShelf shelf(provider, keymap.bashrc);
             AskSession& session = shelf.session;
             type_in(session, keymap, "list files");
@@ -5707,6 +5757,198 @@ TEST(InlineWithShelf, AfterAFailureOrARefusalTheLineIsKeptAndTheShortcutAsksAgai
             EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
         }
     }
+}
+
+// The troubleshooting conversation, against an interactive bash (TRB-13 to TRB-26, TEST-63,
+// TEST-67).
+
+ai::TroubleshootingReplyResult explanation_of(std::string explanation, std::string command = {})
+{
+    ai::TroubleshootingReply reply{.explanation = std::move(explanation)};
+    if (!command.empty())
+    {
+        reply.step = ai::CommandSuggestion{.command = std::move(command), .description = "Look first"};
+    }
+    return reply;
+}
+
+// Types `line` on the empty prompt and presses the shortcut.
+void submit(AiShelf& shelf, std::string_view line)
+{
+    shelf.session.type(line);
+    ASSERT_TRUE(shelf.session.wait_for(line));
+    shelf.session.type(kAsk);
+}
+
+TEST(TroubleshootingInShelf, AReplyOpensTheShelfAndClearsTheRequestInEveryKeymap)
+{
+    for (const ShelfKeymap& keymap : kShelfKeymaps)
+    {
+        SCOPED_TRACE(keymap.name);
+        CommandProvider provider(listing_command(), true);
+        provider.classification = ai::RequestKind::SessionTroubleshooting;
+        provider.explained = {explanation_of("The disk may be full.", "df -h")};
+        AiShelf shelf(provider, keymap.bashrc);
+        AskSession& session = shelf.session;
+        type_in(session, keymap, "writing fails");
+        const std::size_t asked = session.shown().size();
+        session.type(kAsk);
+        // The request is in the shelf, which opened, while the reply is awaited.
+        ASSERT_TRUE(shelf.screen.shows("Bash focus", asked));
+        EXPECT_TRUE(wait_for_pty_rows(session, 14));
+        const std::size_t replied = session.shown().size();
+        provider.release();
+        ASSERT_TRUE(shelf.screen.shows("The disk may be full.", replied));
+        EXPECT_TRUE(shelf.screen.shows("df -h", replied));
+        shelf.screen.settle(700ms);
+        expect_line(session, "", std::nullopt);
+        ASSERT_EQ(provider.troubleshootings().size(), 1U);
+        EXPECT_EQ(provider.troubleshootings()[0].line(), "writing fails");
+        EXPECT_TRUE(provider.troubleshootings()[0].earlier().empty());
+        EXPECT_FALSE(provider.classifications().at(0).conversation_active());
+        EXPECT_TRUE(provider.requests().empty()) << "no command was generated";
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+    }
+}
+
+TEST(TroubleshootingInShelf, FollowUpsCarryTheTurnsAndACommandRequestStaysInline)
+{
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {
+        explanation_of("What does it say?"), explanation_of("Check the space.", "df -h"),
+        explanation_of("From the shelf.")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    std::size_t from = session.shown().size();
+    submit(shelf, "writing fails");
+    ASSERT_TRUE(shelf.screen.shows("What does it say?", from));
+    shelf.screen.settle(700ms);
+
+    // Classified as troubleshooting while a conversation is active.
+    from = session.shown().size();
+    submit(shelf, "no space left");
+    ASSERT_TRUE(shelf.screen.shows("Check the space.", from));
+    shelf.screen.settle(700ms);
+    EXPECT_TRUE(provider.classifications().at(1).conversation_active());
+
+    // A command request is answered on the line, outside the conversation.
+    provider.classification = ai::RequestKind::CommandAssistance;
+    from = session.shown().size();
+    submit(shelf, "list files");
+    ASSERT_TRUE(shelf.screen.shows("shows your request", from));
+    expect_line(session, "ls -la", std::nullopt);
+    clear_line(session);
+
+    // Sent from the shelf, a line continues the conversation without classification.
+    session.type("it says 100 percent");
+    ASSERT_TRUE(session.wait_for("it says 100 percent"));
+    shelf.screen.press(kFocusKey);
+    from = session.shown().size();
+    session.type(kAsk);
+    ASSERT_TRUE(shelf.screen.shows("From the shelf.", from));
+    shelf.screen.settle(700ms);
+    expect_line(session, "", std::nullopt);
+
+    EXPECT_EQ(provider.classifications().size(), 3U);
+    const std::vector<ai::TroubleshootingRequest> sent = provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 3U);
+    ASSERT_EQ(sent[2].earlier().size(), 2U);
+    EXPECT_EQ(sent[2].earlier()[0].request, "writing fails");
+    EXPECT_FALSE(sent[2].earlier()[0].step.has_value());
+    EXPECT_EQ(sent[2].earlier()[1].explanation, "Check the space.");
+    ASSERT_TRUE(sent[2].earlier()[1].step.has_value());
+    EXPECT_EQ(sent[2].earlier()[1].step->command, "df -h");
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(TroubleshootingInShelf, AFailedOrMalformedReplyKeepsTheConversationAndTheLine)
+{
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    const std::unexpected failed(ai::ProviderError{.message = "the network is down"});
+    const std::unexpected malformed(
+        ai::ProviderError{.message = "not in the expected form (after one correction attempt)"});
+    // The first request fails, so no conversation starts; then one starts, and two follow-ups fail.
+    provider.explained = {
+        failed, explanation_of("What does it say?"), failed, malformed, explanation_of("Check the space.")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    const auto ask_and_wait = [&shelf, &session](std::string_view shown)
+    {
+        const std::size_t from = session.shown().size();
+        session.type(kAsk);
+        ASSERT_TRUE(shelf.screen.shows(shown, from)) << ::testing::PrintToString(session.shown().substr(from));
+        shelf.screen.settle(700ms);
+    };
+    session.type("writing fails");
+    ASSERT_TRUE(session.wait_for("writing fails"));
+    ask_and_wait("the network is down");
+    expect_line(session, "writing fails", std::nullopt);
+    // Asked again with the same line.
+    ask_and_wait("What does it say?");
+    EXPECT_FALSE(provider.classifications().at(1).conversation_active()) << "a failure started nothing";
+
+    session.type("no space left");
+    ASSERT_TRUE(session.wait_for("no space left"));
+    ask_and_wait("the network is down");
+    expect_line(session, "no space left", std::nullopt);
+    ask_and_wait("correction attempt");
+    expect_line(session, "no space left", std::nullopt);
+    ask_and_wait("Check the space.");
+    expect_line(session, "", std::nullopt);
+
+    const std::vector<ai::TroubleshootingRequest> sent = provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 5U);
+    EXPECT_TRUE(sent[1].earlier().empty());
+    for (std::size_t index = 2; index < sent.size(); ++index)
+    {
+        ASSERT_EQ(sent[index].earlier().size(), 1U) << "only the answered exchange";
+        EXPECT_EQ(sent[index].earlier()[0].request, "writing fails");
+    }
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(TroubleshootingInShelf, ACancelledRequestsLateReplyChangesNothing)
+{
+    // The provider does not honour the stop, so its reply arrives after the cancellation.
+    CommandProvider provider(listing_command(), true, Stops::Ignored);
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {explanation_of("LATE-REPLY", "rm late"), explanation_of("Current reply.")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    const std::size_t start = session.shown().size();
+    submit(shelf, "writing fails");
+    ASSERT_TRUE(shelf.screen.shows("Bash focus", start));
+    shelf.screen.settle();
+    // Esc at Bash cancels. The shelf this request opened closes again.
+    session.type("\x1b");
+    // The terminal answers the query of the closing shelf, as a real one does at once.
+    shelf.screen.settle();
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+    expect_line(session, "writing fails", std::nullopt);
+    clear_line(session);
+
+    provider.release();
+    shelf.screen.settle(700ms);
+    EXPECT_EQ(session.pty_rows(), 24) << "the late reply reopened nothing";
+    EXPECT_EQ(session.shown().find("LATE-REPLY", start), std::string::npos);
+    expect_line(session, "", std::nullopt);
+
+    // Its turn was not kept: the next request starts afresh.
+    provider.release();
+    const std::size_t from = session.shown().size();
+    submit(shelf, "another problem");
+    ASSERT_TRUE(shelf.screen.shows("Current reply.", from));
+    shelf.screen.settle(700ms);
+    EXPECT_EQ(session.shown().find("LATE-REPLY", start), std::string::npos);
+    EXPECT_FALSE(provider.classifications().at(1).conversation_active());
+    EXPECT_TRUE(provider.troubleshootings().back().earlier().empty());
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }
 
 } // namespace

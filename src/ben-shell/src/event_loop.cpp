@@ -350,6 +350,10 @@ std::expected<void, IoError> Core::focus_shelf()
     }
     shelf_notice_.clear();
     shelf_keys_->reset();
+    if (troubleshoot_)
+    {
+        troubleshoot_->opened_shelf = false;
+    }
     ShelfStep step;
     if (!shelf_->wanted())
     {
@@ -489,7 +493,9 @@ std::expected<void, IoError> Core::ask_from_shelf()
     {
         return focused;
     }
-    // From here it is the shortcut typed in bash, with every check that has.
+    // From here it is the shortcut typed in bash, with every check that has. With a request
+    // pending it only cancels.
+    shortcut_from_shelf_ = !waiting();
     return shell_input(ai_shortcut_key(handoff_.ai_shortcut()).bytes);
 }
 
@@ -500,6 +506,11 @@ std::expected<void, IoError> Core::place_from_shelf()
     {
         shelf_notice_ = "Waiting for the reply: nothing placed";
         return apply(shelf_->refresh(shelf_context()));
+    }
+    // A key typed before the reply was seen places nothing (SHF-9).
+    if (reply_guard_until_ && readline::Clock::now() < *reply_guard_until_)
+    {
+        return {};
     }
     // Only a command the user can see is placed.
     const std::optional<ShelfView> view = shelf_view();
@@ -582,6 +593,7 @@ std::expected<void, IoError> Core::handle_shelf_placement(const readline::Placem
     suggestions_.reset();
     owned_.reset();
     recall_.reset();
+    step_ = shelf_pending_.command;
     enter_guard_ = EnterGuard{.until = readline::Clock::now() + kShelfEnterGuard, .mode = reply.mode};
     shelf_placed_ = shelf_pending_;
     shelf_placed_->mode = reply.mode;
@@ -807,6 +819,10 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             else if (auto* command_reply = std::get_if<event::CommandReply>(&event))
             {
                 handled = handle_command_reply(std::move(*command_reply));
+            }
+            else if (auto* troubleshot = std::get_if<event::Troubleshot>(&event))
+            {
+                handled = handle_troubleshooting_reply(std::move(*troubleshot));
             }
             else if (auto* listed = std::get_if<event::ModelsListed>(&event))
             {
@@ -1089,9 +1105,10 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
     if (!decision.forward.empty())
     {
         // Once a key has left the line, matching text never makes it Ben's again (SUG-13).
-        if (owned_ && leaves_the_line(decision.forward, paste_before))
+        if ((owned_ || step_) && leaves_the_line(decision.forward, paste_before))
         {
             owned_.reset();
+            step_.reset();
         }
         // What bash prints next is the key's doing, not the placed command's redraw.
         awaited_redraw_.reset();
@@ -1107,6 +1124,8 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
 
 std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
 {
+    // Whatever bash says, it answers the shortcut just pressed.
+    const bool from_shelf = std::exchange(shortcut_from_shelf_, false);
     if (auto* toggled = std::get_if<readline::resolution::Toggled>(&resolution))
     {
         // Bash swapped the question and the suggestion itself (SUG-10). The keys typed
@@ -1152,13 +1171,13 @@ std::expected<void, IoError> Core::resolve(readline::Resolution resolution)
             ask_outcome_ = ask_outcome::Cancelled{};
             return {};
         }
-        return start_ask(*granted->line);
+        return start_ask(*granted->line, from_shelf);
     }
     model_dialog_at_line_end_ = granted->at_line_end;
     return open_model_dialog(granted->held);
 }
 
-std::expected<void, IoError> Core::start_ask(const std::string& line)
+std::expected<void, IoError> Core::start_ask(const std::string& line, bool from_shelf)
 {
     // Exactly empty: recall, with nothing sent (ASK-4, AIH-5). Whitespace is refused below.
     if (line.empty())
@@ -1180,15 +1199,21 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
     // one has sent its result, so assigning it joins a finished thread.
     const ai::Provider& provider = *assistant_->provider;
     EventQueue& replies = assistant_->replies;
+    const Route route = route_submission(
+        {.line = line,
+         .from_shelf = from_shelf,
+         .conversation_active = troubleshooting_.active(),
+         .step = step_ ? std::optional<std::string_view>(*step_) : std::nullopt,
+         .command = owned_ ? std::optional<std::string_view>(owned_->command) : std::nullopt});
     // Recorded exactly as submitted, before it is sent (AIH-1, AIH-3).
     pending_message_ = history_ ? history_->request_submitted(line, provider.source()) : std::nullopt;
     refinement_.reset();
-    if (const std::optional<std::string> correction = owned_ ? correction_of(line, owned_->command) : std::nullopt)
+    if (const auto* refined = std::get_if<route::Refinement>(&route))
     {
         // Ben's own command with a correction after it: not classified (SUG-14).
-        refinement_.emplace(owned_->request, owned_->corrections, owned_->command, *correction, fingerprint_);
+        refinement_.emplace(owned_->request, owned_->corrections, owned_->command, refined->correction, fingerprint_);
         asked_ = *owned_;
-        asked_->corrections.push_back(*correction);
+        asked_->corrections.push_back(refined->correction);
         if (asked_->corrections.size() > ai::kMaxEarlierCorrections)
         {
             asked_->corrections.erase(asked_->corrections.begin());
@@ -1206,23 +1231,36 @@ std::expected<void, IoError> Core::start_ask(const std::string& line)
         }
         return write_screen(thinking_.show(kThinkingText, screen_size()));
     }
-    // Another request: what Ben placed before is no longer its own.
+    // Another request: what Ben placed before is no longer its own. A step's record stays until
+    // something is answered, so that a follow-up that fails can be asked again (TRB-24).
     suggestions_.reset();
     owned_.reset();
     asked_ = OwnedCommand{.request = line};
+    if (std::holds_alternative<route::FollowUp>(route))
+    {
+        asked_.reset();
+        if (history_ && pending_message_)
+        {
+            history_->request_follow_up(*pending_message_);
+        }
+        pending_ask_ = id;
+        ask_line_ = line;
+        ask_shell_messages_ = shell_messages_;
+        return start_troubleshooting(false);
+    }
     try
     {
         // Classified first, with only the line (CLS-1, CLS-2); the core then decides the next
         // step, so the worker never needs more than it is given.
         ask_worker_ = std::jthread(
-            [&provider, &replies, id, line](std::stop_token stop) mutable
+            [&provider, &replies, id, line, active = troubleshooting_.active()](std::stop_token stop) mutable
             {
                 ai::ClassificationResult result =
                     std::unexpected(ai::ProviderError{.message = "the request ended unexpectedly"});
                 try
                 {
                     // `stop` is the worker's own, requested when the request is cancelled.
-                    result = ai::RequestClassifier(provider).classify(std::move(line), std::move(stop));
+                    result = ai::RequestClassifier(provider).classify(std::move(line), std::move(stop), active);
                 }
                 catch (...)
                 {
@@ -1282,7 +1320,11 @@ std::expected<void, IoError> Core::handle_classified(event::Classified classifie
     {
         history_->request_classified(*pending_message_, *classified.result);
     }
-    // Every classification is answered with commands until troubleshooting is built (P7).
+    if (*classified.result != ai::RequestKind::CommandAssistance)
+    {
+        asked_.reset();
+        return start_troubleshooting(*classified.result == ai::RequestKind::SessionTroubleshootingWithHistory);
+    }
     return start_answer();
 }
 
@@ -1331,6 +1373,249 @@ std::expected<void, IoError> Core::start_answer()
     return {};
 }
 
+std::optional<ShelfRefusal> Core::shelf_unavailable() const
+{
+    // Without the focus key bound, a step could not be approved nor the conversation ended.
+    if (!shelf_ || !focus_available_)
+    {
+        return ShelfRefusal::NoCursorReport;
+    }
+    return shelf_->unavailable(screen_size());
+}
+
+std::expected<void, IoError> Core::start_troubleshooting(bool wants_history)
+{
+    // Refused: the line stays as typed, and nothing more is sent.
+    const auto refuse = [this](std::string message)
+    {
+        pending_ask_.reset();
+        ask_outcome_ = ask_outcome::Failed{.message = message};
+        record_request_end({.status = RequestEnd::Status::Failed, .error_message = message});
+        if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
+        {
+            return hidden;
+        }
+        return show_status(message, kUnableLines);
+    };
+    if (const std::optional<ShelfRefusal> refusal = shelf_unavailable())
+    {
+        if (*refusal == ShelfRefusal::TooSmall)
+        {
+            return refuse(
+                troubleshooting_.active() ? "Make the terminal larger to continue troubleshooting."
+                                          : "Troubleshooting needs the AI shelf: make the terminal larger.");
+        }
+        return refuse(
+            !shelf_             ? "Troubleshooting needs the AI shelf, which this terminal cannot show."
+            : !focus_available_ ? "Troubleshooting needs the AI shelf, whose focus key is taken."
+                                : "Troubleshooting needs the AI shelf: the terminal does not report "
+                                  "the cursor.");
+    }
+    if (troubleshooting_.full(conversation_limit_))
+    {
+        shelf_notice_ = "Conversation limit reached";
+        if (std::expected<void, IoError> refreshed = apply(shelf_->refresh(shelf_context())); !refreshed)
+        {
+            return refreshed;
+        }
+        return refuse("The conversation is at its limit: end it in the AI shelf to continue.");
+    }
+    const std::uint64_t id = *pending_ask_;
+    const ai::Provider& provider = *assistant_->provider;
+    EventQueue& replies = assistant_->replies;
+    ai::TroubleshootingRequest request(ask_line_, troubleshooting_.turns(), fingerprint_);
+    PendingTroubleshooting pending{.opened_shelf = !shelf_->wanted()};
+    if (request.left_out() > 0)
+    {
+        pending.notes.emplace_back("The oldest messages were not sent, to keep the request small.");
+    }
+    if (wants_history)
+    {
+        pending.notes.emplace_back(
+            history_ && !history_->stopped() ? "Session history cannot be sent yet: answered without it."
+                                             : "Session history is unavailable: answered without it.");
+    }
+    if (std::expected<void, IoError> hidden = write_screen(typing_.finish() + thinking_.hide() + indicator_.hide());
+        !hidden)
+    {
+        return hidden;
+    }
+    pending.exchange = transcript_.submit(ask_line_);
+    transcript_scroll_.end();
+    shelf_notice_.clear();
+    troubleshoot_ = std::move(pending);
+    // Opened if it is closed, with bash keeping the focus (SHF-7).
+    ShelfStep step = troubleshoot_->opened_shelf ? shelf_->toggle(shelf_context()) : shelf_->refresh(shelf_context());
+    if (std::expected<void, IoError> shown = apply(std::move(step)); !shown)
+    {
+        return shown;
+    }
+    try
+    {
+        ask_worker_ = std::jthread(
+            [&provider, &replies, id, request = std::move(request)](std::stop_token stop) mutable
+            {
+                ai::TroubleshootingReplyResult result =
+                    std::unexpected(ai::ProviderError{.message = "the request ended unexpectedly"});
+                try
+                {
+                    result = provider.troubleshoot(std::move(request), std::move(stop));
+                }
+                catch (...)
+                {
+                    // As the other workers: a result is still sent.
+                }
+                replies.push(event::Troubleshot{.id = id, .result = std::move(result)});
+            });
+    }
+    catch (const std::system_error& error)
+    {
+        transcript_.resolve(troubleshoot_->exchange, Failed{.message = "it could not be started"});
+        troubleshoot_.reset();
+        if (std::expected<void, IoError> refreshed = apply(shelf_->refresh(shelf_context())); !refreshed)
+        {
+            return refreshed;
+        }
+        return refuse("The request failed: it could not be started.");
+    }
+    return {};
+}
+
+void Core::show_reply(std::uint64_t exchange)
+{
+    const std::optional<ShelfView> view = shelf_view();
+    if (!view || !transcript_scroll_.follows_latest())
+    {
+        return;
+    }
+    // The first row after the request's own.
+    const auto reply = std::ranges::find_if(
+        view->rows,
+        [exchange](const TranscriptRow& row)
+        {
+            return row.exchange == exchange && row.style != RowStyle::Request;
+        });
+    if (reply != view->rows.end())
+    {
+        transcript_scroll_.show_from(view->rows, view->height, static_cast<std::size_t>(reply - view->rows.begin()));
+    }
+}
+
+std::expected<void, IoError> Core::handle_troubleshooting_reply(event::Troubleshot reply)
+{
+    if (pending_ask_ != reply.id)
+    {
+        // Cancelled, or its conversation ended: discarded. It changes neither the shelf, the
+        // line nor any conversation started since.
+        std::erase_if(
+            stopping_asks_,
+            [&reply](const StoppingAsk& stopping)
+            {
+                return stopping.id == reply.id;
+            });
+        return {};
+    }
+    pending_ask_.reset();
+    PendingTroubleshooting pending = std::exchange(troubleshoot_, std::nullopt).value_or(PendingTroubleshooting{});
+    if (!reply.result)
+    {
+        std::string message = std::move(reply.result.error().message);
+        const std::string status = "The request failed: " + message;
+        transcript_.resolve(
+            pending.exchange, Failed{
+                                  .message = message,
+                                  .hint = std::format(
+                                      "{} at Bash tries again; Esc here returns to Bash.",
+                                      ai_shortcut_key(handoff_.ai_shortcut()).name)});
+        ask_outcome_ = ask_outcome::Failed{.message = std::move(message)};
+        record_request_end({.status = RequestEnd::Status::Failed, .error_message = status});
+        if (std::expected<void, IoError> drawn = apply(shelf_->refresh(shelf_context())); !drawn)
+        {
+            return drawn;
+        }
+        if (shelf_unavailable() || !shelf_->wanted())
+        {
+            return show_status(status);
+        }
+        return write_screen(kBell);
+    }
+
+    ai::TroubleshootingReply& answer = *reply.result;
+    AssistantReply shown{.text = answer.explanation, .notes = std::move(pending.notes)};
+    ai::TroubleshootingTurn turn{.request = ask_line_, .explanation = std::move(answer.explanation)};
+    RequestEnd end{.status = RequestEnd::Status::Succeeded, .text = turn.explanation};
+    if (answer.step)
+    {
+        const std::expected<Suggestion, CommandLineError> step =
+            placeable_suggestion(ai::command_reply::Success{.suggestion = *answer.step});
+        end.suggestions.push_back(
+            {.command = answer.step->command, .description = answer.step->description, .placeable = step.has_value()});
+        if (step)
+        {
+            shown.commands.push_back(*step);
+            turn.step = std::move(*answer.step);
+        }
+        else
+        {
+            // In Ben's own words: the rejected command is not shown (AIR-8).
+            shown.notes.push_back(
+                std::format("A proposed step could not be offered: it {}.", rejection_reason(step.error())));
+        }
+    }
+    troubleshooting_.answered(std::move(turn));
+    record_request_end(end);
+    ask_outcome_ = ask_outcome::Suggested{.suggestions = shown.commands};
+    step_.reset();
+    const bool proposes = !shown.commands.empty();
+    transcript_.resolve(pending.exchange, std::move(shown));
+    if (proposes)
+    {
+        shelf_selection_.select({.exchange = pending.exchange, .index = 0});
+    }
+    reply_guard_until_ = readline::Clock::now() + kShelfEnterGuard;
+    show_reply(pending.exchange);
+    if (std::expected<void, IoError> drawn = apply(shelf_->refresh(shelf_context())); !drawn)
+    {
+        return drawn;
+    }
+    if (shelf_unavailable())
+    {
+        // Not seen, so the line keeps the request.
+        return show_status("Make the terminal larger to see the troubleshooting reply.");
+    }
+    if (!shelf_->wanted())
+    {
+        if (std::expected<void, IoError> said = show_status("The reply is in the AI shelf."); !said)
+        {
+            return said;
+        }
+    }
+    return clear_request_line();
+}
+
+std::expected<void, IoError> Core::clear_request_line()
+{
+    if (prompt_state_ != readline::PromptState::AtPrompt || shell_messages_ != ask_shell_messages_)
+    {
+        return {};
+    }
+    // Recall's replacement, with nothing to put there: only over the line as submitted, never
+    // run. A line that cannot be asked for is simply left.
+    if (line_access_.start_recall(
+            token_, ask_line_, std::nullopt,
+            [this](std::string_view keys)
+            {
+                return pty_.send(keys);
+            },
+            readline::Clock::now(), kPlacementTimeout))
+    {
+        placing_ = true;
+        clearing_ = true;
+        awaited_redraw_.reset();
+    }
+    return {};
+}
+
 std::expected<void, IoError> Core::cancel_ask()
 {
     // The worker cannot be joined now: its provider may take a while to return. It is asked
@@ -1340,6 +1625,16 @@ std::expected<void, IoError> Core::cancel_ask()
     pending_ask_.reset();
     ask_outcome_ = ask_outcome::Cancelled{};
     record_request_end({.status = RequestEnd::Status::Cancelled});
+    if (const std::optional<PendingTroubleshooting> cancelled = std::exchange(troubleshoot_, std::nullopt))
+    {
+        transcript_.resolve(cancelled->exchange, Cancelled{});
+        // A shelf opened for this request closes again, unless the user has used it (SHF-7).
+        if (cancelled->opened_shelf && shelf_->wanted() && shelf_appearance_.focus == ShelfFocus::Bash)
+        {
+            return apply(shelf_->toggle(shelf_context()));
+        }
+        return apply(shelf_->refresh(shelf_context()));
+    }
     return write_screen(thinking_.hide());
 }
 
@@ -1469,6 +1764,7 @@ std::expected<void, IoError> Core::start_recall()
 {
     suggestions_.reset();
     owned_.reset();
+    step_.reset();
     std::vector<std::string> recalled;
     if (history_)
     {
@@ -1590,6 +1886,20 @@ std::expected<void, IoError> Core::handle_placement(const readline::PlacementMes
     {
         return handle_shelf_placement(reply);
     }
+    if (std::exchange(clearing_, false))
+    {
+        // Refused: the line was changed, and is the user's.
+        if (reply.result == readline::PlacementResult::Placed)
+        {
+            placement_outcome_ = placement_outcome::Placed{.command = reply.line};
+            shelf_placed_.reset();
+        }
+        else
+        {
+            placement_outcome_ = placement_outcome::Refused{.result = reply.result};
+        }
+        return {};
+    }
     if (const std::optional<RecallPlacement> recalled = std::exchange(recalling_, std::nullopt))
     {
         return handle_recall_placement(reply, recalled->target);
@@ -1605,6 +1915,7 @@ std::expected<void, IoError> Core::handle_placement(const readline::PlacementMes
         placement_outcome_ = placement_outcome::Placed{.command = reply.line};
         // Bash placed it: the command is Ben's own from here.
         owned_ = std::exchange(asked_, std::nullopt);
+        step_.reset();
         if (awaited_redraw_)
         {
             awaited_redraw_->until = readline::Clock::now() + kRedrawWait;
@@ -1633,6 +1944,8 @@ std::expected<void, IoError> Core::placement_timed_out()
     // Bash may have placed it or not: nothing it holds is known any more.
     suggestions_.reset();
     owned_.reset();
+    step_.reset();
+    clearing_ = false;
     recall_.reset();
     recalling_.reset();
     shelf_placed_.reset();
@@ -2020,6 +2333,8 @@ std::expected<void, IoError> Core::handle_payload(const std::string& payload)
         shelf_placed_.reset();
         suggestions_.reset();
         owned_.reset();
+        step_.reset();
+        shortcut_from_shelf_ = false;
         recall_.reset();
         escape_toggle_until_.reset();
         if (*message == readline::ShellMessage::Prompt)

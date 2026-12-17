@@ -18,6 +18,10 @@
 namespace ben::shell
 {
 
+// The most answered exchanges a conversation holds, unless `conversation-limit` says otherwise
+// (CFG-14).
+inline constexpr std::size_t kDefaultConversationLimit = 100;
+
 // The alternatives of `Route`.
 namespace route
 {

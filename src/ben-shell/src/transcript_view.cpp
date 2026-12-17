@@ -274,6 +274,10 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
                 }
             }
             command.reset();
+            for (const std::string& note : reply->notes)
+            {
+                add_words(note, margin, RowStyle::Status);
+            }
         }
     }
     return rows;

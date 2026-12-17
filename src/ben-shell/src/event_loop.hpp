@@ -137,6 +137,7 @@
 #include "toast.hpp"
 #include "transcript.hpp"
 #include "transcript_view.hpp"
+#include "troubleshooting.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -194,6 +195,13 @@ struct CommandReply
     ai::CommandReplyResult result;
 };
 
+// The provider's answer to the troubleshooting request `id`, from the core's ask worker.
+struct Troubleshot
+{
+    std::uint64_t id = 0;
+    ai::TroubleshootingReplyResult result;
+};
+
 // The models for the model dialog's listing `id`, from the core's listing thread.
 struct ModelsListed
 {
@@ -210,6 +218,7 @@ using Event = std::variant<
     event::Resized,
     event::Classified,
     event::CommandReply,
+    event::Troubleshot,
     event::ModelsListed>;
 using EventQueue = Queue<Event>;
 
@@ -402,6 +411,24 @@ public:
     // before `run`.
     void set_ai_shortcut(AiShortcut shortcut);
 
+    // The most exchanges a troubleshooting conversation may hold (`conversation-limit`).
+    void set_conversation_limit(std::size_t exchanges)
+    {
+        conversation_limit_ = exchanges;
+    }
+
+    // The troubleshooting session, for tests.
+    [[nodiscard]] const TroubleshootingSession& troubleshooting() const
+    {
+        return troubleshooting_;
+    }
+
+    // The shelf's conversation as shown, for tests.
+    [[nodiscard]] const Transcript& transcript() const
+    {
+        return transcript_;
+    }
+
     // How fast a placed command appears (`command-insert-delay-ms`).
     void set_command_insert_delay(std::chrono::milliseconds per_character)
     {
@@ -550,13 +577,28 @@ private:
     [[nodiscard]] std::expected<void, IoError> resolve(readline::Resolution resolution);
     // Checks the line bash confirmed for the AI shortcut and, if it may be sent, starts its
     // classification on the ask worker (CLS-1). Otherwise rings the bell.
-    [[nodiscard]] std::expected<void, IoError> start_ask(const std::string& line);
+    // `from_shelf`: the shortcut was pressed while the shelf had the keyboard.
+    [[nodiscard]] std::expected<void, IoError> start_ask(const std::string& line, bool from_shelf);
     // Records the pending request's classification and starts its answer; on a failure,
     // removes the thinking line, rings the bell and shows why, with the line unchanged
     // (CLS-5). A classification for a cancelled request only ends its worker.
     [[nodiscard]] std::expected<void, IoError> handle_classified(event::Classified classified);
     // Starts command generation for the pending request on the ask worker.
     [[nodiscard]] std::expected<void, IoError> start_answer();
+    // Sends the pending request as a troubleshooting request and shows it in the shelf, or says
+    // why it cannot and leaves the line (D-63, TRB-19, TRB-26). `wants_history`: the request
+    // was classified as needing the session's history.
+    [[nodiscard]] std::expected<void, IoError> start_troubleshooting(bool wants_history);
+    // Shows the reply in the shelf and, where it can be seen, clears the request from the line
+    // (TRB-25); a failure leaves the conversation and the line (TRB-24). A reply for a
+    // cancelled request only ends its worker: it changes nothing else.
+    [[nodiscard]] std::expected<void, IoError> handle_troubleshooting_reply(event::Troubleshot reply);
+    // Places the empty line over the answered request, only while it is unchanged.
+    [[nodiscard]] std::expected<void, IoError> clear_request_line();
+    // Why the shelf cannot be drawn and used now, or nothing where it can.
+    [[nodiscard]] std::optional<ShelfRefusal> shelf_unavailable() const;
+    // Scrolls a view that follows the newest messages to the start of `exchange`'s reply.
+    void show_reply(std::uint64_t exchange);
     // Cancels the pending AI shortcut request at once: asks its worker to stop, sets it aside,
     // and removes the thinking line. Keys reach bash again.
     [[nodiscard]] std::expected<void, IoError> cancel_ask();
@@ -622,7 +664,8 @@ private:
     // recall.
     [[nodiscard]] bool thinking() const
     {
-        return pending_ask_ || (placing_ && !recalling_ && !shelf_placing_);
+        // A troubleshooting request's thinking line is in the shelf.
+        return (pending_ask_ && !troubleshoot_) || (placing_ && !recalling_ && !shelf_placing_ && !clearing_);
     }
     // The terminal's size, as `set_screen_size` decides.
     [[nodiscard]] WindowSize screen_size() const;
@@ -829,6 +872,28 @@ private:
     std::optional<OwnedCommand> asked_;
     // The pending request, where it is a refinement.
     std::optional<ai::RefinementRequest> refinement_;
+    // The troubleshooting conversation (TRB-20), and the most exchanges it may hold (TRB-19).
+    TroubleshootingSession troubleshooting_;
+    std::size_t conversation_limit_ = kDefaultConversationLimit;
+    // The pending troubleshooting request, as the shelf shows it.
+    struct PendingTroubleshooting
+    {
+        std::uint64_t exchange = 0;
+        // Ben's own words to show under the reply.
+        std::vector<std::string> notes{};
+        // This request opened the shelf, and the user has not used it since (SHF-7).
+        bool opened_shelf = false;
+    };
+    std::optional<PendingTroubleshooting> troubleshoot_;
+    // The step Ben placed from the shelf, while the line may still be taken for it: a
+    // correction after it is a follow-up (TRB-23). Lost as `owned_` is.
+    std::optional<std::string> step_;
+    // The shortcut being confirmed by bash was pressed in the shelf.
+    bool shortcut_from_shelf_ = false;
+    // The pending placement clears an answered request (TRB-25).
+    bool clearing_ = false;
+    // Until then, Enter in the shelf places nothing: a reply has just arrived (SHF-9).
+    std::optional<readline::Clock::time_point> reply_guard_until_;
     // Recall (AIH-5 to AIH-12): the requests to browse, from its start until it ends.
     struct RecallState
     {

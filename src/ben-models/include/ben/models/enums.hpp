@@ -47,6 +47,9 @@ enum class RequestClassification
     SessionTroubleshootingWithHistory,
     // Not the classifier's: a correction of Ben's placed command, never classified (SUG-13).
     Refinement,
+    // Not the classifier's: a follow-up of a troubleshooting conversation sent unclassified
+    // (TRB-23).
+    FollowUp,
 };
 
 inline constexpr std::array kAllRequestClassifications{
@@ -54,6 +57,7 @@ inline constexpr std::array kAllRequestClassifications{
     RequestClassification::SessionTroubleshooting,
     RequestClassification::SessionTroubleshootingWithHistory,
     RequestClassification::Refinement,
+    RequestClassification::FollowUp,
 };
 
 // Where an AI request stands (AIH-1, D-46). `Pending` until it ends, then exactly one of
