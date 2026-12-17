@@ -1590,7 +1590,8 @@ bool open_shelf(const TmuxBen& ben)
     {
         return false;
     }
-    ben.press("Escape");
+    // The AI shortcut on an empty line gives Bash the keyboard and leaves the shelf open (D-69).
+    ben.press("C-]");
     return ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
@@ -1630,11 +1631,18 @@ TEST(ShelfInTmux, APartlyTypedLineAndTheCursorSurviveOpeningAndClosing)
     ben.type("echo par");
     ASSERT_TRUE(ben.wait_for("echo par"));
     const std::pair<int, int> before = ben.cursor();
-    ASSERT_TRUE(open_shelf(ben)) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(focus_shelf(ben)) << ::testing::PrintToString(ben.rows());
     EXPECT_EQ(ben.cursor(), before);
+    // Closed from inside, by the focus key: the line is bash's to go on with.
+    ben.press("F7");
+    ASSERT_TRUE(ben.wait_until(
+        [before, &ben](const std::vector<std::string>& rows)
+        {
+            return no_shelf(rows) && ben.cursor() == before;
+        }))
+        << ::testing::PrintToString(ben.rows());
     ben.type("tial");
     ASSERT_TRUE(ben.wait_for("echo partial"));
-    ASSERT_TRUE(close_shelf(ben)) << ::testing::PrintToString(ben.rows());
     ben.press("Enter");
     EXPECT_TRUE(ben.wait_until(
         [](const std::vector<std::string>& rows)
@@ -1794,7 +1802,7 @@ TEST(ShelfInTmux, AProgramsSavedCursorIsNeverUsedByBen)
     TestDir dir("shelf-cursor");
     TmuxBen ben(*tmux, dir);
     ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
-    // Saved before the shelf opens, restored after. Bash's next prompt is then written over the
+    // Saved and restored with the shelf open. Bash's next prompt is then written over the
     // command's line, so only the restored row is awaited.
     ben.type("clear");
     ben.press("Enter");
@@ -1803,8 +1811,8 @@ TEST(ShelfInTmux, AProgramsSavedCursorIsNeverUsedByBen)
         {
             return !rows.empty() && rows.front().ends_with(" $");
         }));
-    ASSERT_TRUE(ben.run_line("printf 'ma''rk\\e7\\n'", "mark"));
     ASSERT_TRUE(open_shelf(ben));
+    ASSERT_TRUE(ben.run_line("printf 'ma''rk\\e7\\n'", "mark"));
     ASSERT_TRUE(ben.run_line("printf '\\e8Y\\n'", "markY", false)) << ::testing::PrintToString(ben.rows());
     // Saved with the shelf open, then a redraw at a new size and a close, then restored.
     ben.type("clear");
@@ -1947,8 +1955,7 @@ TEST(ShelfInTmux, RepeatedCyclesPutThePromptBackAndAddNothingToTheScrollback)
     std::size_t history_rows = 0;
     for (int cycle = 0; cycle < 5; ++cycle)
     {
-        ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
-        ASSERT_TRUE(focus_shelf(ben)) << cycle;
+        ASSERT_TRUE(focus_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
         ben.press("q");
         EXPECT_TRUE(ben.wait_until(
             [&expected](const std::vector<std::string>& rows)
@@ -2073,7 +2080,6 @@ TEST(ShelfInTmux, CyclesWithCommandsBetweenThemLoseRepeatAndReorderNothing)
     for (int cycle = 0; cycle < 4; ++cycle)
     {
         const std::string close = cycle % 2 == 0 ? "F7" : "q";
-        ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
         ASSERT_TRUE(close_to_the_bottom(ben, close)) << cycle << ::testing::PrintToString(ben.rows());
         EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << cycle;
         ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
@@ -2100,14 +2106,12 @@ TEST(ShelfInTmux, BensOwnLinesBelowThePromptNeverCostALineOfOutput)
     int last = 0;
     ASSERT_TRUE(print_more(ben, last));
     ASSERT_TRUE(print_more(ben, last));
-    ASSERT_TRUE(open_shelf(ben));
     ASSERT_TRUE(close_to_the_bottom(ben)) << ::testing::PrintToString(ben.rows());
     // The AI shortcut on an empty line, with nothing to recall: a message below the last row,
     // which scrolls the screen one row, and nothing from bash that would show it.
     ben.press("C-]");
     ASSERT_TRUE(ben.wait_for("No requests to recall")) << ::testing::PrintToString(ben.rows());
-    ASSERT_TRUE(open_shelf(ben)) << ::testing::PrintToString(ben.rows());
-    ASSERT_TRUE(close_shelf(ben));
+    ASSERT_TRUE(close_shelf(ben)) << ::testing::PrintToString(ben.rows());
     EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << ::testing::PrintToString(ben.history());
 }
 

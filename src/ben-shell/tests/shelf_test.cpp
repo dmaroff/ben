@@ -630,7 +630,8 @@ TEST(ShelfKeys, EveryKeyOfTheShelfIsReadInItsForms)
     EXPECT_EQ(keys_of("\x1b[5~\x1b[6~"), (std::vector{PageUp, PageDown}));
     EXPECT_EQ(keys_of("\x1b[H\x1bOH\x1b[1~\x1b[7~"), (std::vector{Home, Home, Home, Home}));
     EXPECT_EQ(keys_of("\x1b[F\x1bOF\x1b[4~\x1b[8~"), (std::vector{End, End, End, End}));
-    EXPECT_EQ(keys_of("\t\x1b[Z\r\n\x1bOM"), (std::vector{Tab, BackTab, Enter, Enter, Enter}));
+    // Nothing is chosen or placed in the shelf, so Enter and Tab mean nothing there.
+    EXPECT_TRUE(keys_of("\t\x1b[Z\r\n\x1bOM").empty());
     EXPECT_EQ(keys_of("q\x1b[18~"), (std::vector{Dismiss, Focus}));
     EXPECT_EQ(keys_of("\x1b\x1b"), (std::vector{Escape}));
 }
@@ -640,7 +641,7 @@ TEST(ShelfKeys, TheAiShortcutIsReadWhateverItsBytesAre)
     for (const std::string_view ask : {std::string_view("\0", 1), std::string_view("\x1d"), std::string_view("\x1b\r")})
     {
         ShelfKeyDecoder decoder(kF7, 'q', ask);
-        EXPECT_EQ(decoder.decode("\t" + std::string(ask), {}), (std::vector{ShelfKey::Tab, ShelfKey::Ask}));
+        EXPECT_EQ(decoder.decode("q" + std::string(ask), {}), (std::vector{ShelfKey::Dismiss, ShelfKey::Ask}));
         // Inside a paste it is only pasted text.
         EXPECT_TRUE(decoder.decode("\x1b[200~" + std::string(ask) + "\x1b[201~", {}).empty());
     }
@@ -661,14 +662,14 @@ TEST(ShelfKeys, KeysWithNoMeaningGiveNothing)
 
 TEST(ShelfKeys, ABracketedPasteGivesNothingHoweverItIsSplit)
 {
-    const std::string paste = "\x1b[200~q\r\t\x1b[Aq\r\x1b[201~\t";
+    const std::string paste = "\x1b[200~q\r\t\x1b[Aq\r\x1b[201~q";
     for (std::size_t cut = 0; cut <= paste.size(); ++cut)
     {
         ShelfKeyDecoder decoder(kF7, 'q');
         std::vector<ShelfKey> keys = decoder.decode(std::string_view(paste).substr(0, cut), {});
         const std::vector<ShelfKey> rest = decoder.decode(std::string_view(paste).substr(cut), {});
         keys.insert(keys.end(), rest.begin(), rest.end());
-        EXPECT_EQ(keys, std::vector{ShelfKey::Tab}) << "cut at " << cut;
+        EXPECT_EQ(keys, std::vector{ShelfKey::Dismiss}) << "cut at " << cut;
         EXPECT_FALSE(decoder.in_paste());
     }
 }
@@ -693,7 +694,7 @@ TEST(ShelfKeys, ASplitSequenceIsOneKeyAndALoneEscapeWaits)
     // Any other unfinished sequence is dropped, not taken for Esc.
     EXPECT_TRUE(decoder.decode("\x1b[1;", start).empty());
     EXPECT_EQ(decoder.timeout(start + 100ms), std::nullopt);
-    EXPECT_EQ(decoder.decode("\t", start), std::vector{ShelfKey::Tab});
+    EXPECT_EQ(decoder.decode("q", start), std::vector{ShelfKey::Dismiss});
 }
 
 TEST(ShelfLayouts, TheConfiguredHeightShrinksToLeaveBashItsRows)

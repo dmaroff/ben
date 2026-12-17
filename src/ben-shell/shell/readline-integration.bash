@@ -22,7 +22,6 @@
 #   <token> read <request>
 #   <token> replace <request> <hex>
 #   <token> place <request> <expiry> <expected hex> <command hex>
-#   <token> shelf <request> <expiry> <expected hex> <command hex> [<previous hex>]
 #   <token> recall <request> <expiry> <expected hex or -> <request hex or ->
 # Each key takes the most recent command in the pipe, and acts only if it carries the
 # session token and matches the key. Replies are bash line messages that start with the
@@ -215,7 +214,7 @@ __ben_replace_line() {
     local token kind request hex line
     __ben_read_latest_command
     __ben_is_authentic "$token" || return
-    if [ "$kind" = place ] || [ "$kind" = refine ] || [ "$kind" = shelf ] || [ "$kind" = recall ]; then
+    if [ "$kind" = place ] || [ "$kind" = refine ] || [ "$kind" = recall ]; then
         __ben_place "$request" "$hex" "$kind"
         return
     fi
@@ -273,13 +272,8 @@ __ben_now_microseconds() {
 # empty line, and `-` stands for an empty expected line or an empty result. A recalled
 # request is the user's own text, not a suggestion: the question and the suggestion are
 # forgotten, so the AI shortcut over it is a new request, never a toggle.
-#
-# With $3 `shelf` (D-61), a command chosen in the AI shelf also replaces an exactly empty line,
-# or a line holding exactly the optional fourth field, the command of the same request that the
-# shelf placed before, and no other. Ben sends that field only while no key has edited it. The
-# question and suggestion are forgotten.
 __ben_place() {
-    local request=$1 kind=${3-place} expiry expected command previous= decoded now outcome=placed mode=emacs hex point
+    local request=$1 kind=${3-place} expiry expected command decoded now outcome=placed mode=emacs hex point
     local field='[0-9a-f]+'
     [[ $kind == recall ]] && field='-|[0-9a-f]+'
     [[ $request =~ ^[0-9]{1,18}$ ]] || return
@@ -289,11 +283,8 @@ __ben_place() {
     else
         __ben_last_place=$(( 10#$request ))
         # The fields are copied before __ben_decode_hex, whose own match replaces BASH_REMATCH.
-        if [[ $2 =~ ^([0-9]{1,18})\ ($field)\ ($field)(\ [0-9a-f]+)?$ ]] &&
+        if [[ $2 =~ ^([0-9]{1,18})\ ($field)\ ($field)$ ]] &&
             expiry=${BASH_REMATCH[1]} expected=${BASH_REMATCH[2]#-} command=${BASH_REMATCH[3]#-} &&
-            previous=${BASH_REMATCH[4]# } &&
-            [[ -z $previous || $kind == shelf ]] &&
-            __ben_decode_hex "$previous" && previous=$decoded &&
             __ben_decode_hex "$expected" && expected=$decoded &&
             __ben_decode_hex "$command" && command=$decoded; then
             __ben_now_microseconds
@@ -301,8 +292,7 @@ __ben_place() {
                 outcome=expired
             elif read -t 0; then
                 outcome=typing
-            elif [[ $READLINE_LINE != "$expected" &&
-                ( $kind != shelf || ( -n $READLINE_LINE && ( -z $previous || $READLINE_LINE != "$previous" ) ) ) ]]; then
+            elif [[ $READLINE_LINE != "$expected" ]]; then
                 outcome=changed
             else
                 if [[ $kind != place && $kind != refine ]]; then

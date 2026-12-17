@@ -106,4 +106,8 @@ enum class CycleDirection
 // It is only drawn on the screen: it is never part of bash's line.
 [[nodiscard]] std::string indicator_text(std::string_view shortcut, Charset charset);
 
+// The line beneath a troubleshooting command (SUG-17), which names the focus shortcut that
+// opens the explanation. Only drawn on the screen, as `indicator_text` is.
+[[nodiscard]] std::string explanation_hint_text(std::string_view focus_shortcut);
+
 } // namespace ben::shell

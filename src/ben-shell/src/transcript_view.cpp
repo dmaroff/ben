@@ -200,17 +200,11 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
 
     std::uint64_t exchange = 0;
     std::size_t line = 0;
-    std::optional<std::size_t> command;
     const auto add = [&](std::size_t indent, std::string text, RowStyle style)
     {
         rows.push_back(
             TranscriptRow{
-                .indent = indent,
-                .text = std::move(text),
-                .style = style,
-                .exchange = exchange,
-                .line = line++,
-                .command = command});
+                .indent = indent, .text = std::move(text), .style = style, .exchange = exchange, .line = line++});
     };
     const auto add_words = [&](std::string_view text, std::size_t indent, RowStyle style)
     {
@@ -226,6 +220,12 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
     }
     for (const Exchange& entry : transcript.exchanges())
     {
+        // The turns are kept visibly apart. The empty row ends what came before, so a reply's
+        // first row is never it.
+        if (exchange != 0)
+        {
+            add(0, "", RowStyle::Reply);
+        }
         exchange = entry.id;
         line = 0;
         for (std::string& wrapped : wrap_words(sanitized(entry.request), request_width))
@@ -255,10 +255,8 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
             {
                 add_words(reply->text, margin, RowStyle::Reply);
             }
-            for (std::size_t index = 0; index < reply->commands.size(); ++index)
+            for (const Suggestion& suggestion : reply->commands)
             {
-                const Suggestion& suggestion = reply->commands[index];
-                command = index;
                 const std::size_t command_width = std::max<std::size_t>(inner > 2 ? inner - 2 : inner, 1);
                 std::string mark = width > 8 ? (utf8 ? "› " : "> ") : "";
                 std::size_t indent = margin;
@@ -273,23 +271,11 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
                     add_words(suggestion.description, hanging, RowStyle::Description);
                 }
             }
-            command.reset();
             for (const std::string& note : reply->notes)
             {
                 add_words(note, margin, RowStyle::Status);
             }
         }
-    }
-    if (transcript.conversation() == ConversationState::Active)
-    {
-        exchange = kEndConversation.exchange;
-        line = 0;
-        command = kEndConversation.index;
-        for (std::string& wrapped : wrap_words("[ End conversation ]", inner))
-        {
-            add(margin, std::move(wrapped), RowStyle::Control);
-        }
-        command.reset();
     }
     return rows;
 }
@@ -353,167 +339,6 @@ void TranscriptScroll::settle(const std::vector<TranscriptRow>& rows, std::size_
     if (anchor_ && first_row(rows, height) + height >= rows.size())
     {
         anchor_.reset();
-    }
-}
-
-void TranscriptScroll::reveal(
-    const std::vector<TranscriptRow>& rows,
-    std::size_t height,
-    std::size_t begin,
-    std::size_t end)
-{
-    const std::size_t first = first_row(rows, height);
-    if (begin < first)
-    {
-        move_to(rows, height, begin);
-    }
-    else if (end > first + height)
-    {
-        move_to(rows, height, std::min(begin, end - height));
-    }
-}
-
-namespace
-{
-
-// The rows of one command: `[begin, command_end)` show the command itself, and
-// `[begin, end)` its description too.
-struct CommandRows
-{
-    CommandRef command;
-    std::size_t begin = 0;
-    std::size_t command_end = 0;
-    std::size_t end = 0;
-
-    // Whether the command is wholly in the view of `height` rows from `first`, or starts in it
-    // and is longer than it.
-    [[nodiscard]] bool in_view(std::size_t first, std::size_t height) const
-    {
-        return begin >= first && begin < first + height &&
-               (command_end <= first + height || command_end - begin > height);
-    }
-};
-
-std::vector<CommandRows> command_rows(const std::vector<TranscriptRow>& rows)
-{
-    std::vector<CommandRows> commands;
-    for (std::size_t index = 0; index < rows.size(); ++index)
-    {
-        const TranscriptRow& row = rows[index];
-        if (!row.command)
-        {
-            continue;
-        }
-        const CommandRef command{.exchange = row.exchange, .index = *row.command};
-        if (commands.empty() || commands.back().command != command)
-        {
-            commands.push_back({.command = command, .begin = index});
-        }
-        if (row.style == RowStyle::Command || row.style == RowStyle::Control)
-        {
-            commands.back().command_end = index + 1;
-        }
-        commands.back().end = index + 1;
-    }
-    return commands;
-}
-
-} // namespace
-
-bool CommandSelection::visible(
-    const std::vector<TranscriptRow>& rows,
-    const TranscriptScroll& scroll,
-    std::size_t height) const
-{
-    const std::size_t first = scroll.first_row(rows, height);
-    return std::ranges::any_of(
-        command_rows(rows),
-        [&](const CommandRows& command)
-        {
-            return selected_ == command.command && command.in_view(first, height);
-        });
-}
-
-void CommandSelection::show(const std::vector<TranscriptRow>& rows, const TranscriptScroll& scroll, std::size_t height)
-{
-    if (visible(rows, scroll, height))
-    {
-        return;
-    }
-    const std::size_t first = scroll.first_row(rows, height);
-    selected_.reset();
-    for (const CommandRows& command : command_rows(rows))
-    {
-        if (command.command != kEndConversation && command.in_view(first, height) &&
-            (!selected_ || selected_->exchange != command.command.exchange))
-        {
-            selected_ = command.command;
-        }
-    }
-}
-
-void CommandSelection::step(
-    const std::vector<TranscriptRow>& rows,
-    TranscriptScroll& scroll,
-    std::size_t height,
-    bool forward)
-{
-    const std::vector<CommandRows> commands = command_rows(rows);
-    if (commands.empty())
-    {
-        selected_.reset();
-        return;
-    }
-    const std::size_t count = commands.size();
-    std::size_t next = 0;
-    const auto found = std::ranges::find_if(
-        commands,
-        [this](const CommandRows& command)
-        {
-            return selected_ == command.command;
-        });
-    if (found != commands.end())
-    {
-        const auto at = static_cast<std::size_t>(found - commands.begin());
-        next = (at + (forward ? 1 : count - 1)) % count;
-    }
-    else
-    {
-        // The first below the top of the view, or the last above its bottom.
-        const std::size_t first = scroll.first_row(rows, height);
-        next = forward ? 0 : count - 1;
-        for (std::size_t index = 0; index < count; ++index)
-        {
-            const std::size_t at = forward ? count - 1 - index : index;
-            if (forward ? commands[at].begin >= first : commands[at].begin < first + height)
-            {
-                next = at;
-            }
-        }
-    }
-    selected_ = commands[next].command;
-    scroll.reveal(rows, height, commands[next].begin, commands[next].end);
-}
-
-void CommandSelection::follow(
-    const std::vector<TranscriptRow>& rows,
-    const TranscriptScroll& scroll,
-    std::size_t height,
-    bool down)
-{
-    if (visible(rows, scroll, height))
-    {
-        return;
-    }
-    const std::size_t first = scroll.first_row(rows, height);
-    selected_.reset();
-    for (const CommandRows& command : command_rows(rows))
-    {
-        // Scrolled down, the first in view; scrolled up, the last.
-        if (command.command != kEndConversation && command.in_view(first, height) && (!down || !selected_))
-        {
-            selected_ = command.command;
-        }
     }
 }
 
@@ -675,20 +500,14 @@ std::vector<std::string> render_shelf(
     {
         const TranscriptRow& row = rows[index];
         std::string line(row.indent, ' ');
-        const bool selected = appearance.focus == ShelfFocus::Shelf && row.command &&
-                              appearance.selected == CommandRef{.exchange = row.exchange, .index = *row.command};
         switch (row.style)
         {
             case RowStyle::Command:
-                // Reverse video, which shows without colour too.
-                line += (selected ? "\x1b[1;7m" : "\x1b[1m") + row.text + "\x1b[0m";
+                line += "\x1b[1m" + row.text + "\x1b[0m";
                 break;
             case RowStyle::Description:
             case RowStyle::Status:
                 line += "\x1b[2m" + row.text + "\x1b[0m";
-                break;
-            case RowStyle::Control:
-                line += (selected ? "\x1b[7m" : "\x1b[2m") + row.text + "\x1b[0m";
                 break;
             case RowStyle::Request:
             case RowStyle::Reply:

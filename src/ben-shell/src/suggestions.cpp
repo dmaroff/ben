@@ -196,4 +196,9 @@ std::string indicator_text(std::string_view shortcut, Charset charset)
         charset == Charset::Utf8 ? "\u00b7" : "-");
 }
 
+std::string explanation_hint_text(std::string_view focus_shortcut)
+{
+    return std::format("Press {} to view AI explanation", focus_shortcut);
+}
+
 } // namespace ben::shell

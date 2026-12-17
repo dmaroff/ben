@@ -102,15 +102,7 @@ std::vector<ShelfKey> ShelfKeyDecoder::decode(std::string_view bytes, readline::
         const char first = rest.front();
         if (first != kEscape)
         {
-            if (first == '\r' || first == '\n')
-            {
-                keys.push_back(ShelfKey::Enter);
-            }
-            else if (first == '\t')
-            {
-                keys.push_back(ShelfKey::Tab);
-            }
-            else if (first == dismiss_)
+            if (first == dismiss_)
             {
                 keys.push_back(ShelfKey::Dismiss);
             }
@@ -181,15 +173,6 @@ std::vector<ShelfKey> ShelfKeyDecoder::decode(std::string_view bytes, readline::
         else if (sequence == "\x1b[F" || sequence == "\x1bOF" || sequence == "\x1b[4~" || sequence == "\x1b[8~")
         {
             keys.push_back(ShelfKey::End);
-        }
-        else if (sequence == "\x1b[Z")
-        {
-            keys.push_back(ShelfKey::BackTab);
-        }
-        else if (sequence == "\x1bOM")
-        {
-            // The keypad's Enter.
-            keys.push_back(ShelfKey::Enter);
         }
     }
     return keys;

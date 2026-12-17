@@ -39,8 +39,6 @@ enum class RowStyle
     Description,
     // Thinking, an error, a cancellation or a notice.
     Status,
-    // `End conversation`.
-    Control,
 };
 
 struct TranscriptRow
@@ -52,23 +50,9 @@ struct TranscriptRow
     // The exchange it belongs to, 0 for a notice before them, and which of its rows it is.
     std::uint64_t exchange = 0;
     std::size_t line = 0;
-    // For a command's rows and its description's: which of its reply's commands.
-    std::optional<std::size_t> command{};
 };
 
-// A command of the transcript.
-struct CommandRef
-{
-    std::uint64_t exchange = 0;
-    std::size_t index = 0;
-    bool operator==(const CommandRef&) const = default;
-};
-
-// `End conversation`, selected and scrolled to like a command, after every exchange. Only Tab
-// and Shift+Tab select it, so Enter never ends a conversation the user did not choose to end.
-inline constexpr CommandRef kEndConversation{.exchange = UINT64_MAX, .index = 0};
-
-// Every row of the transcript in `width` columns, oldest first.
+// Every row of the transcript in `width` columns, oldest first, with an empty row between exchanges.
 [[nodiscard]] std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width, bool utf8);
 
 // Where the view is in the transcript. It follows the newest row until it is scrolled up, and
@@ -104,9 +88,6 @@ public:
     {
         anchor_.reset();
     }
-    // Moves no further than needed to show the rows from `begin` to before `end`, or their
-    // start where they are more than the view has.
-    void reveal(const std::vector<TranscriptRow>& rows, std::size_t height, std::size_t begin, std::size_t end);
     // A view that shows the newest row, after a resize for example, follows again.
     void settle(const std::vector<TranscriptRow>& rows, std::size_t height);
 
@@ -122,49 +103,6 @@ private:
     std::optional<Anchor> anchor_;
     // The anchor was set by `show_from`, not by a key.
     bool automatic_ = false;
-};
-
-// The command the shelf's Enter places. The selected command is always one that is in view, as
-// far as these functions are called after each change of the view: nothing is placed that the
-// user cannot see.
-class CommandSelection
-{
-public:
-    [[nodiscard]] const std::optional<CommandRef>& selected() const
-    {
-        return selected_;
-    }
-
-    // Whether the selected command's rows are all shown, or their start where they are more
-    // than the view has.
-    [[nodiscard]] bool visible(
-        const std::vector<TranscriptRow>& rows,
-        const TranscriptScroll& scroll,
-        std::size_t height) const;
-
-    // Selects `command`, such as a new reply's first.
-    void select(CommandRef command)
-    {
-        selected_ = command;
-    }
-
-    void clear()
-    {
-        selected_.reset();
-    }
-
-    // Keeps the selection if it is in view, and otherwise selects the first command in view
-    // of the newest exchange that has one there, if any.
-    void show(const std::vector<TranscriptRow>& rows, const TranscriptScroll& scroll, std::size_t height);
-    // Selects the command after the selected one, or before it, going round, and scrolls to it.
-    // With none selected, starts from the view.
-    void step(const std::vector<TranscriptRow>& rows, TranscriptScroll& scroll, std::size_t height, bool forward);
-    // After the view has scrolled `down` or up: a selection left behind moves to the nearest
-    // command in view, if there is one.
-    void follow(const std::vector<TranscriptRow>& rows, const TranscriptScroll& scroll, std::size_t height, bool down);
-
-private:
-    std::optional<CommandRef> selected_;
 };
 
 enum class ShelfFocus
@@ -207,8 +145,6 @@ struct ShelfAppearance
     // What the keys do now, such as `F7 closes`.
     std::string keys{};
     SeparatorColors colors{};
-    // Highlighted while the shelf has focus.
-    std::optional<CommandRef> selected{};
 };
 
 // The shelf's rows, `height` of them with the separator and the header first, on a terminal of

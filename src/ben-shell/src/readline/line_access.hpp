@@ -21,10 +21,6 @@
 // the key. Bash always replies with what it did (`PlacementMessage`). The expiry, in
 // microseconds since the epoch, is the request's deadline, so a key that reaches bash late
 // changes nothing. See ARCHITECTURE.md, "Placement: Bash performs and acknowledges it".
-// A command chosen in the AI shelf is `shelf <n> <expiry> <expected> <command> [<previous>]`,
-// which also accepts an empty line, or the line holding the previous command (D-61).
-// Recall uses the same request as `recall <n> <expiry> <expected> <request>`, where `-`
-// stands for an empty line.
 //
 // A request that times out has already handed its key to bash's input, and Ben cannot take
 // it back. Bash may still act on that key later, and an edit it makes cannot be undone. So
@@ -135,19 +131,6 @@ public:
         Clock::time_point now,
         Clock::duration timeout,
         bool refinement = false);
-
-    // As `start_place`, for a command chosen in the AI shelf (D-61): bash places it over
-    // `expected`, the request it answers, over an exactly empty line, or over `previous`, the
-    // command of the same request that the shelf placed before, if not empty; and it forgets
-    // the question and the suggestion it held, as for recall.
-    [[nodiscard]] std::expected<void, LineError> start_shelf_place(
-        const SessionToken& token,
-        std::string_view expected,
-        const CommandLine& command,
-        std::string_view previous,
-        const KeySender& keys,
-        Clock::time_point now,
-        Clock::duration timeout);
 
     // As `start_place`, for recall (AIH-12): places the recalled `request`, or with none the
     // empty line, over `expected`, which may be empty. Bash forgets the question and the

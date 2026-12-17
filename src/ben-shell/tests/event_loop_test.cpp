@@ -4866,27 +4866,6 @@ std::string drawn_by(AskSession& session, std::string_view keys)
     return session.shown().substr(before);
 }
 
-// Enter on a command that will be refused. The shelf takes the focus back to say why,
-// which may be a drawing of its own with its own cursor query. All that was drawn.
-std::string enter_refused(AskSession& session, std::string_view notice)
-{
-    const std::size_t before = session.shown().size();
-    press(session, "\r");
-    std::size_t queried = session.shown().find(kCursorQuery, before) + 1;
-    const auto deadline = std::chrono::steady_clock::now() + support::kWaitLimit;
-    while (session.shown().find(notice, before) == std::string::npos && std::chrono::steady_clock::now() < deadline)
-    {
-        session.watch(10ms);
-        if (const std::size_t next = session.shown().find(kCursorQuery, queried); next != std::string::npos)
-        {
-            queried = next + 1;
-            session.type("\x1b[5;3R");
-        }
-    }
-    session.watch(100ms);
-    return session.shown().substr(before);
-}
-
 // Opens the shelf at bash's prompt, the cursor at `reply`'s position, on a 24-row screen, which
 // gives it the focus.
 void open_shelf(AskSession& session, std::string_view reply = "\x1b[5;3R")
@@ -4896,6 +4875,13 @@ void open_shelf(AskSession& session, std::string_view reply = "\x1b[5;3R")
     answer_cursor_query(session, before, reply);
     ASSERT_TRUE(session.wait_for(kShelfText, before)) << ::testing::PrintToString(session.shown().substr(before));
     ASSERT_TRUE(wait_for_pty_rows(session, 14));
+}
+
+// Gives Bash the keyboard again and leaves the shelf open, as the AI shortcut on an empty line
+// does while what it does to the shelf is undecided (D-69).
+void back_to_bash(AskSession& session, std::string_view reply = "\x1b[5;3R")
+{
+    press(session, std::string_view("\0", 1), reply);
 }
 
 // Answers the check, at the first prompt, that the terminal reports the cursor.
@@ -4935,13 +4921,14 @@ TEST(ShelfWithBash, APartlyTypedLineSurvivesOpeningAndClosingAndRunsAsTyped)
     const std::string opened = session.shown().substr(before);
     EXPECT_NE(opened.find("\x1b[1;14r"), std::string::npos) << ::testing::PrintToString(opened);
     EXPECT_NE(opened.find("\x1b[5;11H\x1b[0m"), std::string::npos) << ::testing::PrintToString(opened);
-    press(session, "\x1b", "\x1b[5;11R");
+    dismiss(session, "\x1b", "\x1b[5;11R");
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
     session.watch(200ms);
 
     run_line(session, "tial\r", "partial\r\n");
     session.type("echo again");
     ASSERT_TRUE(session.wait_for("echo again"));
-    press(session, kFocusKey, "\x1b[7;13R");
+    open_shelf(session, "\x1b[7;13R");
     before = session.shown().size();
     dismiss(session, "q", "\x1b[7;13R");
     ASSERT_TRUE(session.wait_for("\x1b[r\x1b[15;1H\x1b[0m\x1b[J\x1b[7;13H\x1b[0m", before))
@@ -4964,7 +4951,7 @@ RecordedExecution run_region_escape(bool with_shelf)
         answer_probe(session);
         session.watch(200ms);
         open_shelf(session);
-        press(session, "\x1b");
+        back_to_bash(session);
     }
     const std::size_t before = session.shown().size();
     run_line(
@@ -5018,7 +5005,7 @@ TEST(ShelfWithBash, ErasingTheScreenAndResizingDrawTheShelfAgainAndTooSmallHides
     ShelfSession shelf;
     AskSession& session = shelf.session;
     open_shelf(session);
-    press(session, "\x1b");
+    back_to_bash(session);
 
     std::size_t before = session.shown().size();
     session.type("printf '\\e[H\\e[2J'\r");
@@ -5054,7 +5041,7 @@ TEST(ShelfWithBash, AFullScreenProgramHasEveryRowAndTheShelfComesBackAfterIt)
     ShelfSession shelf;
     AskSession& session = shelf.session;
     open_shelf(session);
-    press(session, "\x1b");
+    back_to_bash(session);
     std::size_t before = session.shown().size();
     session.type("printf '\\e[?1049h'; read -r v; printf '\\e[?1049l'; echo ba''ck\r");
     ASSERT_TRUE(session.wait_for("\x1b[?1049h\x1b[r", before))
@@ -5144,16 +5131,18 @@ TEST(ShelfWithBash, NoKeyReachesBashFromTheShelfAndTheLineAndCursorAreKept)
         session.type("xyz");
         session.type("\x03\x04\x15\x17\x18\x05");
         session.type("\x1b[24~");
+        // Nothing is chosen there: Tab, Shift+Tab and Enter mean nothing.
+        session.type("\t\x1b[Z\r");
         session.type("\x1bz");
         session.type("\x1b[200~oops\rq\rmore\x1b[201~");
-        for (const std::string_view key :
-             {"\x1b[A", "\x1b[B", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\t", "\x1b[Z"})
+        for (const std::string_view key : {"\x1b[A", "\x1b[B", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F"})
         {
             press(session, key);
         }
         EXPECT_EQ(session.shown().find("oops", before), std::string::npos);
         EXPECT_EQ(session.shown().find("xyz", before), std::string::npos);
-        press(session, "\x1b");
+        dismiss(session, "\x1b");
+        ASSERT_TRUE(wait_for_pty_rows(session, 24));
         session.watch(200ms);
         run_line(session, keymap.command_mode ? "iX\r" : "X\r", "aXb\r\n");
         session.finish();
@@ -5170,55 +5159,9 @@ TEST(ShelfWithBash, EscSplitFromItsSequenceIsStillAnArrow)
     press(session, "[A");
     EXPECT_NE(session.shown().rfind("Shelf focus"), std::string::npos);
     EXPECT_EQ(session.shown().find("[A$"), std::string::npos);
-    const std::string drawn = drawn_by(session, "\x1b");
-    EXPECT_NE(drawn.find("Bash focus"), std::string::npos) << ::testing::PrintToString(drawn);
+    dismiss(session, "\x1b");
+    EXPECT_TRUE(wait_for_pty_rows(session, 24));
     session.finish();
-}
-
-TEST(ShelfWithBash, EnterPlacesTheSelectedCommandOverAnEmptyLineOrItsRequestAndNeverRunsIt)
-{
-    for (const ShelfKeymap& keymap : kShelfKeymaps)
-    {
-        for (const std::string_view line : {"", "show hidden files too"})
-        {
-            SCOPED_TRACE(std::string(keymap.name) + " over `" + std::string(line) + "`");
-            ShelfSession shelf(keymap.bashrc);
-            AskSession& session = shelf.session;
-            type_in(session, keymap, line);
-            open_shelf(session);
-            const std::size_t before = session.shown().size();
-            press(session, "\r");
-            EXPECT_NE(session.shown().find("Bash focus", before), std::string::npos);
-            session.watch(800ms);
-            EXPECT_EQ(session.shown().find("total ", before), std::string::npos) << "placed, not run";
-            run_line(session, "\r", "total ");
-            session.finish();
-            EXPECT_EQ(recorded_commands(session), (std::vector<std::string>{"ls -la"}));
-        }
-    }
-}
-
-TEST(ShelfWithBash, AnEditedLineIsKeptAndTheShelfSaysWhy)
-{
-    for (const ShelfKeymap& keymap : kShelfKeymaps)
-    {
-        SCOPED_TRACE(keymap.name);
-        ShelfSession shelf(keymap.bashrc);
-        AskSession& session = shelf.session;
-        type_in(session, keymap, "echo mine");
-        open_shelf(session);
-        const std::string drawn = enter_refused(session, "The line was edited");
-        EXPECT_NE(drawn.find("The line was edited: nothing placed"), std::string::npos)
-            << ::testing::PrintToString(drawn);
-        EXPECT_NE(drawn.find("Shelf focus"), std::string::npos);
-        // Again, and nothing is retried or run by it.
-        press(session, "\r");
-        session.watch(300ms);
-        press(session, "\x1b");
-        run_line(session, "\r", "mine\r\n");
-        session.finish();
-        EXPECT_EQ(recorded_commands(session), (std::vector<std::string>{"echo mine"}));
-    }
 }
 
 // Replacing a command the shelf placed. The sample's newest command is `ls -la`; the two
@@ -5246,141 +5189,7 @@ void expect_line(AskSession& session, std::string_view line, std::optional<std::
     EXPECT_TRUE(session.wait_for(report, before)) << ::testing::PrintToString(session.shown().substr(before));
 }
 
-// Opens the shelf, chooses `find` and places it on the empty line.
-void place_find(AskSession& session, const ShelfKeymap& keymap)
-{
-    type_in(session, keymap, "");
-    open_shelf(session);
-    press(session, "\x1b[Z");
-    press(session, "\r");
-    session.watch(800ms);
-}
-
-// Back to the shelf, and to the command before the selected one.
-void select_the_one_before(AskSession& session)
-{
-    press(session, kFocusKey);
-    press(session, "\x1b[Z");
-}
-
-TEST(ShelfWithBash, AnUnchangedPlacedCommandIsReplacedByAnotherFromItsRequestAndNeverRun)
-{
-    for (const ShelfKeymap& keymap : kShelfKeymaps)
-    {
-        for (const bool cursor_moved : {false, true})
-        {
-            SCOPED_TRACE(std::format("{}, cursor moved: {}", keymap.name, cursor_moved));
-            ShelfSession shelf(with_line_report(keymap.bashrc));
-            AskSession& session = shelf.session;
-            place_find(session, keymap);
-            if (cursor_moved)
-            {
-                session.type("\x1b[D\x1b[D");
-                session.watch(200ms);
-            }
-            select_the_one_before(session);
-            press(session, "\r");
-            session.watch(800ms);
-            // The whole command; in vi's command mode readline keeps the cursor on a character.
-            expect_line(
-                session, kDiskUsageCommand,
-                keymap.command_mode ? std::nullopt : std::optional(kDiskUsageCommand.size()));
-            clear_line(session);
-            session.finish();
-            EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
-        }
-    }
-}
-
-TEST(ShelfWithBash, AnEditedPlacedCommandIsNeverReplacedEvenOnceChangedBack)
-{
-    for (const ShelfKeymap& keymap : kShelfKeymaps)
-    {
-        for (const bool changed_back : {false, true})
-        {
-            SCOPED_TRACE(std::format("{}, changed back: {}", keymap.name, changed_back));
-            ShelfSession shelf(with_line_report(keymap.bashrc));
-            AskSession& session = shelf.session;
-            place_find(session, keymap);
-            // `x` deletes a character in vi's command mode, where `u` undoes it.
-            session.type("x");
-            session.watch(100ms);
-            if (changed_back)
-            {
-                session.type(keymap.command_mode ? "u" : "\x7f");
-                session.watch(100ms);
-            }
-            select_the_one_before(session);
-            const std::string drawn = enter_refused(session, "The line was edited");
-            EXPECT_NE(drawn.find("The line was edited: nothing placed"), std::string::npos)
-                << ::testing::PrintToString(drawn);
-            press(session, "\x1b");
-            if (changed_back)
-            {
-                expect_line(session, kFindCommand, std::nullopt);
-            }
-            else
-            {
-                const std::size_t before = session.shown().size();
-                session.type("\x07");
-                ASSERT_TRUE(session.wait_for("<", before));
-                session.watch(100ms);
-                EXPECT_EQ(session.shown().find(std::format("<{}", kDiskUsageCommand), before), std::string::npos);
-            }
-            clear_line(session);
-            session.finish();
-            EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
-        }
-    }
-}
-
-TEST(ShelfWithBash, AnotherRequestsCommandDoesNotReplaceAPlacedOne)
-{
-    for (const ShelfKeymap& keymap : kShelfKeymaps)
-    {
-        SCOPED_TRACE(keymap.name);
-        ShelfSession shelf(with_line_report(keymap.bashrc));
-        AskSession& session = shelf.session;
-        type_in(session, keymap, "");
-        open_shelf(session);
-        press(session, "\r");
-        session.watch(800ms);
-        select_the_one_before(session);
-        const std::string drawn = enter_refused(session, "another request's command");
-        EXPECT_NE(drawn.find("another request's command"), std::string::npos) << ::testing::PrintToString(drawn);
-        press(session, "\x1b");
-        expect_line(session, "ls -la", std::nullopt);
-        clear_line(session);
-        session.finish();
-        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
-    }
-}
-
-TEST(ShelfWithBash, ARepeatedEnterDoesNotRunThePlacedCommand)
-{
-    for (const ShelfKeymap& keymap : kShelfKeymaps)
-    {
-        SCOPED_TRACE(keymap.name);
-        ShelfSession shelf(keymap.bashrc);
-        AskSession& session = shelf.session;
-        open_shelf(session);
-        const std::size_t before = session.shown().size();
-        session.type("\r");
-        session.type("\r");
-        answer_cursor_query(session, before, "\x1b[5;3R");
-        // At once after the acknowledgement, and while the command is typed out.
-        session.type("\r");
-        session.watch(100ms);
-        session.type("\r");
-        session.watch(800ms);
-        EXPECT_EQ(session.shown().find("total ", before), std::string::npos);
-        clear_line(session);
-        session.finish();
-        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
-    }
-}
-
-TEST(ShelfWithBash, TabChoosesAnotherCommandAndScrollingShowsOlderOnes)
+TEST(ShelfWithBash, ScrollingShowsOlderMessagesAndTheNewestAgain)
 {
     ShelfSession shelf;
     AskSession& session = shelf.session;
@@ -5391,16 +5200,8 @@ TEST(ShelfWithBash, TabChoosesAnotherCommandAndScrollingShowsOlderOnes)
     drawn = drawn_by(session, "\x1b[F");
     EXPECT_NE(drawn.find("compress the logs folder"), std::string::npos) << ::testing::PrintToString(drawn);
     EXPECT_EQ(drawn.find("↓ newer"), std::string::npos);
-    EXPECT_NE(drawn.find("\x1b[1;7m\u203a ls -la"), std::string::npos) << ::testing::PrintToString(drawn);
-    // Back from the newest command to the one before it, which the view moves to show.
-    drawn = drawn_by(session, "\x1b[Z");
-    EXPECT_NE(drawn.find("\x1b[1;7m\u203a find . -type f -size +100M"), std::string::npos)
-        << ::testing::PrintToString(drawn);
-    press(session, "\r");
-    session.watch(800ms);
-    run_line(session, "\r", "$ ");
     session.finish();
-    EXPECT_EQ(recorded_commands(session), (std::vector<std::string>{"find . -type f -size +100M"}));
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }
 
 TEST(ShelfWithBash, TheDismissKeyClosesTheShelfAndTheFocusKeyOpensItAgain)
@@ -5445,35 +5246,34 @@ TEST(ShelfWithBash, TheFocusKeyInTheShelfClosesItAndKeepsThePendingLine)
     }
 }
 
-TEST(ShelfWithBash, EscLeavesTheShelfOpenAndTheFocusKeyFocusesItAgain)
+TEST(ShelfWithBash, EscClosesTheShelfAndTheFocusKeyOpensItAgain)
 {
     ShelfSession shelf;
     AskSession& session = shelf.session;
     open_shelf(session);
-    press(session, "\x1b");
+    dismiss(session, "\x1b");
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+    session.watch(200ms);
+    open_shelf(session);
+    // Open with the keyboard at Bash, the focus key gives the shelf the keyboard.
+    back_to_bash(session);
     EXPECT_EQ(session.pty_rows(), 14);
     const std::string drawn = drawn_by(session, kFocusKey);
     EXPECT_NE(drawn.find("Shelf focus"), std::string::npos) << ::testing::PrintToString(drawn);
-    EXPECT_EQ(session.pty_rows(), 14);
-    press(session, "\x1b");
+    back_to_bash(session);
     run_line(session, "echo st''ill\r", "still\r\n");
     session.finish();
 }
 
-TEST(ShelfWithBash, ReopeningKeepsTheScrollPositionAndTheSelection)
+TEST(ShelfWithBash, ReopeningKeepsTheScrollPosition)
 {
-    for (const std::string_view close : {kFocusKey, std::string_view("q")})
+    for (const std::string_view close : {kFocusKey, std::string_view("q"), std::string_view("\x1b")})
     {
         SCOPED_TRACE(::testing::PrintToString(close));
-        ShelfSession shelf(with_line_report("PS1='$ '\n"));
+        ShelfSession shelf;
         AskSession& session = shelf.session;
         open_shelf(session);
-        // Back to the oldest message, whose second command is selected, and round all three
-        // commands to it again: not what a shelf opened for the first time shows.
         press(session, "\x1b[H");
-        press(session, "\t");
-        press(session, "\t");
-        press(session, "\t");
         dismiss(session, close);
         ASSERT_TRUE(wait_for_pty_rows(session, 24));
         session.watch(200ms);
@@ -5481,12 +5281,7 @@ TEST(ShelfWithBash, ReopeningKeepsTheScrollPositionAndTheSelection)
         open_shelf(session);
         session.watch(100ms);
         const std::string drawn = session.shown().substr(before);
-        EXPECT_NE(drawn.find(std::format("\x1b[1;7m\u203a {}", kFindCommand)), std::string::npos)
-            << ::testing::PrintToString(drawn);
-        press(session, "\r");
-        session.watch(800ms);
-        expect_line(session, kFindCommand, kFindCommand.size());
-        clear_line(session);
+        EXPECT_NE(drawn.find("how do I find"), std::string::npos) << ::testing::PrintToString(drawn);
         session.finish();
         EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
     }
@@ -5673,9 +5468,7 @@ TEST(InlineWithShelf, TheShelfWorksWhileARequestIsPendingAndTheReplyIsPlacedInli
             ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", asked));
             EXPECT_NE(shelf.screen.press(kFocusKey).find("Shelf focus"), std::string::npos);
             EXPECT_NE(shelf.screen.press("\x1b[H").find("how do I find"), std::string::npos);
-            // Nothing is placed from the shelf while the request is pending.
-            EXPECT_NE(shelf.screen.press("\r").find("Waiting for the reply"), std::string::npos);
-            // Closed, opened and, for one case, left again.
+            // Closed and opened again.
             shelf.screen.press("q");
             ASSERT_TRUE(wait_for_pty_rows(session, 24));
             shelf.screen.press(kFocusKey);
@@ -5683,6 +5476,7 @@ TEST(InlineWithShelf, TheShelfWorksWhileARequestIsPendingAndTheReplyIsPlacedInli
             if (!shelf_keeps_focus)
             {
                 shelf.screen.press("\x1b");
+                ASSERT_TRUE(wait_for_pty_rows(session, 24));
                 // Back at bash, keys are still discarded, Enter included.
                 shelf.screen.press("x\r");
             }
@@ -5694,9 +5488,10 @@ TEST(InlineWithShelf, TheShelfWorksWhileARequestIsPendingAndTheReplyIsPlacedInli
             if (shelf_keeps_focus)
             {
                 // The reply did not move the keyboard: Esc is the shelf's.
-                EXPECT_NE(shelf.screen.press("\x1b").find("Bash focus"), std::string::npos);
+                shelf.screen.press("\x1b");
+                EXPECT_TRUE(wait_for_pty_rows(session, 24));
             }
-            EXPECT_EQ(session.pty_rows(), 14);
+            EXPECT_EQ(session.pty_rows(), 24);
             expect_line(session, "ls -la", std::nullopt);
             clear_line(session);
             session.finish();
@@ -5794,36 +5589,142 @@ void submit(AiShelf& shelf, std::string_view line)
     shelf.session.type(kAsk);
 }
 
-TEST(TroubleshootingInShelf, AReplyOpensTheShelfAndClearsTheRequestInEveryKeymap)
+constexpr std::string_view kExplanationHint = "Press F7 to view AI explanation";
+
+TEST(TroubleshootingInShelf, ACommandGoesToTheLineAndTheShelfStaysClosedInEveryKeymap)
 {
     for (const ShelfKeymap& keymap : kShelfKeymaps)
     {
         SCOPED_TRACE(keymap.name);
         CommandProvider provider(listing_command(), true);
         provider.classification = ai::RequestKind::SessionTroubleshooting;
-        provider.explained = {explanation_of("The disk may be full.", "df -h")};
+        provider.explained = {explanation_of("The disk may be full.", "echo step")};
         AiShelf shelf(provider, keymap.bashrc);
         AskSession& session = shelf.session;
         type_in(session, keymap, "writing fails");
         const std::size_t asked = session.shown().size();
         session.type(kAsk);
-        // The request is in the shelf, which opened, while the reply is awaited.
-        ASSERT_TRUE(shelf.screen.shows("Bash focus", asked));
-        EXPECT_TRUE(wait_for_pty_rows(session, 14));
-        const std::size_t replied = session.shown().size();
+        ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", asked));
         provider.release();
-        ASSERT_TRUE(shelf.screen.shows("The disk may be full.", replied));
-        EXPECT_TRUE(shelf.screen.shows("df -h", replied));
-        shelf.screen.settle(700ms);
-        expect_line(session, "", std::nullopt);
+        ASSERT_TRUE(shelf.screen.shows(kExplanationHint, asked))
+            << ::testing::PrintToString(session.shown().substr(asked));
+        EXPECT_EQ(session.pty_rows(), 24) << "the shelf was not opened";
+        EXPECT_EQ(session.shown().find("The disk may be full.", asked), std::string::npos);
+        expect_line(session, "echo step", std::nullopt);
+
+        // The explanation is in the shelf, and looking changes nothing on the line.
+        const std::string drawn = shelf.screen.press(kFocusKey);
+        EXPECT_NE(drawn.find("The disk may be full."), std::string::npos) << ::testing::PrintToString(drawn);
+        shelf.screen.press(kFocusKey);
+        ASSERT_TRUE(wait_for_pty_rows(session, 24));
+        expect_line(session, "echo step", std::nullopt);
+
         ASSERT_EQ(provider.troubleshootings().size(), 1U);
         EXPECT_EQ(provider.troubleshootings()[0].line(), "writing fails");
-        EXPECT_TRUE(provider.troubleshootings()[0].earlier().empty());
-        EXPECT_FALSE(provider.classifications().at(0).conversation_active());
-        EXPECT_TRUE(provider.requests().empty()) << "no command was generated";
+        EXPECT_TRUE(provider.requests().empty()) << "no command was generated apart from it";
+        clear_line(session);
         session.finish();
         EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
     }
+}
+
+TEST(TroubleshootingInShelf, TheShortcutTogglesATroubleshootingCommandWithItsRequest)
+{
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {explanation_of("Look.", "echo step")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    const std::size_t asked = session.shown().size();
+    submit(shelf, "writing fails");
+    ASSERT_TRUE(shelf.screen.shows(kExplanationHint, asked));
+    shelf.screen.settle(700ms);
+    session.type(kAsk);
+    session.watch(500ms);
+    expect_line(session, "writing fails", std::nullopt);
+    session.type(kAsk);
+    session.watch(500ms);
+    expect_line(session, "echo step", std::nullopt);
+    EXPECT_EQ(provider.classifications().size(), 1U);
+    EXPECT_EQ(provider.troubleshootings().size(), 1U);
+    clear_line(session);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(TroubleshootingInShelf, AReplyWithoutACommandOpensTheShelfAndLeavesAnEmptyLine)
+{
+    for (const ShelfKeymap& keymap : kShelfKeymaps)
+    {
+        SCOPED_TRACE(keymap.name);
+        CommandProvider provider(listing_command(), true);
+        provider.classification = ai::RequestKind::SessionTroubleshooting;
+        provider.explained = {explanation_of("What does it say?")};
+        AiShelf shelf(provider, keymap.bashrc);
+        AskSession& session = shelf.session;
+        type_in(session, keymap, "writing fails");
+        const std::size_t asked = session.shown().size();
+        session.type(kAsk);
+        ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", asked));
+        EXPECT_EQ(session.pty_rows(), 24);
+        provider.release();
+        ASSERT_TRUE(shelf.screen.shows("What does it say?", asked));
+        EXPECT_TRUE(wait_for_pty_rows(session, 14));
+        shelf.screen.settle(700ms);
+        EXPECT_EQ(session.shown().find(kExplanationHint, asked), std::string::npos);
+        expect_line(session, "", std::nullopt);
+        session.finish();
+        EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+    }
+}
+
+TEST(TroubleshootingInShelf, ALongExplanationIsReadFromItsStartWhenTheShelfIsOpenedLater)
+{
+    std::string explanation = "FIRST-LINE";
+    for (int number = 0; number < 30; ++number)
+    {
+        explanation += "\nmore of it";
+    }
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {explanation_of(explanation + "\nLAST-LINE", "echo step")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    const std::size_t asked = session.shown().size();
+    submit(shelf, "writing fails");
+    ASSERT_TRUE(shelf.screen.shows(kExplanationHint, asked));
+    shelf.screen.settle(700ms);
+    const std::string drawn = shelf.screen.press(kFocusKey);
+    EXPECT_NE(drawn.find("FIRST-LINE"), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_EQ(drawn.find("LAST-LINE"), std::string::npos);
+    EXPECT_NE(shelf.screen.press("\x1b[F").find("LAST-LINE"), std::string::npos);
+    shelf.screen.press("\x1b");
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+    clear_line(session);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(TroubleshootingInShelf, ACommandIsPlacedEvenWhenTheTerminalHasBecomeTooSmallForTheShelf)
+{
+    CommandProvider provider(listing_command(), true);
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {explanation_of("Look.", "echo step")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    const std::size_t asked = session.shown().size();
+    submit(shelf, "writing fails");
+    ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", asked));
+    session.resize_screen(WindowSize{.rows = 9, .columns = 80});
+    shelf.screen.settle(700ms);
+    provider.release();
+    ASSERT_TRUE(shelf.screen.shows("Make the terminal larger", asked))
+        << ::testing::PrintToString(session.shown().substr(asked));
+    shelf.screen.settle(700ms);
+    expect_line(session, "echo step", std::nullopt);
+    clear_line(session);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }
 
 TEST(TroubleshootingInShelf, FollowUpsCarryTheTurnsAndACommandRequestStaysInline)
@@ -5843,8 +5744,10 @@ TEST(TroubleshootingInShelf, FollowUpsCarryTheTurnsAndACommandRequestStaysInline
     // Classified as troubleshooting while a conversation is active.
     from = session.shown().size();
     submit(shelf, "no space left");
-    ASSERT_TRUE(shelf.screen.shows("Check the space.", from));
+    ASSERT_TRUE(shelf.screen.shows(kExplanationHint, from));
     shelf.screen.settle(700ms);
+    expect_line(session, "df -h", std::nullopt);
+    clear_line(session);
     EXPECT_TRUE(provider.classifications().at(1).conversation_active());
 
     // A command request is answered on the line, outside the conversation.
@@ -5936,13 +5839,11 @@ TEST(TroubleshootingInShelf, ACancelledRequestsLateReplyChangesNothing)
     AskSession& session = shelf.session;
     const std::size_t start = session.shown().size();
     submit(shelf, "writing fails");
-    ASSERT_TRUE(shelf.screen.shows("Bash focus", start));
-    shelf.screen.settle();
-    // Esc at Bash cancels. The shelf this request opened closes again.
+    ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", start));
+    // Esc at Bash cancels.
     session.type("\x1b");
-    // The terminal answers the query of the closing shelf, as a real one does at once.
     shelf.screen.settle();
-    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+    EXPECT_EQ(session.pty_rows(), 24);
     expect_line(session, "writing fails", std::nullopt);
     clear_line(session);
 
@@ -5974,14 +5875,6 @@ void converse(AiShelf& shelf, std::string_view line, std::string_view reply)
     shelf.screen.settle(700ms);
 }
 
-// Places the selected step on the empty line.
-void approve_step(AiShelf& shelf)
-{
-    shelf.screen.press(kFocusKey);
-    shelf.screen.press("\r");
-    shelf.session.watch(800ms);
-}
-
 TEST(TroubleshootingInShelf, AStepWithACorrectionIsAFollowUpAndAModifiedStepIsClassified)
 {
     for (const ShelfKeymap& keymap : kShelfKeymaps)
@@ -6000,8 +5893,7 @@ TEST(TroubleshootingInShelf, AStepWithACorrectionIsAFollowUpAndAModifiedStepIsCl
         {
             session.type("i");
         }
-        converse(shelf, "writing fails", "Check the space.");
-        approve_step(shelf);
+        converse(shelf, "writing fails", kExplanationHint);
         expect_line(session, "echo step", std::nullopt);
 
         // Failed, then asked again the same way: both unclassified.
@@ -6014,15 +5906,14 @@ TEST(TroubleshootingInShelf, AStepWithACorrectionIsAFollowUpAndAModifiedStepIsCl
         expect_line(session, "echo step shows 100%", std::nullopt);
         from = session.shown().size();
         session.type(kAsk);
-        ASSERT_TRUE(shelf.screen.shows("So it is full.", from));
+        ASSERT_TRUE(shelf.screen.shows(kExplanationHint, from));
         shelf.screen.settle(700ms);
-        expect_line(session, "", std::nullopt);
+        expect_line(session, "echo step", std::nullopt);
         EXPECT_EQ(provider.classifications().size(), 1U);
         ASSERT_EQ(provider.troubleshootings().size(), 3U);
         EXPECT_EQ(provider.troubleshootings()[2].line(), "echo step shows 100%");
 
-        // A step the user changed is an ordinary line.
-        approve_step(shelf);
+        // A command the user changed is an ordinary line.
         session.type(
             "\x7f"
             "q and more");
@@ -6037,75 +5928,28 @@ TEST(TroubleshootingInShelf, AStepWithACorrectionIsAFollowUpAndAModifiedStepIsCl
     }
 }
 
-TEST(TroubleshootingInShelf, ClosingKeepsTheConversationAndOnlyEndConversationEndsIt)
+TEST(TroubleshootingInShelf, ClosingKeepsTheConversation)
 {
     CommandProvider provider(listing_command());
     provider.classification = ai::RequestKind::SessionTroubleshooting;
-    provider.explained = {explanation_of("First reply."), explanation_of("Fresh reply.")};
+    provider.explained = {explanation_of("First reply."), explanation_of("Second reply.")};
     AiShelf shelf(provider);
     AskSession& session = shelf.session;
     converse(shelf, "writing fails", "First reply.");
     EXPECT_NE(session.shown().find("Conversation active"), std::string::npos);
 
-    // Enter with nothing chosen ends nothing, though the control is on the screen.
-    std::string drawn = shelf.screen.press(kFocusKey);
-    EXPECT_NE(drawn.find("End conversation"), std::string::npos) << ::testing::PrintToString(drawn);
-    EXPECT_NE(shelf.screen.press("\r").find("No command to place"), std::string::npos);
+    shelf.screen.press(kFocusKey);
     const std::size_t closed = session.shown().size();
-    shelf.screen.press("q");
+    shelf.screen.press("\x1b");
     ASSERT_TRUE(shelf.screen.shows("Conversation kept", closed));
-    drawn = shelf.screen.press(kFocusKey);
+    const std::string drawn = shelf.screen.press(kFocusKey);
     EXPECT_NE(drawn.find("Conversation active"), std::string::npos);
     EXPECT_NE(drawn.find("First reply."), std::string::npos);
+    shelf.screen.press("q");
 
-    EXPECT_NE(shelf.screen.press("\t").find("Enter ends it"), std::string::npos);
-    drawn = shelf.screen.press("\r");
-    EXPECT_NE(drawn.find("Conversation ended"), std::string::npos) << ::testing::PrintToString(drawn);
-    EXPECT_NE(drawn.find("First reply."), std::string::npos) << "the transcript stays";
-    shelf.screen.press("\x1b");
-
-    converse(shelf, "another problem", "Fresh reply.");
-    EXPECT_FALSE(provider.classifications().at(1).conversation_active());
-    EXPECT_TRUE(provider.troubleshootings().at(1).earlier().empty());
-    session.finish();
-    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
-}
-
-TEST(TroubleshootingInShelf, EndingWithAFollowUpPendingCancelsItAndItsLateReplyChangesNothing)
-{
-    // Held, and deaf to the stop: each reply comes when released.
-    CommandProvider provider(listing_command(), true, Stops::Ignored);
-    provider.classification = ai::RequestKind::SessionTroubleshooting;
-    provider.explained = {
-        explanation_of("First reply."), explanation_of("LATE-REPLY", "rm late"), explanation_of("Fresh reply.")};
-    AiShelf shelf(provider);
-    AskSession& session = shelf.session;
-    const std::size_t start = session.shown().size();
-    provider.release();
-    converse(shelf, "writing fails", "First reply.");
-
-    submit(shelf, "no space left");
-    ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", start));
-    shelf.screen.settle(700ms);
-    shelf.screen.press(kFocusKey);
-    shelf.screen.press("\t");
-    const std::string drawn = shelf.screen.press("\r");
-    EXPECT_NE(drawn.find("Conversation ended"), std::string::npos) << ::testing::PrintToString(drawn);
-    EXPECT_NE(drawn.find("Cancelled"), std::string::npos);
-    shelf.screen.press("\x1b");
-    expect_line(session, "no space left", std::nullopt);
-    clear_line(session);
-
-    // A new conversation, and only then the old request's reply.
-    converse(shelf, "another problem", "Thinking, please wait");
-    provider.release();
-    provider.release();
-    ASSERT_TRUE(shelf.screen.shows("Fresh reply.", start));
-    shelf.screen.settle(700ms);
-    EXPECT_EQ(session.shown().find("LATE-REPLY", start), std::string::npos);
-    EXPECT_EQ(session.shown().find("rm late", start), std::string::npos);
-    expect_line(session, "", std::nullopt);
-    EXPECT_TRUE(provider.troubleshootings().back().earlier().empty());
+    converse(shelf, "no space left", "Second reply.");
+    EXPECT_TRUE(provider.classifications().at(1).conversation_active());
+    EXPECT_EQ(provider.troubleshootings().at(1).earlier().size(), 1U);
     session.finish();
     EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }

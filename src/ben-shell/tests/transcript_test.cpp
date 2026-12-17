@@ -25,8 +25,6 @@ namespace
 using ben::shell::AssistantReply;
 using ben::shell::Cancelled;
 using ben::shell::CommandLine;
-using ben::shell::CommandRef;
-using ben::shell::CommandSelection;
 using ben::shell::ConversationState;
 using ben::shell::Failed;
 using ben::shell::layout_transcript;
@@ -40,7 +38,7 @@ using ben::shell::Transcript;
 using ben::shell::TranscriptRow;
 using ben::shell::TranscriptScroll;
 
-// `count` requests, each answered with one line: two rows each.
+// `count` requests, each answered with one line: two rows each, with an empty row between.
 Transcript numbered(int count)
 {
     Transcript transcript;
@@ -118,7 +116,8 @@ TEST(TranscriptLayout, EveryOutcomeHasItsOwnRow)
     transcript.submit("c");
     EXPECT_EQ(
         texts(layout_transcript(transcript, 60, true)),
-        (std::vector<std::string>{"a", "Error: No reply in time.", "b", "Cancelled", "c", "Thinking, please wait..."}));
+        (std::vector<std::string>{
+            "a", "Error: No reply in time.", "", "b", "Cancelled", "", "c", "Thinking, please wait..."}));
 }
 
 TEST(TranscriptLayout, AFailuresHintIsUnderItsMessage)
@@ -180,10 +179,10 @@ TEST(TranscriptScroll, FollowsTheNewestUntilScrolledBackAndThenHoldsItsPlace)
     Transcript transcript = numbered(10);
     std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
     TranscriptScroll scroll;
-    EXPECT_EQ(scroll.first_row(rows, 5), 15U);
+    EXPECT_EQ(scroll.first_row(rows, 5), 24U);
     EXPECT_FALSE(scroll.newer_below(rows, 5));
 
-    scroll.up(rows, 5, 4);
+    scroll.up(rows, 5, 8);
     EXPECT_FALSE(scroll.following());
     EXPECT_EQ(rows[scroll.first_row(rows, 5)].text, "reply 6");
     EXPECT_TRUE(scroll.newer_below(rows, 5));
@@ -215,7 +214,7 @@ TEST(TranscriptScroll, ShowingAReplyFromItsStartIsNotTheUsersScrolling)
     scroll.end();
     EXPECT_TRUE(scroll.follows_latest());
     // Where the newest rows include the row asked for, the view follows them.
-    scroll.show_from(rows, 5, 18);
+    scroll.show_from(rows, 5, 27);
     EXPECT_TRUE(scroll.following());
 }
 
@@ -229,9 +228,9 @@ TEST(TranscriptScroll, HomeEndAndEitherEndOfTheTranscript)
     scroll.up(rows, 5, 3);
     EXPECT_EQ(scroll.first_row(rows, 5), 0U);
     scroll.end();
-    EXPECT_EQ(scroll.first_row(rows, 5), 15U);
+    EXPECT_EQ(scroll.first_row(rows, 5), 24U);
     // Everything fits: there is nothing to scroll to.
-    scroll.up(rows, 30, 3);
+    scroll.up(rows, 40, 3);
     EXPECT_TRUE(scroll.following());
 }
 
@@ -353,109 +352,6 @@ TEST(ShelfRendering, ShowsTheSeparatorTheHeaderAndTheNewestRowsThatFit)
     EXPECT_EQ(shelf[4], "");
 }
 
-// Three exchanges with commands, among rows of text: ids 1 (two commands), 8 and 9.
-Transcript with_commands()
-{
-    const auto suggestion = [](std::string_view command)
-    {
-        return Suggestion{.command = CommandLine::create(command).value(), .description = "what it does"};
-    };
-    Transcript transcript;
-    transcript.resolve(transcript.submit("first"), AssistantReply{.commands = {suggestion("one"), suggestion("two")}});
-    for (int number = 0; number < 6; ++number)
-    {
-        transcript.resolve(transcript.submit("filler"), AssistantReply{.text = "text"});
-    }
-    transcript.resolve(transcript.submit("second"), AssistantReply{.commands = {suggestion("three")}});
-    transcript.resolve(transcript.submit("third"), AssistantReply{.commands = {suggestion("four")}});
-    return transcript;
-}
-
-constexpr std::size_t kView = 8;
-
-TEST(CommandSelection, StartsAtTheFirstCommandOfTheNewestExchangeInView)
-{
-    const std::vector<TranscriptRow> rows = layout_transcript(with_commands(), 40, true);
-    TranscriptScroll scroll;
-    CommandSelection selection;
-    selection.show(rows, scroll, kView);
-    EXPECT_EQ(selection.selected(), (CommandRef{.exchange = 9, .index = 0}));
-    // Kept while it is in view, and nothing where no command is.
-    scroll.home(rows, kView);
-    selection.show(rows, scroll, kView);
-    EXPECT_EQ(selection.selected(), (CommandRef{.exchange = 1, .index = 0}));
-    CommandSelection none;
-    none.show(layout_transcript(numbered(3), 40, true), scroll, kView);
-    EXPECT_EQ(none.selected(), std::nullopt);
-}
-
-TEST(CommandSelection, TabGoesRoundTheCommandsAndScrollsToEach)
-{
-    const std::vector<TranscriptRow> rows = layout_transcript(with_commands(), 40, true);
-    TranscriptScroll scroll;
-    CommandSelection selection;
-    selection.show(rows, scroll, kView);
-    const std::vector<CommandRef> forward = {
-        {.exchange = 1, .index = 0},
-        {.exchange = 1, .index = 1},
-        {.exchange = 8, .index = 0},
-        {.exchange = 9, .index = 0}};
-    for (const CommandRef& expected : forward)
-    {
-        selection.step(rows, scroll, kView, true);
-        EXPECT_EQ(selection.selected(), expected);
-        EXPECT_TRUE(selection.visible(rows, scroll, kView));
-    }
-    selection.step(rows, scroll, kView, false);
-    EXPECT_EQ(selection.selected(), (CommandRef{.exchange = 8, .index = 0}));
-    EXPECT_TRUE(selection.visible(rows, scroll, kView));
-}
-
-TEST(CommandSelection, ScrollingNeverLeavesASelectionOutOfView)
-{
-    const std::vector<TranscriptRow> rows = layout_transcript(with_commands(), 40, true);
-    TranscriptScroll scroll;
-    CommandSelection selection;
-    selection.show(rows, scroll, kView);
-    for (std::size_t step = 0; step < 2 * rows.size(); ++step)
-    {
-        const bool down = step >= rows.size();
-        if (down)
-        {
-            scroll.down(rows, kView, 1);
-        }
-        else
-        {
-            scroll.up(rows, kView, 1);
-        }
-        selection.follow(rows, scroll, kView, down);
-        if (selection.selected())
-        {
-            EXPECT_TRUE(selection.visible(rows, scroll, kView)) << "step " << step;
-        }
-    }
-    EXPECT_TRUE(selection.selected().has_value());
-}
-
-TEST(CommandSelection, IsHighlightedOnlyWhileTheShelfHasFocus)
-{
-    Transcript transcript = with_commands();
-    TranscriptScroll scroll;
-    ShelfAppearance appearance{.selected = CommandRef{.exchange = 9, .index = 0}};
-    const auto highlighted = [&]
-    {
-        std::size_t count = 0;
-        for (const std::string& row : render_shelf(transcript, scroll, appearance, 10, 40))
-        {
-            count += row.find("\x1b[1;7m") != std::string::npos ? 1 : 0;
-        }
-        return count;
-    };
-    EXPECT_EQ(highlighted(), 0U);
-    appearance.focus = ShelfFocus::Shelf;
-    EXPECT_EQ(highlighted(), 1U);
-}
-
 // What `command` writes to its standard output, or nothing if it cannot be run.
 std::string output_of(const std::string& command)
 {
@@ -503,7 +399,7 @@ std::vector<std::string> shown_by_tmux(const std::vector<std::string>& shelf, st
 }
 
 // SHF-6, SHF-8: in a real terminal, requests keep to the right and replies to the left at each
-// width, with wide characters, a proposed step and `End conversation`.
+// width, with wide characters, a proposed command and turns kept apart.
 TEST(TranscriptInTmux, TheConversationIsAlignedAtEachWidth)
 {
     if (std::system("command -v tmux > /dev/null 2>&1") != 0)
@@ -534,9 +430,9 @@ TEST(TranscriptInTmux, TheConversationIsAlignedAtEachWidth)
         EXPECT_EQ(rows[4], " › df -h");
         EXPECT_EQ(rows[5], "   Free space");
         // Four wide characters and eight narrow ones: sixteen columns.
-        EXPECT_EQ(rows[6], std::string(columns - 1 - 16, ' ') + "ディスク is full");
-        EXPECT_EQ(rows[7], " Cancelled");
-        EXPECT_EQ(rows[8], " [ End conversation ]");
+        EXPECT_EQ(rows[6], "");
+        EXPECT_EQ(rows[7], std::string(columns - 1 - 16, ' ') + "ディスク is full");
+        EXPECT_EQ(rows[8], " Cancelled");
     }
 }
 

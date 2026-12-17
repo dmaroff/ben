@@ -593,17 +593,15 @@ private:
     // (TRB-25); a failure leaves the conversation and the line (TRB-24). A reply for a
     // cancelled request only ends its worker: it changes nothing else.
     [[nodiscard]] std::expected<void, IoError> handle_troubleshooting_reply(event::Troubleshot reply);
-    // `End conversation`: cancels a request that is or may be a follow-up, then drops the
-    // turns (TRB-18). The transcript stays.
-    [[nodiscard]] std::expected<void, IoError> end_conversation();
     // Shows `message` below the prompt without the bell.
     [[nodiscard]] std::expected<void, IoError> show_note(std::string_view message);
     // Places the empty line over the answered request, only while it is unchanged.
     [[nodiscard]] std::expected<void, IoError> clear_request_line();
     // Why the shelf cannot be drawn and used now, or nothing where it can.
     [[nodiscard]] std::optional<ShelfRefusal> shelf_unavailable() const;
-    // Scrolls a view that follows the newest messages to the start of `exchange`'s reply.
-    void show_reply(std::uint64_t exchange);
+    // Scrolls a view that follows the newest messages to the start of the last reply, once the
+    // shelf can be laid out: at once, or when it is next opened (SHF-8).
+    void show_new_reply();
     // Cancels the pending AI shortcut request at once: asks its worker to stop, sets it aside,
     // and removes the thinking line. Keys reach bash again.
     [[nodiscard]] std::expected<void, IoError> cancel_ask();
@@ -669,8 +667,7 @@ private:
     // recall.
     [[nodiscard]] bool thinking() const
     {
-        // A troubleshooting request's thinking line is in the shelf.
-        return (pending_ask_ && !troubleshoot_) || (placing_ && !recalling_ && !shelf_placing_ && !clearing_);
+        return pending_ask_ || (placing_ && !recalling_ && !clearing_);
     }
     // The terminal's size, as `set_screen_size` decides.
     [[nodiscard]] WindowSize screen_size() const;
@@ -728,10 +725,6 @@ private:
     // The AI shortcut with the shelf focused: focus back to bash, then the shortcut as typed
     // there (SHF-5).
     [[nodiscard]] std::expected<void, IoError> ask_from_shelf();
-    // Asks bash to place the selected command, over the request it answers or an empty line.
-    [[nodiscard]] std::expected<void, IoError> place_from_shelf();
-    // Ends that placement with bash's reply.
-    [[nodiscard]] std::expected<void, IoError> handle_shelf_placement(const readline::PlacementMessage& reply);
     // Takes the focus back from a shelf that is no longer shown, or a prompt that is gone.
     [[nodiscard]] std::expected<void, IoError> check_shelf_focus();
     // Takes the keys read: the shelf's cursor reply and the focus key are Ben's, the rest go on.
@@ -747,30 +740,8 @@ private:
     ShelfOptions shelf_options_;
     // Reads the keys while the shelf has focus, which `shelf_appearance_.focus` says.
     std::optional<ShelfKeyDecoder> shelf_keys_;
-    CommandSelection shelf_selection_;
-    // Why nothing was placed, until the next key in the shelf or change of focus.
+    // What the header says instead of the keys, until the next key in the shelf or change of focus.
     std::string shelf_notice_;
-    // The pending placement is the shelf's.
-    bool shelf_placing_ = false;
-    // After a placement from the shelf, a key that runs the line is discarded for a moment, so
-    // a repeated Enter cannot run the command before it has been seen (SHF-9).
-    struct EnterGuard
-    {
-        readline::Clock::time_point until;
-        readline::EditingMode mode = readline::EditingMode::Emacs;
-    };
-    std::optional<EnterGuard> enter_guard_;
-    // The command the shelf put on the line, while no key has edited it: another command of the
-    // same request may replace it.
-    struct ShelfPlaced
-    {
-        std::uint64_t exchange = 0;
-        std::string command;
-        readline::EditingMode mode = readline::EditingMode::Emacs;
-    };
-    std::optional<ShelfPlaced> shelf_placed_;
-    // What the pending placement would put there.
-    ShelfPlaced shelf_pending_;
     std::chrono::milliseconds insert_delay_ = kDefaultCommandInsertDelay;
     // The terminal's size when the typing effect started: a new size ends it.
     WindowSize typing_size_;
@@ -857,6 +828,9 @@ private:
         bool cursor_at_end = false;
         // The editing mode bash reported with the last placement.
         readline::EditingMode mode = readline::EditingMode::Emacs;
+        // A troubleshooting command: the line beneath points to its explanation (SUG-17), and a
+        // correction after it is a follow-up, not a refinement (TRB-23).
+        bool explained = false;
     };
     std::optional<SuggestionState> suggestions_;
     // The command Ben placed on this prompt's line, with what led to it: the record that makes
@@ -886,12 +860,12 @@ private:
         std::uint64_t exchange = 0;
         // Ben's own words to show under the reply.
         std::vector<std::string> notes{};
-        // This request opened the shelf, and the user has not used it since (SHF-7).
-        bool opened_shelf = false;
     };
     std::optional<PendingTroubleshooting> troubleshoot_;
     // The pending request is still being classified.
     bool classifying_ = false;
+    // A reply not yet brought into view.
+    std::optional<std::uint64_t> unseen_reply_;
     // To show once the shelf has left the screen.
     std::optional<std::string> note_when_closed_;
     // The step Ben placed from the shelf, while the line may still be taken for it: a
@@ -901,8 +875,6 @@ private:
     bool shortcut_from_shelf_ = false;
     // The pending placement clears an answered request (TRB-25).
     bool clearing_ = false;
-    // Until then, Enter in the shelf places nothing: a reply has just arrived (SHF-9).
-    std::optional<readline::Clock::time_point> reply_guard_until_;
     // Recall (AIH-5 to AIH-12): the requests to browse, from its start until it ends.
     struct RecallState
     {
