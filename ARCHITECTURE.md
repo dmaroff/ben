@@ -54,7 +54,7 @@ This section explains how the SEC requirements are enforced by structure, not on
 8. **A fixed request shape for command generation (Decided, D-23; implemented, row 34).** A request made with the AI shortcut is built only from Ben's fixed instructions, an `ai::MachineFingerprint` with exactly its five fields, and the submitted line (a correction attempt adds only Ben's fixed text to the instructions, AIR-9). The type has no field for history, earlier turns or context, so nothing else can be attached by mistake (ASK-3, FP-2).
 9. **A fixed request shape for classification (Decided, D-50; P6).** The classification request type holds the submitted line and nothing else: no fingerprint, no history (CLS-2).
 10. **One owner of the session database (Decided, D-44; P3).** Only the core thread opens, reads and writes it. Workers report through events (see [Session History](#session-history)).
-11. **A fixed request shape for follow-ups (Decided, D-59; AI shelf S5).** A troubleshooting follow-up is built from Ben's fixed instructions, the fingerprint, the earlier turns and the new request. A turn holds a request's text, its explanation and its commands with their descriptions, with no field for context; a `static_assert` on its size stops the build if a field is added. Context reaches a request only as the one prepared context sent with it (point 4).
+11. **A fixed request shape for follow-ups (Decided, D-59; AI shelf S5).** A troubleshooting follow-up is built from Ben's fixed instructions, the fingerprint, the earlier turns and the new request. A turn holds a request's text, its explanation and the offered command with its description, with no field for context; a `static_assert` on its size stops the build if a field is added. Context reaches a request only as the one prepared context sent with it (point 4).
 
 Limits of enforcement: the type system controls how values are built and moved. In C++ a moved-from object still exists and can be used, so the authorization types also check at run time that they have not been moved from (see [Context authorization](#context-authorization)). Neither language can stop Ben's own code from copying captured text into an ordinary user message string. That remains a review and test responsibility (TEST-57). The dependency boundary in point 3 keeps the code where that mistake is possible small: only the binary sees both the history and the AI client.
 
@@ -742,7 +742,9 @@ Its Readline primitives are kept: the line reported with the handshake, and the 
    - `command_assistance`: `generate_commands`, unchanged (ASK-3); its outcome and suggestions are recorded.
    - `session_troubleshooting`: a troubleshooting request with the line and the fingerprint, and no history.
    - `session_troubleshooting_with_history`: the core prepares the context from Execution History and shows it with Send, Review and Cancel (TRB-4). Only Send starts the request.
-5. The thinking line, the discarded keys and cancellation span every step (CLS-8). Cancelling records `Cancelled`.
+5. The thinking line, the discarded keys and cancellation span every step (CLS-8).
+
+From S5, TRB-23 is applied first: a follow-up from shelf focus or from a corrected step skips classification, and while a conversation is active both troubleshooting results continue it. Cancelling records `Cancelled`.
 
 The worker does one step at a time and the core decides the next one, because only the core may read the history (enforcement point 10).
 
@@ -793,7 +795,7 @@ The worker does one step at a time and the core decides the next one, because on
   - `ben-ai` (`ai.hpp`): `enum class RequestKind`, with `to_string` giving the reply's names; `ClassificationRequest`, which holds only the line (a `static_assert` on its size stops the build if a field is added); `ClassificationResult`; the pure virtual `Provider::classify(ClassificationRequest, std::stop_token)` beside `generate_commands`; and `RequestClassifier`, which borrows the session's provider, refuses a blank line with nothing sent, and asks once. `LocalStandIn::classify` answers `command_assistance` at once (D-55).
   - `AnthropicProvider::classify` (`anthropic.cpp`) sends the model, `max_tokens` `kClassificationMaxTokens` (512, D-55), the least thinking the model allows (below), `stream`, the fixed instructions (`kClassificationInstructions`: the three classes, one example each, and `command_assistance` when it is unclear whether the user wants a command or help with a problem), the schema, and one user message holding the line as one text block (CLS-2). It reuses `exchange`: the transport, key handling, limits, errors, `stop` and the provider's `stop()`. The parser accepts exactly an object with the one field `classification` holding one of the three names, compared byte for byte; a field named twice in one object is refused too, because the JSON parser would otherwise keep the last. Each refusal names the rule (`not a JSON object`, `an unknown field`, `no classification`, `an unknown classification`) and never quotes the reply. A refusal, a cut-off and every transport or API error are failures. Nothing is retried.
   - **The core.** `start_ask` records the request and starts a worker that runs only the classification and pushes `event::Classified`. `handle_classified` ignores a cancelled request's result, as `handle_command_reply` does. On a failure it removes the thinking line and shows `The request could not be classified: <reason>` with the bell; the line stays, nothing more is sent, and the request is recorded as `Failed` with that message (CLS-5). Otherwise it records the classification (`SessionHistory::request_classified`, `message.classification`) and starts command generation on a new worker for the same request id, so the thinking line, the discarded keys and Esc or the shortcut cancelling span both steps (CLS-8).
-  - **Until P7, every classification is answered with commands**, exactly as before (ASK-3), so the inline experience does not change. CLS-6's routing of the two troubleshooting classes arrives with P7.
+  - **Until S5, every classification is answered with a command** (ASK-3, D-66), so the inline experience does not change. CLS-6's routing of the two troubleshooting classes arrives with AI shelf S5.
   - **Ben Setup** classifies `kTestRequest` (`list the files in this directory`) with `RequestClassifier`; any classification passes (SET-6). `Provider::reply`, `ChatRequest`, `Reply`, `CommandChoice`, `kMaxChoices`, the Chat system prompt, the reply schema and its parser are removed.
   - **Tested:** the exact request bytes, the three names mapped, every malformed, repeated-key, refused and cut-off reply a failure, the stream split at every byte, a blank line sending nothing, no retry, both stops; in the core with a recording provider, classification first with only the line, each class recorded and answered, a failure keeping the line and the shortcut asking again, Esc during classification, and keys discarded across both steps; Setup's exact request.
 - **Implemented (D-55, revised 2026-12-15): the least thinking.** `max_tokens` counts the model's thinking as well as the reply, so a classification asks for the least thinking the configured model allows. The table (`kLeastThinking`) matches whole model IDs, after a trailing date such as `-20251101`, so `claude-opus-5` never matches `claude-opus-5-5`. It follows Anthropic's documentation of each model (checked December 15, 2026):
@@ -973,7 +975,7 @@ Every request goes through the same start: the thinking line beneath the prompt 
 
 | | Command assistance | Refinement | Troubleshooting |
 |---|---|---|---|
-| Recognized by | `command_assistance` | Ben's record of its placed command, and text appended to it (SUG-13); no classification | A troubleshooting classification, or a follow-up of an active session |
+| Recognized by | `command_assistance` | Ben's record of its placed command, and text appended to it (SUG-13); no classification | TRB-23: a troubleshooting classification, a send from shelf focus, or a corrected step |
 | Where | The command line | The command line | The AI shelf |
 | Sent | ASK-3 | SUG-14 | TRB-14; history only through Send |
 | Reply | One command, or `unable` | One command, or `unable` | An explanation and at most one step |
@@ -990,10 +992,10 @@ Every request goes through the same start: the thinking line beneath the prompt 
 
   | State | Holds | Becomes |
   |---|---|---|
-  | `none` | Nothing | `active` with a troubleshooting request |
+  | `none` | Nothing | `active` with the first successful troubleshooting reply (TRB-13) |
   | `active` | The conversation's turns | `none` only on `End conversation` or when Ben exits |
 
-  Nothing about the screen, the keyboard, a failure, a cancellation or a command request changes it (TRB-20). What sends a request to an active session, when exactly it starts, and whether it can be ended from the command line are open (D-65).
+  Nothing about the screen, the keyboard, a failure, a cancellation or a command request changes it (TRB-20). TRB-23 says what sends a request to it (D-65).
 - **Reuse.** The classifier, transport, cancellation, `CommandLine`, acknowledged placement, execution capture, the database and the shelf's drawing, keys and focus are used as they are.
 - **Known limitation, accepted for now.** The cursor is left at the end of the line after a cancellation or a failure (ASK-8). Restoring it needs another exchange with bash; to be refined later.
 
@@ -1082,16 +1084,21 @@ Command assistance never uses the shelf (D-64). S4 showed requests and replies t
 - **The AI shortcut in shelf focus** (`Core::ask_from_shelf`) gives Bash the focus and then goes through `shell_input`, the same path as a key typed there; it is dropped unless `Handoff::takes_ai_shortcut` says Ben would take it, so it is never forwarded from the shelf.
 - **Kept for S5:** `Shelf::probe`, which learns at the first prompt whether the shelf can work, and in the transcript view the anchoring of a long reply and the hint under a failed exchange.
 
-### The troubleshooting conversation (D-59)
+### The troubleshooting conversation (D-59, D-65)
 
-- A troubleshooting classification starts the session if none is active (TRB-20, [session state](#ai-interaction-model-d-64)). A follow-up continues it. Which submissions are follow-ups, and whether they are classified, is open (D-65).
-- A reply proposes at most one step. The shelf shows what it is for and its command; Enter on it in shelf focus places it on the line, and only the user's Enter in Bash runs it (TRB-21). Its output reaches the AI only through Send (TRB-22).
-- **The request type, in `ben-ai`.** The fixed troubleshooting instructions, the `MachineFingerprint`, the earlier turns and the new request. An earlier turn holds the request text, the explanation and the commands with their descriptions, and nothing else. Like D-7's `Turn`, it has no field for context, and a `static_assert` on its size stops the build if a field is added (enforcement point 11). The context the user sent with a turn is not part of the turn: it is attached only to the request it was sent with (TRB-8).
-- The earlier turns are sent as alternating user and assistant messages, oldest first, as the D-7 design did. They go as they are, including any excerpts of history the user approved earlier: that is expected and needs no new approval (TRB-15).
-- **Limits (TRB-19).** At most `conversation-limit` exchanges, 100 by default; at the limit, the shelf says so and the user ends the conversation. Separately, an internal size limit, set in S5, keeps each request to the provider within bounds: the oldest turns are then left out of that request, and the shelf says so. The transcript keeps every message.
-- `Include recent history` prepares a context for the current follow-up and shows it with Send, Review and Cancel (TRB-17). Send attaches it to that one request.
-- `End conversation` adds a divider to the transcript and clears the turns; the next request is classified again.
-- Command-assistance exchanges are not turns (TRB-16), though they appear in the transcript.
+Not built (S5). Decided:
+
+- **State.** The core owns the session, `none` or `active` with its turns (TRB-20). It starts with the first successful reply and ends only through the shelf's `End conversation` control (TRB-13, TRB-18), which cancels a pending follow-up first. A reply is taken only for the request still pending, by its request id, so a late one is discarded. The transcript is only what is shown; the turns are what is sent, and only answered exchanges become turns.
+- **Routing (TRB-23).** One pure function decides from the line, where the shortcut was pressed, the inline record (`owned_`), the step record and whether a conversation is active: recall, toggle (bash's), follow-up, refinement or classification. It is tested without a terminal. The step record is the inline record's counterpart, set when bash acknowledges a shelf placement and lost in the same ways; at most one of the two exists.
+- **Classification.** `ai::ClassificationRequest` gains whether a conversation is active, which selects the second fixed instructions (CLS-2) and nothing else. The three values are unchanged.
+- **The request type, in `ben-ai`.** The fixed troubleshooting instructions, the `MachineFingerprint`, the earlier turns and the new request. A turn holds the request text, the explanation and the offered command with its description, and nothing else. Like D-7's `Turn`, it has no field for context, and a `static_assert` on its size stops the build if a field is added (enforcement point 11). The turns are sent as alternating user and assistant messages, oldest first, including any excerpts of history the user approved earlier (TRB-15).
+- **The reply.** An explanation and at most one step (AIR-8), with the strict validation and the single correction attempt of command replies (AIR-9).
+- **The line.** After a reply that can be shown, the core clears the answered request with a placement of nothing over exactly that request (TRB-25), as recall places an empty line. After any failure it is left.
+- **A step.** The shelf shows what it is for and its command; Enter on it in shelf focus places it on the line, and only the user's Enter in Bash runs it (TRB-21). Its output reaches the AI only through Send (TRB-22).
+- **Limits (TRB-19).** `conversation-limit` answered exchanges; 64 KiB of earlier turns in one request, whole turns left out oldest first; 4,096 characters of explanation.
+- **A shelf that cannot be drawn (TRB-26).** The session is untouched. A follow-up is refused with the reason and the line kept; command assistance is unaffected.
+- `Include recent history` (S6) prepares a context for the current follow-up and shows it with Send, Review and Cancel (TRB-17). Send attaches it to that one request. Until then a request for history is answered without it (TRB-12).
+- Command-assistance exchanges are neither turns nor in the transcript (TRB-16, SHF-6).
 
 ### Review with the user's editor (D-62)
 
@@ -1099,7 +1106,7 @@ Review writes the prepared copy to a new `0600` file in the private session dire
 
 ### Inline mode
 
-At startup and after each resize, the core decides whether the shelf can work. It cannot when the terminal is `dumb`, when the terminal is too small for Bash's 8 rows and the shelf's 3, or when the first cursor query is not answered within its timeout. Command assistance is the same with or without the shelf (D-64). Until R1, inline mode also keeps cycling and Ben says once that the shelf is unavailable, and why; after it, Ben says so when a troubleshooting request needs it. Troubleshooting needs the shelf (D-63): in inline mode a troubleshooting request stays on the line and Ben says so. With session history unavailable, a request that needs history is answered without it, and the shelf says so.
+At startup and after each resize, the core decides whether the shelf can work. It cannot when the terminal is `dumb`, when the terminal is too small for Bash's 8 rows and the shelf's 3, or when the first cursor query is not answered within its timeout. Command assistance is the same with or without the shelf (D-64). Troubleshooting needs the shelf (D-63): in inline mode a troubleshooting request stays on the line and Ben says so, and an active conversation is kept (TRB-26). With session history unavailable, a request that needs history is answered without it, and the shelf says so.
 
 ### Settings
 
@@ -1560,7 +1567,7 @@ Context submissions and placements do not need their own timeline entries. A sub
 | Table | Columns |
 |---|---|
 | `shell_interaction` | Unchanged; `interaction_type` is `BashExecution` or `Message` (`InteractionType::Chat` becomes `Message`). |
-| `message` | `id`, `uid`, `interaction_id` (unique), `request`, `classification` (`CommandAssistance`, `SessionTroubleshooting`, `SessionTroubleshootingWithHistory`, `Refinement`; null until known), `status` (`Pending`, `Succeeded`, `Unable`, `Failed`, `Cancelled`), `provider`, `model`, `created_at`, `completed_at`, `error_message`. No `chat_id` or sequence number of its own. |
+| `message` | `id`, `uid`, `interaction_id` (unique), `request`, `classification` (`CommandAssistance`, `SessionTroubleshooting`, `SessionTroubleshootingWithHistory`, `Refinement`, and from S5 `FollowUp` for an unclassified follow-up; null until known), `status` (`Pending`, `Succeeded`, `Unable`, `Failed`, `Cancelled`), `provider`, `model`, `created_at`, `completed_at`, `error_message`. No `chat_id` or sequence number of its own. |
 | `ai_response` | `id`, `uid`, `message_id` (unique), `text`, `created_at`. No `response_type` or `recommended_command`. |
 | `ai_suggestion` | `id`, `response_id`, `position` (1 to 3, unique per response), `command`, `description`, `placeable`. |
 | `bash_execution` | `id`, `uid`, `interaction_id` (unique), `command`, `working_directory`, `final_working_directory`, `user_name`, `host_name`, `started_at`, `completed_at`, `exit_code`, `pipe_status`, `used_full_screen`, `output_evicted`. No `originating_message_id`, and its index is dropped. |
