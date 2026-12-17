@@ -757,4 +757,180 @@ TEST(Refinement, TheLocalStandInGivesAnotherFixedCommand)
     EXPECT_EQ(std::get<command_reply::Success>(result->outcome).suggestion.command, "ls -laR");
 }
 
+// Troubleshooting (TRB-14, AIR-8, TEST-58)
+
+using ben::ai::kMaxExplanationCharacters;
+using ben::ai::kMaxTurnBytes;
+using ben::ai::TroubleshootingReplyResult;
+using ben::ai::TroubleshootingRequest;
+using ben::ai::TroubleshootingTurn;
+
+FakeResponse explaining(const json& reply)
+{
+    return ok(reply_stream(reply.dump()));
+}
+
+const json kExplained = json::parse(
+    R"({"explanation": "The disk may be full.", "step": {"command": "df -h", "description": "Show free space"}})");
+
+TroubleshootingReplyResult troubleshoot(
+    const AnthropicProvider& provider,
+    std::string line = "writing fails",
+    std::vector<TroubleshootingTurn> earlier = {},
+    std::stop_token stop = {})
+{
+    return provider.troubleshoot(
+        TroubleshootingRequest(std::move(line), std::move(earlier), fingerprint()), std::move(stop));
+}
+
+TEST(Troubleshooting, TheFirstRequestHoldsTheFingerprintAndTheLine)
+{
+    Sent sent;
+    const TroubleshootingReplyResult result = troubleshoot(scripted_provider(sent, {explaining(kExplained)}));
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    EXPECT_EQ(result->explanation, "The disk may be full.");
+    ASSERT_TRUE(result->step.has_value());
+    EXPECT_EQ(result->step->command, "df -h");
+
+    ASSERT_EQ(sent.requests.size(), 1U);
+    const json body = json::parse(sent.requests[0].body);
+    EXPECT_EQ(body.at("max_tokens"), ben::ai::kTroubleshootingMaxTokens);
+    EXPECT_EQ(
+        body.at("messages"), (json::array(
+                                 {{{"role", "user"},
+                                   {"content", json::array(
+                                                   {{{"type", "text"}, {"text", format_fingerprint(fingerprint())}},
+                                                    {{"type", "text"}, {"text", "writing fails"}}})}}})));
+    EXPECT_FALSE(body.contains("tools"));
+    EXPECT_NE(body.at("system").get<std::string>().find("You cannot run anything"), std::string::npos);
+}
+
+TEST(Troubleshooting, EarlierTurnsAreSentAsAlternatingMessagesAndNothingElse)
+{
+    Sent sent;
+    const TroubleshootingReplyResult result = troubleshoot(
+        scripted_provider(sent, {explaining(kExplained)}), "it says no space left",
+        {TroubleshootingTurn{.request = "writing fails", .explanation = "What does it say?", .step = std::nullopt},
+         TroubleshootingTurn{
+             .request = "permission?",
+             .explanation = "Check the space.",
+             .step = CommandSuggestion{.command = "df -h", .description = "Show free space"}}});
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+
+    const json messages = json::parse(sent.requests.at(0).body).at("messages");
+    ASSERT_EQ(messages.size(), 5U);
+    const auto text = [&messages](std::size_t message, std::size_t block)
+    {
+        return messages.at(message).at("content").at(block).at("text").get<std::string>();
+    };
+    EXPECT_EQ(messages.at(0).at("content").size(), 2U);
+    EXPECT_EQ(text(0, 0), format_fingerprint(fingerprint()));
+    EXPECT_EQ(text(0, 1), "writing fails");
+    EXPECT_EQ(messages.at(1).at("role"), "assistant");
+    EXPECT_EQ(json::parse(text(1, 0)), (json{{"explanation", "What does it say?"}, {"step", nullptr}}));
+    EXPECT_EQ(messages.at(2).at("content").size(), 1U);
+    EXPECT_EQ(
+        json::parse(text(3, 0)), (json{
+                                     {"explanation", "Check the space."},
+                                     {"step", {{"command", "df -h"}, {"description", "Show free space"}}}}));
+    EXPECT_EQ(messages.at(4).at("role"), "user");
+    EXPECT_EQ(text(4, 0), "it says no space left");
+}
+
+TEST(Troubleshooting, TheOldestWholeTurnsAreLeftOutBeyondTheLimit)
+{
+    const auto turn = [](char name, std::size_t bytes)
+    {
+        return TroubleshootingTurn{.request = std::string(1, name), .explanation = std::string(bytes - 1, 'x')};
+    };
+    const TroubleshootingRequest fits(
+        "next", {turn('a', kMaxTurnBytes / 2), turn('b', kMaxTurnBytes / 2)}, fingerprint());
+    EXPECT_EQ(fits.earlier().size(), 2U);
+    EXPECT_EQ(fits.left_out(), 0U);
+
+    const TroubleshootingRequest over(
+        "next", {turn('a', 10), turn('b', kMaxTurnBytes / 2), turn('c', kMaxTurnBytes / 2 + 1)}, fingerprint());
+    ASSERT_EQ(over.earlier().size(), 1U);
+    EXPECT_EQ(over.earlier().front().request, "c");
+    // No gap: a small older turn is not taken in place of the one that did not fit.
+    EXPECT_EQ(over.left_out(), 2U);
+}
+
+TEST(Troubleshooting, AReplyNeedsAnExplanationAndAtMostOneWholeStep)
+{
+    const std::string long_text(kMaxExplanationCharacters, 'e');
+    Sent accepted;
+    EXPECT_TRUE(troubleshoot(scripted_provider(accepted, {explaining({{"explanation", long_text}, {"step", nullptr}})}))
+                    .has_value());
+
+    const json step = {{"command", "df -h"}, {"description", "Show free space"}};
+    const json broken[] = {
+        {{"step", nullptr}},
+        {{"explanation", "  "}, {"step", nullptr}},
+        {{"explanation", long_text + "e"}, {"step", nullptr}},
+        {{"explanation", "x"}},
+        {{"explanation", "x"}, {"step", nullptr}, {"extra", 1}},
+        {{"explanation", "x"}, {"step", json::array({step, step})}},
+        {{"explanation", "x"}, {"step", "df -h"}},
+        {{"explanation", "x"}, {"step", {{"command", " "}, {"description", "d"}}}},
+        {{"explanation", "x"}, {"step", {{"command", "df"}}}},
+        {{"explanation", "x"}, {"step", {{"command", "df"}, {"description", "d"}, {"more", "du"}}}},
+    };
+    for (const json& reply : broken)
+    {
+        Sent sent;
+        const TroubleshootingReplyResult result =
+            troubleshoot(scripted_provider(sent, {explaining(reply), explaining(reply), explaining(kExplained)}));
+        ASSERT_FALSE(result.has_value()) << reply.dump().substr(0, 80);
+        EXPECT_NE(result.error().message.find("after one correction attempt"), std::string::npos);
+        EXPECT_EQ(sent.requests.size(), 2U);
+    }
+}
+
+TEST(Troubleshooting, TheCorrectionAttemptNeverResendsTheRejectedReply)
+{
+    Sent sent;
+    const TroubleshootingReplyResult result = troubleshoot(
+        scripted_provider(sent, {explaining({{"explanation", "SECRET-REPLY-TEXT"}}), explaining(kExplained)}));
+    ASSERT_TRUE(result.has_value()) << result.error().message;
+    ASSERT_EQ(sent.requests.size(), 2U);
+    json first = json::parse(sent.requests[0].body);
+    json second = json::parse(sent.requests[1].body);
+    first.erase("system");
+    second.erase("system");
+    EXPECT_EQ(first, second);
+    EXPECT_EQ(sent.requests[1].body.find("SECRET-REPLY-TEXT"), std::string::npos);
+}
+
+TEST(Troubleshooting, ABlankLineOrAStoppedRequestSendsNothing)
+{
+    Sent sent;
+    const AnthropicProvider provider = scripted_provider(sent, {explaining(kExplained)});
+    EXPECT_FALSE(troubleshoot(provider, "  ").has_value());
+    std::stop_source cancel;
+    cancel.request_stop();
+    EXPECT_FALSE(troubleshoot(provider, "writing fails", {}, cancel.get_token()).has_value());
+    EXPECT_EQ(sent.requests.size(), 0U);
+}
+
+TEST(Troubleshooting, ClassificationIsToldOnlyThatAConversationIsActive)
+{
+    Sent sent;
+    const AnthropicProvider provider =
+        scripted_provider(sent, {explaining({{"classification", "session_troubleshooting"}})});
+    ASSERT_TRUE(provider.classify(ben::ai::ClassificationRequest("still broken"), {}).has_value());
+    ASSERT_TRUE(provider.classify(ben::ai::ClassificationRequest("still broken", true), {}).has_value());
+    ASSERT_EQ(sent.requests.size(), 2U);
+    json idle = json::parse(sent.requests[0].body);
+    json active = json::parse(sent.requests[1].body);
+    const std::string before = idle.at("system").get<std::string>();
+    const std::string after = active.at("system").get<std::string>();
+    EXPECT_TRUE(after.starts_with(before));
+    EXPECT_NE(after.find("A troubleshooting conversation is active"), std::string::npos);
+    EXPECT_EQ(before.find("conversation is active"), std::string::npos);
+    idle.erase("system");
+    active.erase("system");
+    EXPECT_EQ(idle, active);
+}
+
 } // namespace

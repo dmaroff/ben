@@ -35,7 +35,17 @@ static_assert(std::has_virtual_destructor_v<Provider>);
 // A classification request is the line and nothing more (CLS-2): a field added to it, such as
 // one for the fingerprint or shell context, changes its size and stops the build until it is
 // reviewed.
-static_assert(sizeof(ClassificationRequest) == sizeof(std::string));
+// The line and whether a conversation is active, and nothing else (CLS-2).
+struct ClassificationFields
+{
+    std::string line;
+    bool conversation_active;
+};
+static_assert(sizeof(ClassificationRequest) == sizeof(ClassificationFields));
+// A turn has no field for context (TRB-14, TRB-22).
+static_assert(
+    sizeof(ben::ai::TroubleshootingTurn) ==
+    2 * sizeof(std::string) + sizeof(std::optional<ben::ai::CommandSuggestion>));
 // A refinement request holds what SUG-14 names and nothing more: the request, the earlier
 // corrections, the command, the correction and the fingerprint.
 static_assert(
@@ -71,6 +81,13 @@ public:
 
     [[nodiscard]] ben::ai::CommandReplyResult refine_command(
         ben::ai::RefinementRequest /*request*/,
+        std::stop_token /*stop*/) const override
+    {
+        return std::unexpected(ProviderError{.message = "not used"});
+    }
+
+    [[nodiscard]] ben::ai::TroubleshootingReplyResult troubleshoot(
+        ben::ai::TroubleshootingRequest /*request*/,
         std::stop_token /*stop*/) const override
     {
         return std::unexpected(ProviderError{.message = "not used"});

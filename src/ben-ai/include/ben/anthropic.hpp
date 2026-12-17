@@ -54,6 +54,10 @@ inline constexpr std::uint32_t kDefaultMaxTokens = 2048;
 // The model's thinking, where it still thinks, counts toward this limit too.
 inline constexpr std::uint32_t kClassificationMaxTokens = 512;
 
+// The reply limit of a troubleshooting request: room for the longest explanation and for the
+// model's thinking, which counts against it.
+inline constexpr std::uint32_t kTroubleshootingMaxTokens = 8192;
+
 // Sends each request to Anthropic and returns the model's answer. A request blocks for up to
 // two minutes, so callers run it on a worker thread. It is safe to call from several
 // threads at once: each call has its own connection. `stop` ends that wait early, so a
@@ -82,6 +86,8 @@ public:
     [[nodiscard]] ClassificationResult classify(ClassificationRequest request, std::stop_token stop) const override;
     [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const override;
     [[nodiscard]] CommandReplyResult refine_command(RefinementRequest request, std::stop_token stop) const override;
+    [[nodiscard]] TroubleshootingReplyResult troubleshoot(TroubleshootingRequest request, std::stop_token stop)
+        const override;
 
     // Stops every request, for good: one in progress ends soon after, usually within a
     // second, while connecting or waiting for data, and any later one sends nothing. Each
@@ -95,6 +101,14 @@ private:
     [[nodiscard]] CommandReplyResult command_exchange(
         std::string_view instructions,
         const std::function<std::string(std::string_view)>& body,
+        std::stop_token stop) const;
+    // The request of AIR-9: sends what `body` builds, offers the reply to `accept`, and on a
+    // refusal sends it once more with what `correction` makes of the instructions.
+    [[nodiscard]] std::expected<void, ProviderError> corrected_exchange(
+        std::string_view instructions,
+        const std::function<std::string(std::string_view)>& body,
+        const std::function<std::string(std::string_view, std::string_view)>& correction,
+        const std::function<std::expected<void, std::string>(std::string_view)>& accept,
         std::stop_token stop) const;
     // Sends one Messages request with `body` and returns the reply's text, once the stream
     // has ended normally, or why there is none. The transfer stops when `stop` does, or the

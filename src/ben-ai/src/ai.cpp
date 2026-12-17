@@ -173,19 +173,47 @@ std::string_view to_string(RequestKind kind)
     return "unknown";
 }
 
-ClassificationResult RequestClassifier::classify(std::string line, std::stop_token stop) const
+ClassificationResult RequestClassifier::classify(std::string line, std::stop_token stop, bool conversation_active) const
 {
     // There is nothing to classify, and an empty text block is refused by the API.
     if (trim(line).empty())
     {
         return std::unexpected(ProviderError{.message = "there is no request on the line; nothing was sent"});
     }
-    return provider_->classify(ClassificationRequest(std::move(line)), std::move(stop));
+    return provider_->classify(ClassificationRequest(std::move(line), conversation_active), std::move(stop));
 }
 
 ReplySource LocalStandIn::source() const
 {
     return reply_source::LocalStandIn{};
+}
+
+std::size_t turn_bytes(const TroubleshootingTurn& turn)
+{
+    std::size_t bytes = turn.request.size() + turn.explanation.size();
+    if (turn.step)
+    {
+        bytes += turn.step->command.size() + turn.step->description.size();
+    }
+    return bytes;
+}
+
+TroubleshootingRequest::TroubleshootingRequest(
+    std::string line,
+    std::vector<TroubleshootingTurn> earlier,
+    MachineFingerprint fingerprint)
+    : line_(std::move(line)), earlier_(std::move(earlier)), fingerprint_(std::move(fingerprint))
+{
+    // Counted from the newest, so what is left out is always the oldest.
+    std::size_t bytes = 0;
+    std::size_t first = earlier_.size();
+    while (first > 0 && bytes + turn_bytes(earlier_[first - 1]) <= kMaxTurnBytes)
+    {
+        --first;
+        bytes += turn_bytes(earlier_[first]);
+    }
+    left_out_ = first;
+    earlier_.erase(earlier_.begin(), earlier_.begin() + static_cast<std::ptrdiff_t>(first));
 }
 
 ClassificationResult LocalStandIn::classify(ClassificationRequest /*request*/, std::stop_token stop) const
@@ -237,6 +265,23 @@ CommandReplyResult LocalStandIn::refine_command(RefinementRequest request, std::
         };
     }
     return reply;
+}
+
+TroubleshootingReplyResult LocalStandIn::troubleshoot(TroubleshootingRequest request, std::stop_token stop) const
+{
+    // The same wait, and the same answer to `stop`, as a command request.
+    const CommandReplyResult waited =
+        generate_commands(CommandRequest(request.line(), request.fingerprint()), std::move(stop));
+    if (!waited)
+    {
+        return std::unexpected(waited.error());
+    }
+    return TroubleshootingReply{
+        .source = reply_source::LocalStandIn{},
+        .explanation =
+            std::format("This is the local stand-in. Earlier exchanges received: {}.", request.earlier().size()),
+        .step = CommandSuggestion{.command = "uname -a", .description = "Show the kernel and system"},
+    };
 }
 
 } // namespace ben::ai

@@ -368,6 +368,13 @@ public:
     {
         return std::unexpected(ai::ProviderError{.message = "not used"});
     }
+
+    [[nodiscard]] ai::TroubleshootingReplyResult troubleshoot(
+        ai::TroubleshootingRequest /*request*/,
+        std::stop_token /*stop*/) const override
+    {
+        return std::unexpected(ai::ProviderError{.message = "not used"});
+    }
 };
 
 // How the core enters the alternate screen for a dialog, and leaves it.
@@ -1114,6 +1121,13 @@ public:
             return std::unexpected(ai::ProviderError{.message = "the request was stopped"});
         }
         return result_;
+    }
+
+    [[nodiscard]] ai::TroubleshootingReplyResult troubleshoot(
+        ai::TroubleshootingRequest /*request*/,
+        std::stop_token /*stop*/) const override
+    {
+        return std::unexpected(ai::ProviderError{.message = "not used"});
     }
 
     // A refinement is answered with the next of `refined`, or with the fixed result once none

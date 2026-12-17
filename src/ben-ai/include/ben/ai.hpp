@@ -123,13 +123,15 @@ enum class RequestKind
 [[nodiscard]] std::string_view to_string(RequestKind kind);
 
 // A request to classify, made with the AI shortcut: the Bash line exactly as the user
-// submitted it, and nothing else (CLS-2). It has no field for the fingerprint, history,
-// output, working directory, environment or an earlier request, so none can travel with it.
-// The provider adds only its fixed classification instructions.
+// submitted it, and whether a troubleshooting conversation is active (CLS-2). It has no field
+// for the fingerprint, history, output, working directory, environment or an earlier request,
+// so none can travel with it. The provider adds only its fixed classification instructions,
+// which are a second fixed set while a conversation is active.
 class ClassificationRequest
 {
 public:
-    explicit ClassificationRequest(std::string line) : line_(std::move(line))
+    explicit ClassificationRequest(std::string line, bool conversation_active = false)
+        : line_(std::move(line)), conversation_active_(conversation_active)
     {
     }
 
@@ -139,10 +141,16 @@ public:
         return line_;
     }
 
+    [[nodiscard]] bool conversation_active() const noexcept
+    {
+        return conversation_active_;
+    }
+
     bool operator==(const ClassificationRequest&) const = default;
 
 private:
     std::string line_;
+    bool conversation_active_;
 };
 
 // A request for commands, made with the AI shortcut: the Bash line exactly as the user
@@ -287,6 +295,77 @@ struct CommandReply
     bool operator==(const CommandReply&) const = default;
 };
 
+// The most characters (code points) a troubleshooting explanation may hold (TRB-19). A longer
+// one makes the reply malformed.
+inline constexpr std::size_t kMaxExplanationCharacters = 4096;
+
+// The most bytes of earlier turns one troubleshooting request sends (TRB-19).
+inline constexpr std::size_t kMaxTurnBytes = 64 * 1024;
+
+// One answered exchange of the troubleshooting conversation, as it is sent again (TRB-14): the
+// request as typed, the explanation and the offered command. It has no field for output,
+// history or a working directory; a test fixes its size, so adding one stops the build.
+struct TroubleshootingTurn
+{
+    std::string request{};
+    std::string explanation{};
+    std::optional<CommandSuggestion> step{};
+
+    bool operator==(const TroubleshootingTurn&) const = default;
+};
+
+// The bytes of `turn` that count against `kMaxTurnBytes`.
+[[nodiscard]] std::size_t turn_bytes(const TroubleshootingTurn& turn);
+
+// A troubleshooting request (TRB-14): the line as typed, the earlier turns of the
+// conversation, oldest first, and the machine fingerprint. Nothing else can travel with it.
+class TroubleshootingRequest
+{
+public:
+    // Of `earlier`, the newest whole turns that fit in `kMaxTurnBytes` are kept, with no gap.
+    TroubleshootingRequest(std::string line, std::vector<TroubleshootingTurn> earlier, MachineFingerprint fingerprint);
+
+    [[nodiscard]] const std::string& line() const noexcept
+    {
+        return line_;
+    }
+
+    [[nodiscard]] const std::vector<TroubleshootingTurn>& earlier() const noexcept
+    {
+        return earlier_;
+    }
+
+    // How many of the oldest turns were left out, which the shelf says (TRB-19).
+    [[nodiscard]] std::size_t left_out() const noexcept
+    {
+        return left_out_;
+    }
+
+    [[nodiscard]] const MachineFingerprint& fingerprint() const noexcept
+    {
+        return fingerprint_;
+    }
+
+    bool operator==(const TroubleshootingRequest&) const = default;
+
+private:
+    std::string line_;
+    std::vector<TroubleshootingTurn> earlier_;
+    std::size_t left_out_ = 0;
+    MachineFingerprint fingerprint_;
+};
+
+// A troubleshooting reply that has passed the schema checks (AIR-8): an explanation and at
+// most one proposed step. Both are untrusted text, as in `CommandSuggestion`.
+struct TroubleshootingReply
+{
+    ReplySource source{};
+    std::string explanation{};
+    std::optional<CommandSuggestion> step{};
+
+    bool operator==(const TroubleshootingReply&) const = default;
+};
+
 // Why no reply came.
 struct ProviderError
 {
@@ -302,6 +381,9 @@ using ClassificationResult = std::expected<RequestKind, ProviderError>;
 // A command-generation reply, or why there is none. A reply that breaks the schema, was
 // refused or was cut off is an error: it offers nothing.
 using CommandReplyResult = std::expected<CommandReply, ProviderError>;
+
+// A troubleshooting reply, or why there is none, as `CommandReplyResult`.
+using TroubleshootingReplyResult = std::expected<TroubleshootingReply, ProviderError>;
 
 // Answers one request. `classify` and `generate_commands` may block, so callers run them on a
 // worker thread, never on the thread that owns the terminal. Implementations must be safe
@@ -329,6 +411,11 @@ public:
     // as `generate_commands` gives, and `stop` as there. It is not classified first.
     [[nodiscard]] virtual CommandReplyResult refine_command(RefinementRequest request, std::stop_token stop) const = 0;
 
+    // Explains a problem and proposes at most one step (TRB-9), with `stop` as
+    // `generate_commands`. Nothing is run or placed here.
+    [[nodiscard]] virtual TroubleshootingReplyResult troubleshoot(TroubleshootingRequest request, std::stop_token stop)
+        const = 0;
+
 protected:
     Provider() = default;
     Provider(const Provider&) = default;
@@ -353,6 +440,9 @@ public:
     [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const override;
     // As `generate_commands`, with another fixed command.
     [[nodiscard]] CommandReplyResult refine_command(RefinementRequest request, std::stop_token stop) const override;
+    // A fixed explanation, saying how many earlier turns came, and one fixed step.
+    [[nodiscard]] TroubleshootingReplyResult troubleshoot(TroubleshootingRequest request, std::stop_token stop)
+        const override;
 
     std::chrono::milliseconds delay{std::chrono::seconds{1}};
 };
@@ -370,7 +460,10 @@ public:
 
     // The classification of `line`, sent as typed. A blank line is refused, with nothing
     // sent. Blocks like the provider's `classify`; nothing is retried.
-    [[nodiscard]] ClassificationResult classify(std::string line, std::stop_token stop) const;
+    [[nodiscard]] ClassificationResult classify(
+        std::string line,
+        std::stop_token stop,
+        bool conversation_active = false) const;
 
 private:
     const Provider* provider_;
