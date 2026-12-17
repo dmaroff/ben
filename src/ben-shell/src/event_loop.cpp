@@ -1870,10 +1870,6 @@ std::expected<void, IoError> Core::handle_placement(const readline::PlacementMes
             suggestions_->cursor_at_end = true;
             suggestions_->mode = reply.mode;
         }
-        if (suggestions_ && suggestions_->explained && shelf_unavailable())
-        {
-            return show_status("Make the terminal larger to view the AI explanation.");
-        }
         return {};
     }
     awaited_redraw_.reset();
@@ -2206,9 +2202,13 @@ std::expected<void, IoError> Core::update_indicator()
     if (const WindowSize size = screen_size(); !indicator_.visible() || indicator_.size() != size)
     {
         const std::string_view shortcut = ai_shortcut_key(handoff_.ai_shortcut()).name;
-        const std::string text = suggestions_->explained
-                                     ? explanation_hint_text(ai_shortcut_key(shelf_options_.focus_shortcut).name)
-                                     : indicator_text(shortcut, charset_);
+        // The hint under a troubleshooting command says what to do where the viewer cannot be drawn.
+        std::string text = indicator_text(shortcut, charset_);
+        if (suggestions_->explained)
+        {
+            text = shelf_unavailable() ? "Make the terminal larger to view the AI explanation"
+                                       : explanation_hint_text(ai_shortcut_key(shelf_options_.focus_shortcut).name);
+        }
         return write_screen(indicator_.show(text, size));
     }
     return {};
