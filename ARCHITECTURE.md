@@ -1003,6 +1003,8 @@ Every request goes through the same start: the thinking line beneath the prompt 
 
 **Revised 2026-12-16 (D-64): the shelf is for troubleshooting only** ([AI interaction model](#ai-interaction-model-d-64)).
 
+**Revised 2026-12-17 (D-68, S5R): Ben places commands, the shelf explains them, the user executes them.** The shelf is a read-only viewer. Every recommended command, troubleshooting's included, goes to the Bash line; selection in the shelf, placement from it and its controls are removed, with bash's `shelf` placement request. Where the S1 to S5 notes below describe selection, `Enter`, Tab, `End conversation` or placement from the shelf, they record what was built then. What ends a conversation, and what the AI shortcut does to an open viewer, are open (D-69).
+
 **Decided 2026-12-15 (D-58 to D-63); S0 to S4 done, S5 to S7 planned** ([ROADMAP.md](ROADMAP.md#ai-shelf--answers-below-bash-in-the-same-terminal-decided-2026-12-15)). Requirements SHF, TRB-13 to TRB-19 and CFG-11 to CFG-13. The terminal technique was validated by a proof of concept on `dmaroff/master/feature/ai-shelf-poc`, kept as a reference; production code ports it rather than merging that branch. The focus shortcut is F7 by default (D-60), measured in Konsole, VS Code and tmux. It toggles in both directions, and Esc also returns to Bash.
 
 ```
@@ -1088,15 +1090,17 @@ Command assistance never uses the shelf (D-64). S4 showed requests and replies t
 
 Built in S5, except `Include recent history`:
 
-- **State.** The core owns the session, `none` or `active` with its turns (TRB-20). It starts with the first successful reply and ends only through the shelf's `End conversation` control (TRB-13, TRB-18), which cancels a pending follow-up first. A reply is taken only for the request still pending, by its request id, so a late one is discarded. The transcript is only what is shown; the turns are what is sent, and only answered exchanges become turns.
-- **Routing (TRB-23).** One pure function decides from the line, where the shortcut was pressed, the inline record (`owned_`), the step record and whether a conversation is active: recall, toggle (bash's), follow-up, refinement or classification. It is tested without a terminal. The step record is the inline record's counterpart, set when bash acknowledges a shelf placement and lost in the same ways; at most one of the two exists.
+- **State.** The core owns the session, `none` or `active` with its turns (TRB-20). It starts with the first successful reply and ends as TRB-18 says. A reply is taken only for the request still pending, by its request id, so a late one is discarded. The transcript is only what is shown; the turns are what is sent, and only answered exchanges become turns.
+- **Routing (TRB-23).** One pure function decides from the line, where the shortcut was pressed, the inline record (`owned_`), the step record and whether a conversation is active: recall, toggle (bash's), follow-up, refinement or classification. It is tested without a terminal. The step record is the inline record's counterpart, set when bash acknowledges the placement of a troubleshooting command and lost in the same ways; at most one of the two exists.
 - **Classification.** `ai::ClassificationRequest` gains whether a conversation is active, which selects the second fixed instructions (CLS-2) and nothing else. The three values are unchanged.
 - **The request type, in `ben-ai`.** The fixed troubleshooting instructions, the `MachineFingerprint`, the earlier turns and the new request. A turn holds the request text, the explanation and the offered command with its description, and nothing else. Like D-7's `Turn`, it has no field for context, and a `static_assert` on its size stops the build if a field is added (enforcement point 11). The turns are sent as alternating user and assistant messages, oldest first, including any excerpts of history the user approved earlier (TRB-15).
 - **The reply.** An explanation and at most one step (AIR-8), with the strict validation and the single correction attempt of command replies (AIR-9). A troubleshooting request allows 8,192 reply tokens (`kTroubleshootingMaxTokens`), more than a command's, as the model's thinking counts against it too.
-- **The line.** After a reply that can be shown, the core clears the answered request with a placement of nothing over exactly that request (TRB-25), as recall places an empty line. After any failure it is left.
-- **A step.** The shelf shows what it is for and its command; Enter on it in shelf focus places it on the line, and only the user's Enter in Bash runs it (TRB-21). Its output reaches the AI only through Send (TRB-22).
+- **A command (S5R).** A reply's step is placed over the request by the same acknowledged `place` as a command request's, so bash keeps its question for the toggle, and the core's step record, not the refinement record, takes the command once bash acknowledges it. The line beneath says `Press F7 to view AI explanation` (SUG-17). The viewer is not opened.
+- **No command.** The viewer opens, Bash keeping the focus, and the request is cleared by a placement of nothing over exactly that request (TRB-25). After any failure the line is left.
+- **Opening later.** A reply that arrives while the viewer is closed is remembered, so opening it starts a long reply at its beginning (SHF-8).
+- Output reaches the AI only through Send (TRB-22).
 - **Limits (TRB-19).** `conversation-limit` answered exchanges; 64 KiB of earlier turns in one request, whole turns left out oldest first; 4,096 characters of explanation.
-- **`End conversation`** is the last row of the transcript while a conversation is active, selected only by Tab, so Enter never ends one by default. The header says whether it is active or ended.
+- **Ending.** The session keeps `end()`; no action calls it until D-69 is settled (TRB-18).
 - **A shelf that cannot be drawn (TRB-26).** The session is untouched. A follow-up is refused with the reason and the line kept; command assistance is unaffected.
 - `Include recent history` (S6) prepares a context for the current follow-up and shows it with Send, Review and Cancel (TRB-17). Send attaches it to that one request. Until then a request for history is answered without it (TRB-12).
 - Command-assistance exchanges are neither turns nor in the transcript (TRB-16, SHF-6).
