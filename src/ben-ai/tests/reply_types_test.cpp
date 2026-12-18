@@ -3,40 +3,120 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <expected>
+#include <stop_token>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <variant>
+#include <vector>
 
 namespace
 {
 
-using ben::ai::ChatRequest;
-using ben::ai::CommandChoice;
+using ben::ai::ClassificationRequest;
+using ben::ai::ClassificationResult;
 using ben::ai::LocalStandIn;
 using ben::ai::Provider;
 using ben::ai::ProviderError;
-using ben::ai::Reply;
 using ben::ai::ReplySource;
+using ben::ai::RequestClassifier;
+using ben::ai::RequestKind;
 namespace reply_source = ben::ai::reply_source;
 using namespace std::chrono_literals;
 
-// A request is made only from the user's text: there is nothing else to fill in.
-static_assert(!std::is_default_constructible_v<ChatRequest>);
-static_assert(!std::is_convertible_v<std::string, ChatRequest>);
+// A request is made only from the user's line: there is nothing else to fill in.
+static_assert(!std::is_default_constructible_v<ClassificationRequest>);
+static_assert(!std::is_convertible_v<std::string, ClassificationRequest>);
 // `Provider` is an interface: it cannot be made, copied or moved through a reference to it.
 static_assert(std::is_abstract_v<Provider>);
 static_assert(!std::is_copy_constructible_v<Provider>);
 static_assert(std::has_virtual_destructor_v<Provider>);
-
-TEST(ChatRequest, KeepsTheMessageExactlyAsGiven)
+// A classification request is the line and nothing more (CLS-2): a field added to it, such as
+// one for the fingerprint or shell context, changes its size and stops the build until it is
+// reviewed.
+// The line and whether a conversation is active, and nothing else (CLS-2).
+struct ClassificationFields
 {
-    const std::string messages[] = {"", "  spaced  ", "two\nlines", std::string("nul\0byte", 8), "\xC3\xA9"};
-    for (const std::string& message : messages)
+    std::string line;
+    bool conversation_active;
+};
+static_assert(sizeof(ClassificationRequest) == sizeof(ClassificationFields));
+// A turn has no field for context (TRB-14, TRB-22).
+static_assert(
+    sizeof(ben::ai::TroubleshootingTurn) ==
+    2 * sizeof(std::string) + sizeof(std::optional<ben::ai::CommandSuggestion>));
+// A refinement request holds what SUG-14 names and nothing more: the request, the earlier
+// corrections, the command, the correction and the fingerprint.
+static_assert(
+    sizeof(ben::ai::RefinementRequest) ==
+    3 * sizeof(std::string) + sizeof(std::vector<std::string>) + sizeof(ben::ai::MachineFingerprint));
+
+// Records the requests it is asked to classify, and answers each with `answer`.
+class RecordingClassifier final : public Provider
+{
+public:
+    explicit RecordingClassifier(ClassificationResult answer) : answer_(std::move(answer))
     {
-        EXPECT_EQ(ChatRequest(message).message(), message);
     }
-    EXPECT_EQ(ChatRequest("a"), ChatRequest("a"));
-    EXPECT_NE(ChatRequest("a"), ChatRequest("b"));
+
+    [[nodiscard]] ReplySource source() const override
+    {
+        return reply_source::LocalStandIn{};
+    }
+
+    [[nodiscard]] ClassificationResult classify(ClassificationRequest request, std::stop_token stop) const override
+    {
+        requests.push_back(std::move(request));
+        stopped = stop.stop_requested();
+        return answer_;
+    }
+
+    [[nodiscard]] ben::ai::CommandReplyResult generate_commands(
+        ben::ai::CommandRequest /*request*/,
+        std::stop_token /*stop*/) const override
+    {
+        return std::unexpected(ProviderError{.message = "not used"});
+    }
+
+    [[nodiscard]] ben::ai::CommandReplyResult refine_command(
+        ben::ai::RefinementRequest /*request*/,
+        std::stop_token /*stop*/) const override
+    {
+        return std::unexpected(ProviderError{.message = "not used"});
+    }
+
+    [[nodiscard]] ben::ai::TroubleshootingReplyResult troubleshoot(
+        ben::ai::TroubleshootingRequest /*request*/,
+        std::stop_token /*stop*/) const override
+    {
+        return std::unexpected(ProviderError{.message = "not used"});
+    }
+
+    mutable std::vector<ClassificationRequest> requests;
+    mutable bool stopped = false;
+
+private:
+    ClassificationResult answer_;
+};
+
+TEST(ClassificationRequest, KeepsTheLineExactlyAsGiven)
+{
+    const std::string lines[] = {"", "  spaced  ", "two\nlines", std::string("nul\0byte", 8), "\xC3\xA9"};
+    for (const std::string& line : lines)
+    {
+        EXPECT_EQ(ClassificationRequest(line).line(), line);
+    }
+    EXPECT_EQ(ClassificationRequest("a"), ClassificationRequest("a"));
+    EXPECT_NE(ClassificationRequest("a"), ClassificationRequest("b"));
+}
+
+TEST(RequestKind, HasTheThreeNamesOfTheReply)
+{
+    EXPECT_EQ(ben::ai::to_string(RequestKind::CommandAssistance), "command_assistance");
+    EXPECT_EQ(ben::ai::to_string(RequestKind::SessionTroubleshooting), "session_troubleshooting");
+    EXPECT_EQ(
+        ben::ai::to_string(RequestKind::SessionTroubleshootingWithHistory), "session_troubleshooting_with_history");
 }
 
 TEST(ReplySource, IsTheLocalStandInUnlessSaidOtherwise)
@@ -45,49 +125,66 @@ TEST(ReplySource, IsTheLocalStandInUnlessSaidOtherwise)
     EXPECT_EQ(ReplySource(reply_source::Anthropic{.model = "m"}), ReplySource(reply_source::Anthropic{.model = "m"}));
     EXPECT_NE(ReplySource(reply_source::Anthropic{.model = "m"}), ReplySource(reply_source::Anthropic{.model = "n"}));
     EXPECT_NE(ReplySource(reply_source::Anthropic{.model = "m"}), ReplySource{});
-}
-
-TEST(Reply, ComparesEveryField)
-{
-    const Reply reply{.source = {}, .text = "t", .choices = {{.label = "l", .command = "c"}}};
-    Reply other = reply;
-    EXPECT_EQ(reply, other);
-    other.choices[0].command = "d";
-    EXPECT_NE(reply, other);
-    other = reply;
-    other.text = "u";
-    EXPECT_NE(reply, other);
-    other = reply;
-    other.source = reply_source::Anthropic{.model = "m"};
-    EXPECT_NE(reply, other);
-    EXPECT_EQ(ben::ai::kMaxChoices, 3U);
     EXPECT_EQ(ProviderError{.message = "x"}, ProviderError{.message = "x"});
 }
 
-TEST(LocalStandIn, RepeatsTheQuestionWithTwoFixedChoices)
+TEST(RequestClassifier, SendsTheLineAsTypedAndReturnsTheProvidersAnswer)
 {
-    const LocalStandIn stand_in(0ms);
-    EXPECT_EQ(stand_in.source(), ReplySource(reply_source::LocalStandIn{}));
-    const ben::ai::ReplyResult reply = stand_in.reply(ChatRequest("where am I?"));
-    ASSERT_TRUE(reply.has_value());
+    for (const RequestKind kind :
+         {RequestKind::CommandAssistance, RequestKind::SessionTroubleshooting,
+          RequestKind::SessionTroubleshootingWithHistory})
+    {
+        const RecordingClassifier provider(kind);
+        EXPECT_EQ(RequestClassifier(provider).classify("  why did   that fail?", {}), ClassificationResult(kind));
+        ASSERT_EQ(provider.requests.size(), 1U);
+        EXPECT_EQ(provider.requests[0].line(), "  why did   that fail?");
+    }
+    const RecordingClassifier failing(std::unexpected(ProviderError{.message = "refused"}));
     EXPECT_EQ(
-        *reply, (Reply{
-                    .source = reply_source::LocalStandIn{},
-                    .text = "You asked: where am I?",
-                    .choices =
-                        {
-                            CommandChoice{.label = "Show the current directory", .command = "pwd"},
-                            CommandChoice{.label = "List files, including hidden ones", .command = "ls -la"},
-                        },
-                }));
+        RequestClassifier(failing).classify("x", {}),
+        ClassificationResult(std::unexpected(ProviderError{.message = "refused"})));
+    EXPECT_EQ(failing.requests.size(), 1U) << "asked once: nothing is retried";
 }
 
-TEST(LocalStandIn, WaitsBeforeAnswering)
+TEST(RequestClassifier, ABlankLineAsksNothing)
+{
+    const RecordingClassifier provider(RequestKind::CommandAssistance);
+    for (const std::string& line : {std::string(), std::string("   "), std::string("\t \u3000")})
+    {
+        const ClassificationResult result = RequestClassifier(provider).classify(line, {});
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error().message, "there is no request on the line; nothing was sent");
+    }
+    EXPECT_TRUE(provider.requests.empty());
+}
+
+TEST(RequestClassifier, PassesItsStopToTheProvider)
+{
+    const RecordingClassifier provider(RequestKind::CommandAssistance);
+    std::stop_source stop;
+    stop.request_stop();
+    static_cast<void>(RequestClassifier(provider).classify("x", stop.get_token()));
+    EXPECT_TRUE(provider.stopped);
+}
+
+TEST(LocalStandIn, ClassifiesEveryRequestAsCommandAssistanceAtOnce)
+{
+    const LocalStandIn stand_in(1h);
+    EXPECT_EQ(stand_in.source(), ReplySource(reply_source::LocalStandIn{}));
+    EXPECT_EQ(
+        stand_in.classify(ClassificationRequest("why did my last command fail"), {}),
+        ClassificationResult(RequestKind::CommandAssistance));
+    std::stop_source stop;
+    stop.request_stop();
+    EXPECT_FALSE(stand_in.classify(ClassificationRequest("x"), stop.get_token()).has_value());
+}
+
+TEST(LocalStandIn, WaitsBeforeGivingCommands)
 {
     EXPECT_EQ(LocalStandIn().delay, std::chrono::milliseconds(1s));
     const LocalStandIn stand_in(50ms);
     const auto start = std::chrono::steady_clock::now();
-    ASSERT_TRUE(stand_in.reply(ChatRequest("x")).has_value());
+    ASSERT_TRUE(stand_in.generate_commands(ben::ai::CommandRequest("x", {}), {}).has_value());
     EXPECT_GE(std::chrono::steady_clock::now() - start, 50ms);
 }
 

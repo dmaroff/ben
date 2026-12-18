@@ -1,8 +1,12 @@
 #include "ben/ai.hpp"
 
 #include <array>
+#include <condition_variable>
+#include <cstddef>
+#include <format>
+#include <initializer_list>
+#include <mutex>
 #include <ostream>
-#include <thread>
 
 namespace ben::ai
 {
@@ -155,23 +159,128 @@ std::ostream& operator<<(std::ostream& stream, const ApiKey& /*key*/)
     return stream << "ApiKey(hidden)";
 }
 
+std::string_view to_string(RequestKind kind)
+{
+    switch (kind)
+    {
+        case RequestKind::CommandAssistance:
+            return "command_assistance";
+        case RequestKind::SessionTroubleshooting:
+            return "session_troubleshooting";
+        case RequestKind::SessionTroubleshootingWithHistory:
+            return "session_troubleshooting_with_history";
+    }
+    return "unknown";
+}
+
+ClassificationResult RequestClassifier::classify(std::string line, std::stop_token stop, bool conversation_active) const
+{
+    // There is nothing to classify, and an empty text block is refused by the API.
+    if (trim(line).empty())
+    {
+        return std::unexpected(ProviderError{.message = "there is no request on the line; nothing was sent"});
+    }
+    return provider_->classify(ClassificationRequest(std::move(line), conversation_active), std::move(stop));
+}
+
 ReplySource LocalStandIn::source() const
 {
     return reply_source::LocalStandIn{};
 }
 
-ReplyResult LocalStandIn::reply(ChatRequest request) const
+std::size_t turn_bytes(const TroubleshootingTurn& turn)
 {
-    std::this_thread::sleep_for(delay);
-    // Two fixed choices, so the chooser can be tried without the API.
-    return Reply{
+    std::size_t bytes = turn.request.size() + turn.explanation.size();
+    if (turn.step)
+    {
+        bytes += turn.step->command.size() + turn.step->description.size();
+    }
+    return bytes;
+}
+
+TroubleshootingRequest::TroubleshootingRequest(
+    std::string line,
+    std::vector<TroubleshootingTurn> earlier,
+    MachineFingerprint fingerprint)
+    : line_(std::move(line)), earlier_(std::move(earlier)), fingerprint_(std::move(fingerprint))
+{
+    // Counted from the newest, so what is left out is always the oldest.
+    std::size_t bytes = 0;
+    std::size_t first = earlier_.size();
+    while (first > 0 && bytes + turn_bytes(earlier_[first - 1]) <= kMaxTurnBytes)
+    {
+        --first;
+        bytes += turn_bytes(earlier_[first]);
+    }
+    left_out_ = first;
+    earlier_.erase(earlier_.begin(), earlier_.begin() + static_cast<std::ptrdiff_t>(first));
+}
+
+ClassificationResult LocalStandIn::classify(ClassificationRequest /*request*/, std::stop_token stop) const
+{
+    if (stop.stop_requested())
+    {
+        return std::unexpected(ProviderError{.message = "the request was stopped"});
+    }
+    // Every request is answered as command assistance (D-55), so the inline flow works
+    // without the API.
+    return RequestKind::CommandAssistance;
+}
+
+CommandReplyResult LocalStandIn::generate_commands(CommandRequest /*request*/, std::stop_token stop) const
+{
+    // Nothing notifies `wake`: the wait ends after `delay`, or at once when `stop` is
+    // requested, which `condition_variable_any` watches for.
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::unique_lock lock(mutex);
+    static_cast<void>(wake.wait_for(
+        lock, stop, delay,
+        []
+        {
+            return false;
+        }));
+    if (stop.stop_requested())
+    {
+        return std::unexpected(ProviderError{.message = "the request was stopped"});
+    }
+    // A fixed command, so the inline flow can be tried without the API.
+    return CommandReply{
         .source = reply_source::LocalStandIn{},
-        .text = "You asked: " + request.message(),
-        .choices =
-            {
-                {.label = "Show the current directory", .command = "pwd"},
-                {.label = "List files, including hidden ones", .command = "ls -la"},
+        .outcome =
+            command_reply::Success{
+                .suggestion = {.command = "ls -la", .description = "List files, including hidden ones"},
             },
+    };
+}
+
+CommandReplyResult LocalStandIn::refine_command(RefinementRequest request, std::stop_token stop) const
+{
+    CommandReplyResult reply =
+        generate_commands(CommandRequest(request.original(), request.fingerprint()), std::move(stop));
+    if (reply)
+    {
+        reply->outcome = command_reply::Success{
+            .suggestion = {.command = "ls -laR", .description = "List files in every folder below"},
+        };
+    }
+    return reply;
+}
+
+TroubleshootingReplyResult LocalStandIn::troubleshoot(TroubleshootingRequest request, std::stop_token stop) const
+{
+    // The same wait, and the same answer to `stop`, as a command request.
+    const CommandReplyResult waited =
+        generate_commands(CommandRequest(request.line(), request.fingerprint()), std::move(stop));
+    if (!waited)
+    {
+        return std::unexpected(waited.error());
+    }
+    return TroubleshootingReply{
+        .source = reply_source::LocalStandIn{},
+        .explanation =
+            std::format("This is the local stand-in. Earlier exchanges received: {}.", request.earlier().size()),
+        .step = CommandSuggestion{.command = "uname -a", .description = "Show the kernel and system"},
     };
 }
 

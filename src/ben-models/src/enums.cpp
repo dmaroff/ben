@@ -8,22 +8,6 @@
 namespace ben::models
 {
 
-std::string_view to_string(ChatStatus value)
-{
-    switch (value)
-    {
-        case ChatStatus::Active:
-            return "Active";
-        case ChatStatus::Completed:
-            return "Completed";
-        case ChatStatus::Cancelled:
-            return "Cancelled";
-        case ChatStatus::Failed:
-            return "Failed";
-    }
-    std::unreachable();
-}
-
 std::string_view to_string(EmbeddingEntityType value)
 {
     switch (value)
@@ -42,22 +26,58 @@ std::string_view to_string(InteractionType value)
     {
         case InteractionType::BashExecution:
             return "BashExecution";
-        case InteractionType::Chat:
-            return "Chat";
+        case InteractionType::Message:
+            return "Message";
     }
     std::unreachable();
 }
 
-std::string_view to_string(ResponseType value)
+std::string_view to_string(RequestClassification value)
 {
     switch (value)
     {
-        case ResponseType::Clarification:
-            return "Clarification";
-        case ResponseType::RecommendedCommand:
-            return "RecommendedCommand";
-        case ResponseType::Information:
-            return "Information";
+        case RequestClassification::CommandAssistance:
+            return "CommandAssistance";
+        case RequestClassification::SessionTroubleshooting:
+            return "SessionTroubleshooting";
+        case RequestClassification::SessionTroubleshootingWithHistory:
+            return "SessionTroubleshootingWithHistory";
+        case RequestClassification::Refinement:
+            return "Refinement";
+        case RequestClassification::FollowUp:
+            return "FollowUp";
+    }
+    std::unreachable();
+}
+
+std::string_view to_string(MessageStatus value)
+{
+    switch (value)
+    {
+        case MessageStatus::Pending:
+            return "Pending";
+        case MessageStatus::Succeeded:
+            return "Succeeded";
+        case MessageStatus::Unable:
+            return "Unable";
+        case MessageStatus::Failed:
+            return "Failed";
+        case MessageStatus::Cancelled:
+            return "Cancelled";
+    }
+    std::unreachable();
+}
+
+std::string_view to_string(OutputAttribution value)
+{
+    switch (value)
+    {
+        case OutputAttribution::Certain:
+            return "Certain";
+        case OutputAttribution::Uncertain:
+            return "Uncertain";
+        case OutputAttribution::Unattributable:
+            return "Unattributable";
     }
     std::unreachable();
 }

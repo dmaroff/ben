@@ -20,6 +20,8 @@ struct Filtered
 {
     std::string display;
     std::vector<std::string> payloads;
+    // Where each message was in the whole display.
+    std::vector<std::size_t> offsets;
 };
 
 Filtered filter_chunks(const std::vector<std::string_view>& chunks)
@@ -29,6 +31,12 @@ Filtered filter_chunks(const std::vector<std::string_view>& chunks)
     for (std::string_view chunk : chunks)
     {
         FilterOutput output = filter.push(chunk);
+        EXPECT_EQ(output.payload_offsets.size(), output.payloads.size());
+        for (std::size_t offset : output.payload_offsets)
+        {
+            EXPECT_LE(offset, output.display.size());
+            result.offsets.push_back(result.display.size() + offset);
+        }
         result.display += output.display;
         result.payloads.insert(result.payloads.end(), output.payloads.begin(), output.payloads.end());
     }
@@ -43,6 +51,8 @@ void expect_all_splits(std::string_view input, std::string_view display, const s
     const Filtered whole = filter_chunks({input});
     EXPECT_EQ(whole.display, display) << "whole input";
     EXPECT_EQ(whole.payloads, payloads) << "whole input";
+    // However the input is split, each message keeps its place in the output.
+    const std::vector<std::size_t> offsets = whole.offsets;
 
     std::vector<std::string_view> bytes;
     for (std::size_t index = 0; index < input.size(); ++index)
@@ -52,12 +62,14 @@ void expect_all_splits(std::string_view input, std::string_view display, const s
     const Filtered bytewise = filter_chunks(bytes);
     EXPECT_EQ(bytewise.display, display) << "one byte at a time";
     EXPECT_EQ(bytewise.payloads, payloads) << "one byte at a time";
+    EXPECT_EQ(bytewise.offsets, offsets) << "one byte at a time";
 
     for (std::size_t split = 0; split <= input.size(); ++split)
     {
         const Filtered two = filter_chunks({input.substr(0, split), input.substr(split)});
         EXPECT_EQ(two.display, display) << "split at " << split;
         EXPECT_EQ(two.payloads, payloads) << "split at " << split;
+        EXPECT_EQ(two.offsets, offsets) << "split at " << split;
     }
 }
 
@@ -100,6 +112,19 @@ TEST(MessageFilter, SeveralMessagesInOneChunkAreAllRemoved)
                                            "c"});
     EXPECT_EQ(result.display, "abc");
     EXPECT_EQ(result.payloads, (std::vector<std::string>{"one", "two"}));
+    // Each message's place: after "a", and after "ab".
+    EXPECT_EQ(result.offsets, (std::vector<std::size_t>{1, 2}));
+}
+
+TEST(MessageFilter, EachMessageKeepsItsPlaceInTheOutputHoweverTheOutputIsSplit)
+{
+    // `ESC \` outside a message is ordinary output.
+    constexpr std::string_view kInput = "\x1b]7777;first\x07"
+                                        "out\x1b\\put\x1b]7777;second\x1b\\"
+                                        "\x1b]7777;third\x07"
+                                        "end";
+    expect_all_splits(kInput, "out\x1b\\putend", {"first", "second", "third"});
+    EXPECT_EQ(filter_chunks({kInput}).offsets, (std::vector<std::size_t>{0, 8, 8}));
 }
 
 TEST(MessageFilter, MultibyteUtf8SplitAcrossChunksIsPreserved)

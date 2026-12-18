@@ -1,5 +1,7 @@
 #include "ben/shell/run.hpp"
 
+#include "ben/shell/fingerprint.hpp"
+
 #include "bash_startup.hpp"
 #include "bash_version.hpp"
 #include "event_loop.hpp"
@@ -56,9 +58,8 @@ private:
     const StopSignal& stop_;
 };
 
-// Who answers Chat's questions in this session: nobody unless the preview is on, then the
-// provider the settings name. It is created before the event queue and the core, so it
-// outlives both, and the core's worker with them.
+// Who answers the AI shortcut's requests: the provider the settings name. It is created
+// before the event queue and the core, so it outlives both, and the core's workers with them.
 //
 // A model chosen in the model dialog gets a provider of its own. The ones it replaces are
 // kept until the session ends, so a question sent before the change finishes with the
@@ -66,12 +67,8 @@ private:
 class SessionProvider
 {
 public:
-    SessionProvider(const ChatSettings& settings, bool chat_preview) : api_key_(settings.api_key)
+    explicit SessionProvider(const ChatSettings& settings) : api_key_(settings.api_key)
     {
-        if (!chat_preview)
-        {
-            return;
-        }
         if (settings.provider == ChatProvider::Local)
         {
             local_.emplace();
@@ -85,7 +82,7 @@ public:
     SessionProvider(const SessionProvider&) = delete;
     SessionProvider& operator=(const SessionProvider&) = delete;
 
-    // The provider, if Chat has one.
+    // The current provider.
     [[nodiscard]] const ai::Provider* get() const
     {
         if (!anthropic_.empty())
@@ -99,7 +96,7 @@ public:
         return nullptr;
     }
 
-    // Ends a request in progress, so the core's worker returns promptly. The local stand-in
+    // Ends a request in progress, so the core's workers return promptly. The local stand-in
     // has nothing to stop: it answers after its one-second pause.
     void stop()
     {
@@ -109,8 +106,8 @@ public:
         }
     }
 
-    // A provider for `model`, which answers from now on; null when Chat asks nobody, or only
-    // the local stand-in, which has no model.
+    // A provider for `model`, which answers from now on; null for the local stand-in, which
+    // has no model.
     [[nodiscard]] const ai::Provider* use_model(const std::string& model)
     {
         if (anthropic_.empty())
@@ -124,7 +121,7 @@ public:
 private:
     std::optional<ai::ApiKey> api_key_;
     std::optional<ai::LocalStandIn> local_;
-    // The current provider last. Not moved, as the core's worker may be using any of them.
+    // The current provider last. Not moved, as the core's workers may be using any of them.
     std::vector<std::unique_ptr<ai::AnthropicProvider>> anthropic_;
 };
 
@@ -147,14 +144,6 @@ public:
 private:
     SessionProvider& provider_;
 };
-
-// Whether the Chat preview was asked for, with `BEN_CHAT_PREVIEW=1`. Read before any thread
-// starts.
-bool chat_preview_requested()
-{
-    const char* value = std::getenv("BEN_CHAT_PREVIEW");
-    return value != nullptr && std::string_view(value) == "1";
-}
 
 // What the model dialog's border is drawn with, from Ben's locale, which bash inherits.
 Charset dialog_charset()
@@ -194,9 +183,10 @@ std::expected<bool, std::string> relay(
     const std::filesystem::path& pipe,
     const ChatSettings& settings,
     const ModelEditing& editing,
-    bool chat_preview)
+    EventQueue& events,
+    const std::optional<ShelfAppearance>& shelf)
 {
-    SessionProvider provider(settings, chat_preview);
+    SessionProvider provider(settings);
     std::expected<PtyWriter, IoError> pty_input = PtyWriter::start(session.master());
     if (!pty_input)
     {
@@ -207,15 +197,17 @@ std::expected<bool, std::string> relay(
     {
         return std::unexpected(stop.error().message);
     }
-    EventQueue events(kEventCapacity);
     // The token now lives only in the core, inside `LineAccess`'s requests.
     Core core(std::move(*pty_input), STDOUT_FILENO, std::move(token), readline::LineAccess(pipe));
-    // Chat's questions are answered by the chosen provider, on the core's worker. Its replies
-    // come back through the same queue as everything else.
+    // The AI shortcut's requests are answered by the chosen provider, on the core's workers. Its replies come back
+    // through the same queue as everything else.
     if (const ai::Provider* chosen = provider.get())
     {
         core.set_assistant(Assistant{.provider = chosen, .replies = events});
     }
+    core.set_ai_shortcut(settings.ai_shortcut);
+    core.set_command_insert_delay(settings.command_insert_delay);
+    core.set_charset(dialog_charset());
     core.set_model_session(
         ModelSession{
             .settings = settings,
@@ -228,6 +220,29 @@ std::expected<bool, std::string> relay(
             .events = events,
             .charset = dialog_charset(),
         });
+    // The platform facts, read once for the session (FP-4). Set before the core runs, so
+    // Bash's version report, which reaches the core through the event queue, completes it.
+    core.set_machine_fingerprint(ai::MachineFingerprint(collect_platform_facts()));
+    // The session's in-memory history (D-44). Without it the shell works as before: nothing is
+    // recorded (SH-9).
+    if (std::expected<SessionHistory, std::string> history = SessionHistory::open(); history)
+    {
+        core.set_session_history(std::move(*history));
+    }
+    core.set_pty_resize(
+        [&session](WindowSize size)
+        {
+            session.resize(size);
+        });
+    if (shelf)
+    {
+        core.enable_shelf(
+            *shelf, ShelfOptions{
+                        .focus_shortcut = settings.focus_shortcut,
+                        .dismiss_key = settings.shelf_dismiss_key,
+                        .rows = settings.shelf_height});
+    }
+    core.set_conversation_limit(settings.conversation_limit);
     const ProviderShutdown provider_shutdown(provider);
 
     std::jthread keyboard;
@@ -261,10 +276,6 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
     {
         return std::unexpected(to_string(version.error()));
     }
-
-    // The Chat preview is opt-in: only `BEN_CHAT_PREVIEW=1` asks bash to bind its key and
-    // gives Chat a provider.
-    const bool chat_preview = chat_preview_requested();
 
     std::expected<WindowSize, IoError> size = terminal_size();
     if (!size)
@@ -305,7 +316,12 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
         return std::unexpected(token_file.error().message);
     }
 
-    const ChildCommand command = bash_command(*script, *pipe, *token_file, settings, chat_preview);
+    // A dumb terminal cannot show the AI shelf. Whether another can is found at the first
+    // prompt (SHF-14).
+    const char* terminal = std::getenv("TERM");
+    const bool shelf =
+        terminal != nullptr && !std::string_view(terminal).empty() && std::string_view(terminal) != "dumb";
+    const ChildCommand command = bash_command(*script, *pipe, *token_file, settings, shelf);
     // Declared after the session directory, so bash is stopped before the directory is
     // removed.
     std::expected<ShellSession, std::string> session = ShellSession::spawn(*size, command);
@@ -323,8 +339,20 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
     }
     std::optional<RawModeGuard> raw_mode(std::move(*enabled));
 
+    if (shelf)
+    {
+        install_terminal_reset(STDOUT_FILENO);
+    }
+    // Declared before the watcher, which posts to it until it is destroyed.
+    EventQueue events(kEventCapacity);
     std::optional<SignalWatcher> signals;
-    if (std::expected<SignalWatcher, IoError> watcher = SignalWatcher::start(*session); watcher)
+    if (std::expected<SignalWatcher, IoError> watcher = SignalWatcher::start(
+            *session,
+            [&events]
+            {
+                events.push(event::Resized{});
+            });
+        watcher)
     {
         signals.emplace(std::move(*watcher));
     }
@@ -333,8 +361,10 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
         std::cerr << "ben: window resizing is unavailable: " << watcher.error().message << std::endl;
     }
 
-    std::expected<bool, std::string> at_line_start =
-        relay(*session, std::move(*token), *pipe, settings, editing, chat_preview);
+    std::expected<bool, std::string> at_line_start = relay(
+        *session, std::move(*token), *pipe, settings, editing, events,
+        shelf ? std::optional(ShelfAppearance{.colors = separator_colors(settings.shelf_focus_color, command)})
+              : std::nullopt);
     if (!at_line_start)
     {
         return std::unexpected(at_line_start.error());

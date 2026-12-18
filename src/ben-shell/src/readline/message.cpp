@@ -51,6 +51,95 @@ std::optional<char> decode_pair(char first, char second)
 // The bytes that `hex` encodes, two characters each, if they are valid UTF-8.
 std::optional<std::string> decode_hex(std::string_view hex)
 {
+    std::optional<std::string> bytes = decode_hex_bytes(hex);
+    if (!bytes || !ben::ai::is_valid_utf8(*bytes))
+    {
+        return std::nullopt;
+    }
+    return bytes;
+}
+
+std::optional<PlacementResult> parse_placement_result(std::string_view text)
+{
+    if (text == "placed")
+    {
+        return PlacementResult::Placed;
+    }
+    if (text == "used")
+    {
+        return PlacementResult::Used;
+    }
+    if (text == "invalid")
+    {
+        return PlacementResult::Invalid;
+    }
+    if (text == "expired")
+    {
+        return PlacementResult::Expired;
+    }
+    if (text == "typing")
+    {
+        return PlacementResult::Typing;
+    }
+    if (text == "changed")
+    {
+        return PlacementResult::Changed;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+std::optional<std::string_view> take_field(std::string_view& rest, std::string_view key)
+{
+    if (!rest.starts_with(key) || rest.size() == key.size() || rest[key.size()] != '=')
+    {
+        return std::nullopt;
+    }
+    rest.remove_prefix(key.size() + 1);
+    const std::size_t end = rest.find(';');
+    const std::string_view value = rest.substr(0, end);
+    rest.remove_prefix(end == std::string_view::npos ? rest.size() : end + 1);
+    return value;
+}
+
+std::optional<PlacementMessage> parse_placement_message(const AuthenticatedPayload& payload)
+{
+    constexpr std::string_view kPlacement = "placement;";
+    std::string_view rest = payload.fields();
+    if (!rest.starts_with(kPlacement))
+    {
+        return std::nullopt;
+    }
+    rest.remove_prefix(kPlacement.size());
+    const std::optional<std::string_view> request = take_field(rest, "request");
+    const std::optional<std::string_view> outcome = take_field(rest, "outcome");
+    const std::optional<std::string_view> mode = take_field(rest, "mode");
+    const std::optional<std::string_view> line = take_field(rest, "line");
+    const std::optional<std::string_view> point = take_field(rest, "point");
+    if (!request || !outcome || !mode || !line || !point || !rest.empty())
+    {
+        return std::nullopt;
+    }
+    const std::optional<std::uint64_t> request_number = parse_decimal(*request);
+    const std::optional<PlacementResult> result = parse_placement_result(*outcome);
+    std::optional<std::string> bytes = decode_hex_bytes(*line);
+    const std::optional<std::uint64_t> cursor = parse_decimal(*point);
+    if (!request_number || !result || !bytes || !cursor || (*mode != "emacs" && *mode != "vi"))
+    {
+        return std::nullopt;
+    }
+    return PlacementMessage{
+        .request = *request_number,
+        .result = *result,
+        .mode = *mode == "vi" ? EditingMode::Vi : EditingMode::Emacs,
+        .line = std::move(*bytes),
+        .cursor = static_cast<std::size_t>(*cursor),
+    };
+}
+
+std::optional<std::string> decode_hex_bytes(std::string_view hex)
+{
     if (hex.size() % 2 != 0)
     {
         return std::nullopt;
@@ -66,14 +155,8 @@ std::optional<std::string> decode_hex(std::string_view hex)
         }
         bytes.push_back(*byte);
     }
-    if (!ben::ai::is_valid_utf8(bytes))
-    {
-        return std::nullopt;
-    }
     return bytes;
 }
-
-} // namespace
 
 std::optional<std::uint64_t> parse_decimal(std::string_view text)
 {
@@ -141,6 +224,17 @@ std::optional<BashLineMessage> parse_bash_line_message(const AuthenticatedPayloa
         .line = std::move(*line),
         .cursor = static_cast<std::size_t>(*cursor),
     };
+}
+
+std::optional<std::string> parse_bash_version_message(const AuthenticatedPayload& payload)
+{
+    constexpr std::string_view kVersion = "version=";
+    const std::string_view fields = payload.fields();
+    if (!fields.starts_with(kVersion) || fields.size() == kVersion.size())
+    {
+        return std::nullopt;
+    }
+    return std::string(fields.substr(kVersion.size()));
 }
 
 } // namespace ben::shell::readline

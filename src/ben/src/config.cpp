@@ -16,6 +16,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <limits>
+#include <sstream>
 #include <utility>
 #include <vector>
 
@@ -63,15 +65,15 @@ private:
     int descriptor_;
 };
 
-// The whole file, or an empty text if it does not exist.
-std::expected<std::string, std::error_code> read_file(const std::filesystem::path& path)
+// The whole file, or nothing if it does not exist.
+std::expected<std::optional<std::string>, std::error_code> read_file(const std::filesystem::path& path)
 {
     Descriptor file(::open(path.c_str(), O_RDONLY | O_CLOEXEC));
     if (file.get() < 0)
     {
         if (errno == ENOENT)
         {
-            return std::string();
+            return std::nullopt;
         }
         return std::unexpected(last_error());
     }
@@ -169,6 +171,15 @@ std::size_t byte_offset(std::string_view text, const std::vector<std::size_t>& s
 // The name of the table of display settings, and of its one setting.
 constexpr std::string_view kAppearanceTable = "appearance";
 constexpr std::string_view kHintColorKey = "hint_color";
+constexpr std::string_view kShelfFocusColorKey = "shelf_focus_color";
+
+// The AI shelf's settings, which `ben set` does not write.
+constexpr std::string_view kFocusShortcutKey = "focus-shortcut";
+constexpr std::string_view kShelfDismissKey = "shelf-dismiss-key";
+constexpr std::string_view kShelfHeightKey = "shelf-height";
+constexpr std::string_view kConversationLimitKey = "conversation-limit";
+// The other setting `ben set` does not write.
+constexpr std::string_view kCommandInsertDelayKey = "command-insert-delay-ms";
 
 // The value of a hexadecimal digit, if it is one.
 std::optional<std::uint8_t> hex_digit(char digit)
@@ -210,33 +221,41 @@ std::optional<ben::shell::Rgb> parse_hex_color(std::string_view text)
     return ben::shell::Rgb{.red = channels[0], .green = channels[1], .blue = channels[2]};
 }
 
-// The `[appearance]` table: only `hint_color`, a quoted `#RRGGBB`.
-std::expected<std::optional<ben::shell::Rgb>, std::string> parse_appearance(const toml::node& node)
+// The colours `[appearance]` may set.
+struct Appearance
+{
+    std::optional<ben::shell::Rgb> hint_color{};
+    std::optional<ben::shell::Rgb> shelf_focus_color{};
+};
+
+// The `[appearance]` table: `hint_color` and `shelf_focus_color`, each a quoted `#RRGGBB`.
+std::expected<Appearance, std::string> parse_appearance(const toml::node& node)
 {
     const toml::table* table = node.as_table();
     if (table == nullptr)
     {
         return std::unexpected(std::format("`{}` must be a table", kAppearanceTable));
     }
-    std::optional<ben::shell::Rgb> hint_color;
+    Appearance appearance;
     for (auto&& [key, value] : *table)
     {
-        if (key.str() != kHintColorKey)
+        if (key.str() != kHintColorKey && key.str() != kShelfFocusColorKey)
         {
             return std::unexpected(
                 std::format(
-                    "unknown setting `{}.{}`. Settings in [{}]: {}", kAppearanceTable, key.str(), kAppearanceTable,
-                    kHintColorKey));
+                    "unknown setting `{}.{}`. Settings in [{}]: {}, {}", kAppearanceTable, key.str(), kAppearanceTable,
+                    kHintColorKey, kShelfFocusColorKey));
         }
         const toml::value<std::string>* text = value.as_string();
-        hint_color = text == nullptr ? std::nullopt : parse_hex_color(text->get());
-        if (!hint_color)
+        const std::optional<ben::shell::Rgb> color = text == nullptr ? std::nullopt : parse_hex_color(text->get());
+        if (!color)
         {
             return std::unexpected(
-                std::format("`{}.{}` must be a quoted colour such as \"#788A9B\"", kAppearanceTable, kHintColorKey));
+                std::format("`{}.{}` must be a quoted colour such as \"#788A9B\"", kAppearanceTable, key.str()));
         }
+        (key.str() == kHintColorKey ? appearance.hint_color : appearance.shelf_focus_color) = color;
     }
-    return hint_color;
+    return appearance;
 }
 
 } // namespace
@@ -249,6 +268,8 @@ std::string_view name(Property property)
             return "provider";
         case Property::DefaultModel:
             return "default-model";
+        case Property::AiShortcut:
+            return "ai-shortcut";
     }
     std::unreachable();
 }
@@ -281,8 +302,34 @@ std::expected<void, std::string> check(Property property, std::string_view value
                 return {};
             }
             return std::unexpected("`default-model` may hold only letters, digits, `-`, `.` and `_`");
+        case Property::AiShortcut:
+            if (ben::shell::ai_shortcut_from_name(value))
+            {
+                return {};
+            }
+            return std::unexpected(std::format("`ai-shortcut` must be one of: {}", ben::shell::ai_shortcut_names()));
     }
     std::unreachable();
+}
+
+std::optional<std::string> normalized(Property property, std::string_view value)
+{
+    if (!check(property, value))
+    {
+        return std::nullopt;
+    }
+    if (property != Property::AiShortcut)
+    {
+        return std::string(value);
+    }
+    std::ostringstream text;
+    text << *ben::shell::ai_shortcut_from_name(value);
+    return text.str();
+}
+
+std::optional<ben::shell::AiShortcut> ai_shortcut_from(std::string_view value)
+{
+    return ben::shell::ai_shortcut_from_name(value);
 }
 
 std::string property_names()
@@ -370,20 +417,44 @@ std::expected<std::filesystem::path, ConfigError> default_config_path()
 
 std::expected<ConfigFile, ConfigError> ConfigFile::load(const std::filesystem::path& path)
 {
-    std::expected<std::string, std::error_code> text = read_file(path);
+    return read(path, std::nullopt);
+}
+
+std::expected<ConfigFile, ConfigError> ConfigFile::load_to_replace(const std::filesystem::path& path, Property property)
+{
+    return read(path, property);
+}
+
+std::expected<ConfigFile, ConfigError> ConfigFile::read(
+    const std::filesystem::path& path,
+    std::optional<Property> replacing)
+{
+    std::expected<std::optional<std::string>, std::error_code> text = read_file(path);
     if (!text)
     {
         return std::unexpected(config_error::Io{.path = path, .error = text.error()});
     }
+    if (!*text)
+    {
+        return parse(path, std::string());
+    }
     // Checked before TOML: a file that is not UTF-8 is a read error, not a syntax error.
-    if (!ben::ai::is_valid_utf8(*text))
+    if (!ben::ai::is_valid_utf8(**text))
     {
         return std::unexpected(config_error::Encoding{.path = path});
     }
-    return parse(path, std::move(*text));
+    std::expected<ConfigFile, ConfigError> file = parse(path, std::move(**text), replacing);
+    if (file)
+    {
+        file->exists_ = true;
+    }
+    return file;
 }
 
-std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::path& path, std::string text)
+std::expected<ConfigFile, ConfigError> ConfigFile::parse(
+    const std::filesystem::path& path,
+    std::string text,
+    std::optional<Property> replacing)
 {
     toml::parse_result result = toml::parse(text, path.string());
     if (!result)
@@ -424,6 +495,10 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::
     };
     ConfigFile file;
     const std::vector<std::size_t> starts = line_starts(text);
+    const auto end_of = [&text, &starts](const toml::node& node)
+    {
+        return byte_offset(text, starts, node.source().end);
+    };
     for (const Entry& entry : entries)
     {
         if (entry.key == "api-key")
@@ -434,12 +509,80 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::
         // top-level setting is never put after it.
         if (entry.key == kAppearanceTable)
         {
-            std::expected<std::optional<ben::shell::Rgb>, std::string> appearance = parse_appearance(*entry.node);
+            std::expected<Appearance, std::string> appearance = parse_appearance(*entry.node);
             if (!appearance)
             {
                 return invalid(std::move(appearance.error()));
             }
-            file.hint_color_ = *appearance;
+            file.hint_color_ = appearance->hint_color;
+            file.shelf_focus_color_ = appearance->shelf_focus_color;
+            continue;
+        }
+        if (entry.key == kFocusShortcutKey)
+        {
+            const toml::value<std::string>* value = entry.node->as_string();
+            const std::optional<ben::shell::AiShortcut> shortcut =
+                value == nullptr ? std::nullopt : ben::shell::ai_shortcut_from_name(value->get());
+            if (!shortcut || !ben::shell::is_focus_shortcut(*shortcut))
+            {
+                return invalid(std::format("`{}` must be one of: F2, F3, F4, F7, F8, F9, Ctrl+^", entry.key));
+            }
+            file.focus_shortcut_ = shortcut;
+            file.unsettable_end_ = std::max(file.unsettable_end_, end_of(*entry.node));
+            continue;
+        }
+        if (entry.key == kShelfDismissKey)
+        {
+            const toml::value<std::string>* value = entry.node->as_string();
+            if (value == nullptr || value->get().size() != 1 || value->get().front() < 'a' ||
+                value->get().front() > 'z')
+            {
+                return invalid(std::format("`{}` must be one lowercase letter, \"a\" to \"z\"", entry.key));
+            }
+            file.shelf_dismiss_key_ = value->get().front();
+            file.unsettable_end_ = std::max(file.unsettable_end_, end_of(*entry.node));
+            continue;
+        }
+        if (entry.key == kShelfHeightKey)
+        {
+            const toml::value<std::int64_t>* value = entry.node->as_integer();
+            if (value == nullptr || value->get() < ben::shell::kMinShelfRows ||
+                value->get() > std::numeric_limits<std::uint16_t>::max())
+            {
+                return invalid(
+                    std::format(
+                        "`{}` must be a whole number of rows, at least {}", entry.key, ben::shell::kMinShelfRows));
+            }
+            file.shelf_height_ = static_cast<std::uint16_t>(value->get());
+            file.unsettable_end_ = std::max(file.unsettable_end_, end_of(*entry.node));
+            continue;
+        }
+        if (entry.key == kConversationLimitKey)
+        {
+            const toml::value<std::int64_t>* value = entry.node->as_integer();
+            if (value == nullptr || value->get() < 1 ||
+                value->get() > static_cast<std::int64_t>(ben::shell::kMaxConversationLimit))
+            {
+                return invalid(
+                    std::format(
+                        "`{}` must be a whole number from 1 to {}", entry.key, ben::shell::kMaxConversationLimit));
+            }
+            file.conversation_limit_ = static_cast<std::size_t>(value->get());
+            file.unsettable_end_ = std::max(file.unsettable_end_, end_of(*entry.node));
+            continue;
+        }
+        if (entry.key == kCommandInsertDelayKey)
+        {
+            const toml::value<std::int64_t>* value = entry.node->as_integer();
+            if (value == nullptr || value->get() < 0 || value->get() > ben::shell::kMaxCommandInsertDelay.count())
+            {
+                return invalid(
+                    std::format(
+                        "`{}` must be a whole number of milliseconds from 0 to {}", entry.key,
+                        ben::shell::kMaxCommandInsertDelay.count()));
+            }
+            file.command_insert_delay_ = std::chrono::milliseconds(value->get());
+            file.unsettable_end_ = std::max(file.unsettable_end_, end_of(*entry.node));
             continue;
         }
         const std::optional<Property> property = property_from_name(entry.key);
@@ -447,20 +590,43 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::
         {
             return invalid(std::format("unknown setting `{}`. Settings: {}", entry.key, property_names()));
         }
+        const std::size_t begin = byte_offset(text, starts, entry.node->source().begin);
+        const std::size_t end = byte_offset(text, starts, entry.node->source().end);
         const toml::value<std::string>* value = entry.node->as_string();
-        if (value == nullptr)
+        std::expected<void, std::string> valid =
+            value == nullptr ? std::unexpected(std::format("`{}` must be a quoted string", entry.key))
+                             : check(*property, value->get());
+        if (!valid && property == replacing && entry.node->is_value())
         {
-            return invalid(std::format("`{}` must be a quoted string", entry.key));
+            // About to be replaced: kept, as written, so `set` can put the new value there.
+            // Only a single value, such as a string or a number: a table or an array spans
+            // more than the text a new value would replace.
+            file.settings_.at(std::to_underlying(*property)) =
+                Setting{.value = text.substr(begin, end - begin), .begin = begin, .end = end, .valid = false};
+            continue;
         }
-        if (auto valid = check(*property, value->get()); !valid)
+        if (!valid)
         {
-            return invalid(valid.error());
+            // The launch refuses the file; `set` is how the value is repaired.
+            return invalid(std::format("{}. Run `ben set {}` to replace it", valid.error(), entry.key));
         }
         file.settings_.at(std::to_underlying(*property)) = Setting{
-            .value = value->get(),
-            .begin = byte_offset(text, starts, value->source().begin),
-            .end = byte_offset(text, starts, value->source().end),
+            .value = *normalized(*property, value->get()),
+            .begin = begin,
+            .end = end,
         };
+    }
+    // A focus shortcut the file names must not be the AI shortcut. The default may meet it:
+    // the shelf is then unavailable, and Bash's setup says so.
+    const std::optional<Setting>& ai = file.settings_.at(std::to_underlying(Property::AiShortcut));
+    if (file.focus_shortcut_ && replacing != Property::AiShortcut && ai && ai->valid &&
+        ben::shell::ai_shortcut_from_name(ai->value) == file.focus_shortcut_)
+    {
+        return invalid(
+            std::format(
+                "`{}` and `ai-shortcut` are both {}, and must differ. Change `{}` in the file, or run `ben set "
+                "ai-shortcut`",
+                kFocusShortcutKey, ai->value, kFocusShortcutKey));
     }
     file.path_ = path;
     file.text_ = std::move(text);
@@ -470,7 +636,17 @@ std::expected<ConfigFile, ConfigError> ConfigFile::parse(const std::filesystem::
 std::optional<std::string_view> ConfigFile::get(Property property) const
 {
     const std::optional<Setting>& setting = settings_.at(std::to_underlying(property));
-    if (!setting)
+    if (!setting || !setting->valid)
+    {
+        return std::nullopt;
+    }
+    return setting->value;
+}
+
+std::optional<std::string_view> ConfigFile::invalid_value(Property property) const
+{
+    const std::optional<Setting>& setting = settings_.at(std::to_underlying(property));
+    if (!setting || setting->valid)
     {
         return std::nullopt;
     }
@@ -484,16 +660,26 @@ std::expected<void, ConfigError> ConfigFile::set(Property property, std::string_
         return std::unexpected(config_error::Value{.message = valid.error()});
     }
     // Checked again as a whole file, so a save can never write one that will not load.
-    std::expected<ConfigFile, ConfigError> updated = parse(path_, edited(property, value));
+    std::expected<ConfigFile, ConfigError> updated = parse(path_, edited(property, *normalized(property, value)));
     if (!updated)
     {
         return std::unexpected(updated.error());
+    }
+    // A new file always names the AI shortcut (D-39).
+    if (!exists_ && !updated->get(Property::AiShortcut))
+    {
+        updated = parse(path_, updated->edited(Property::AiShortcut, kDefaultAiShortcut));
+        if (!updated)
+        {
+            return std::unexpected(updated.error());
+        }
     }
     if (auto saved = save(updated->text_); !saved)
     {
         return saved;
     }
     *this = std::move(*updated);
+    exists_ = true;
     return {};
 }
 
@@ -508,21 +694,29 @@ std::string ConfigFile::edited(Property property, std::string_view value) const
     // A save ends that line with a newline if the file did not.
     std::string text = text_;
     std::size_t after_last = text.starts_with(kByteOrderMark) ? kByteOrderMark.size() : 0;
-    for (const std::optional<Setting>& setting : settings_)
+    const auto after_line_of = [&text, &after_last](std::size_t end)
     {
-        if (setting && setting->end > after_last)
+        if (end > after_last)
         {
-            const std::size_t newline = text.find('\n', setting->end);
+            const std::size_t newline = text.find('\n', end);
             after_last = newline == std::string::npos ? text.size() : newline + 1;
         }
+    };
+    for (const std::optional<Setting>& setting : settings_)
+    {
+        if (setting)
+        {
+            after_line_of(setting->end);
+        }
     }
+    after_line_of(unsettable_end_);
     if (after_last == text.size() && after_last > 0 && !text.ends_with('\n') && !text.ends_with(kByteOrderMark))
     {
         text += line_ending;
         after_last = text.size();
     }
 
-    // Checked values hold only letters, digits and `-._`, so they need no escaping.
+    // Saved values hold only letters, digits and `-._+`, so they need no escaping.
     const std::string quoted = std::format("\"{}\"", value);
     if (const std::optional<Setting>& setting = settings_.at(std::to_underlying(property)))
     {

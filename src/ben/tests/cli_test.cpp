@@ -8,18 +8,27 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iterator>
+#include <numeric>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include "ben/fingerprint.hpp"
+#include "ben/shell/fingerprint.hpp"
+#include "ben/shell/run.hpp"
 #include "test_store.hpp"
 
 extern char** environ;
@@ -124,6 +133,7 @@ TEST(Cli, EachInvocationIsRecognizedAndAnythingElseIsRefused)
 {
     EXPECT_EQ(parsed({}), Command(command::Launch{}));
     EXPECT_EQ(parsed({"--help"}), Command(command::Help{}));
+    EXPECT_EQ(parsed({"fingerprint"}), Command(command::Fingerprint{}));
     EXPECT_EQ(parsed({"get", "provider"}), Command(command::Get{.property = Property::Provider}));
     EXPECT_EQ(
         parsed({"set", "default-model"}),
@@ -140,10 +150,13 @@ TEST(Cli, EachInvocationIsRecognizedAndAnythingElseIsRefused)
                         "`api-key` is not accepted on the "
                         "command line"));
     const std::vector<std::pair<std::vector<std::string>, std::string>> refused = {
-        {{"get", "colour"}, "unknown property `colour`. Properties: provider, default-model, api-key"},
-        {{"get"}, "a property is needed. Properties: provider, default-model, api-key"},
+        {{"get", "colour"}, "unknown property `colour`. Properties: provider, default-model, ai-shortcut, api-key"},
+        {{"get"}, "a property is needed. Properties: provider, default-model, ai-shortcut, api-key"},
         {{"set", "provider", "local", "extra"}, "unexpected arguments"},
         {{"--version"}, "unexpected arguments"},
+        {{"fingerprint", "extra"}, "unexpected arguments"},
+        {{"get", "fingerprint"},
+         "unknown property `fingerprint`. Properties: provider, default-model, ai-shortcut, api-key"},
     };
     for (const auto& [arguments, message] : refused)
     {
@@ -178,7 +191,7 @@ TEST(Cli, GetPrintsTheSavedValueOrNotSetAndSetAsksWhenNoValueIsGiven)
     EXPECT_EQ(std::get<1>(run(command::Get{.property = Property::Provider}, "")), "<Not Set>\n");
 }
 
-TEST(Cli, ALaunchNeedsTheKeyAndTheModelAndSaysHowToSetEachUp)
+TEST(Cli, ALaunchNeedsEveryRequiredSettingAndSaysHowToSetEachUp)
 {
     TestDir dir("launch");
     const fs::path path = dir.path() / kConfigFileName;
@@ -188,44 +201,70 @@ TEST(Cli, ALaunchNeedsTheKeyAndTheModelAndSaysHowToSetEachUp)
         return launch_settings(path, store);
     };
     const TestStore key = with_key("sk-ant-test");
+    const std::string anthropic = "provider = \"anthropic\"\n";
     const std::string model = "default-model = \"claude-haiku-5-5\"\n";
+    const std::string shortcut = "ai-shortcut = \"Ctrl+Space\"\n";
+    const std::string complete = anthropic + model + shortcut;
+    const std::string no_shortcut = missing_ai_shortcut(path);
     using Problems = std::vector<std::string>;
 
-    // Both missing: both setup commands, the key first.
-    EXPECT_EQ(check("", no_key()).error(), (Problems{std::string(kKeyNotSet), std::string(kModelNotSet)}));
-    EXPECT_EQ(check(model, no_key()).error(), Problems{std::string(kKeyNotSet)});
-    EXPECT_EQ(check("", key).error(), Problems{std::string(kModelNotSet)});
-    // An unreachable store has its own message, not "not set".
-    EXPECT_EQ(check(model, unreachable()).error(), Problems{"cannot use the OS credential store: no Secret Service"});
-    EXPECT_NE(check("default-model = [", key).error().at(0).find("is not valid TOML"), std::string::npos);
+    EXPECT_EQ(
+        no_shortcut, path.string() + ": the required setting `ai-shortcut` is missing.\n"
+                                     "Run `ben set ai-shortcut Ctrl+]` to add it.");
 
-    // Set up: Anthropic unless `local` is chosen.
-    auto settings = check(model, key);
+    // Each missing setting, in order. With no provider, the key's need is unknown, and the
+    // store is not read: Anthropic is never assumed (D-39).
+    EXPECT_EQ(
+        check("", no_key()).error(), (Problems{std::string(kProviderNotSet), std::string(kModelNotSet), no_shortcut}));
+    EXPECT_EQ(check(model + shortcut, unreachable()).error(), Problems{std::string(kProviderNotSet)});
+    EXPECT_EQ(check(anthropic + model + shortcut, no_key()).error(), Problems{std::string(kKeyNotSet)});
+    EXPECT_EQ(check(anthropic + shortcut, key).error(), Problems{std::string(kModelNotSet)});
+    EXPECT_EQ(check(anthropic + model, key).error(), Problems{no_shortcut});
+    // An unreachable store has its own message, not "not set".
+    EXPECT_EQ(
+        check(complete, unreachable()).error(), Problems{"cannot use the OS credential store: no Secret Service"});
+    EXPECT_NE(check("default-model = [", key).error().at(0).find("is not valid TOML"), std::string::npos);
+    // An invalid value is the file's error, which names the supported keys.
+    EXPECT_EQ(
+        check(anthropic + model + "ai-shortcut = \"Alt+Enter\"\n", key).error(),
+        Problems{
+            path.string() +
+            ": `ai-shortcut` must be one of: Ctrl+], Ctrl+Space, Ctrl+^, F2, F3, F4, F5, F6, F7, F8, F9. Run "
+            "`ben set ai-shortcut` to replace it"});
+
+    auto settings = check(complete, key);
     ASSERT_TRUE(settings);
     EXPECT_EQ(settings->provider, ben::shell::ChatProvider::Anthropic);
     EXPECT_EQ(settings->model, "claude-haiku-5-5");
     EXPECT_EQ(settings->api_key->secret(), "sk-ant-test");
-    EXPECT_EQ(check("provider = \"local\"\n" + model, key)->provider, ben::shell::ChatProvider::Local);
+    EXPECT_EQ(settings->ai_shortcut, ben::shell::AiShortcut::CtrlSpace);
+    EXPECT_EQ(check(anthropic + model + "ai-shortcut = \"f5\"\n", key)->ai_shortcut, ben::shell::AiShortcut::F5);
 
-    // The local stand-in needs no key, and does not read the store, but still needs the model.
+    // The local stand-in needs no key, and does not read the store, but still needs the
+    // model and the shortcut.
     const std::string local = "provider = \"local\"\n";
     for (const TestStore& store : {no_key(), unreachable(), key})
     {
-        auto local_settings = check(local + model, store);
+        auto local_settings = check(local + model + shortcut, store);
         ASSERT_TRUE(local_settings);
         EXPECT_EQ(local_settings->provider, ben::shell::ChatProvider::Local);
         EXPECT_EQ(local_settings->api_key, std::nullopt);
     }
-    EXPECT_EQ(check(local, no_key()).error(), Problems{std::string(kModelNotSet)});
+    EXPECT_EQ(check(local, no_key()).error(), (Problems{std::string(kModelNotSet), no_shortcut}));
 
-    // The prompt mark's colour: Ben's default, or the file's.
-    EXPECT_EQ(check(model, key)->hint_color, ben::shell::kDefaultHintColor);
+    // The prompt mark's colour, which is optional: Ben's default, or the file's.
+    EXPECT_EQ(check(complete, key)->hint_color, ben::shell::kDefaultHintColor);
     EXPECT_EQ(
-        check(model + "[appearance]\nhint_color = \"#102030\"\n", key)->hint_color,
+        check(complete + "[appearance]\nhint_color = \"#102030\"\n", key)->hint_color,
         (ben::shell::Rgb{.red = 0x10, .green = 0x20, .blue = 0x30}));
     EXPECT_NE(
-        check(model + "[appearance]\nhint_color = \"red\"\n", key).error().at(0).find("must be a quoted colour"),
+        check(complete + "[appearance]\nhint_color = \"red\"\n", key).error().at(0).find("must be a quoted colour"),
         std::string::npos);
+
+    // Reading the settings for a launch never writes the file.
+    write(path, model);
+    EXPECT_FALSE(launch_settings(path, key));
+    EXPECT_EQ(read(path), model);
 }
 
 TEST(Cli, TheApiKeyIsReportedOnlyAsSetOrNotAndSavedOnlyWhenTyped)
@@ -281,7 +320,9 @@ TEST(Cli, ArgumentsThatAreNotUtf8OrOutOfPlaceAreRefused)
     EXPECT_EQ(parsed({"-h"}), Command(command::Help{}));
     EXPECT_EQ(parsed({"get", "provider\xFF"}), std::unexpected("arguments must be valid UTF-8"));
     EXPECT_EQ(parsed({"set", "default-model", "claude\xC0\xAF"}), std::unexpected("arguments must be valid UTF-8"));
-    EXPECT_EQ(parsed({"set"}), std::unexpected("a property is needed. Properties: provider, default-model, api-key"));
+    EXPECT_EQ(
+        parsed({"set"}),
+        std::unexpected("a property is needed. Properties: provider, default-model, ai-shortcut, api-key"));
     for (const std::vector<std::string>& arguments : std::vector<std::vector<std::string>>{
              {"--help", "get"},
              {"get", "provider", "anthropic"},
@@ -297,7 +338,7 @@ TEST(Cli, ArgumentsThatAreNotUtf8OrOutOfPlaceAreRefused)
     // Property names are exact.
     EXPECT_EQ(
         parsed({"get", "Provider"}),
-        std::unexpected("unknown property `Provider`. Properties: provider, default-model, api-key"));
+        std::unexpected("unknown property `Provider`. Properties: provider, default-model, ai-shortcut, api-key"));
 }
 
 TEST(Cli, AKeyOnTheCommandLineIsNeverRepeated)
@@ -438,11 +479,21 @@ TEST(Cli, ABrokenSettingsFileIsReportedBeforeAnythingIsAsked)
     EXPECT_TRUE(unknown.str().starts_with(std::format("ben: {}: ", path.string()))) << unknown.str();
 }
 
+TEST(Cli, OnlyTheExactMarkerValueMeansBenIsInsideABenSession)
+{
+    EXPECT_TRUE(inside_ben_session("1"));
+    EXPECT_FALSE(inside_ben_session(std::nullopt));
+    for (std::string_view value : {"", "0", "true", "yes", " 1", "1 ", "11", "01", "1\n"})
+    {
+        EXPECT_FALSE(inside_ben_session(value)) << '"' << value << '"';
+    }
+}
+
 TEST(Cli, ALaunchThatIsSetUpStartsTheShellWithTheSettings)
 {
     TestDir dir("launch");
     const fs::path path = dir.path() / kConfigFileName;
-    write(path, "default-model = \"claude-haiku-5-5\"\n");
+    write(path, "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+Space\"\n");
 
     std::vector<std::string> started;
     const ShellStarter shell = [&started](const ben::shell::ChatSettings& settings) -> std::expected<void, std::string>
@@ -469,7 +520,9 @@ TEST(Cli, ALaunchThatIsSetUpStartsTheShellWithTheSettings)
     std::ostringstream problems;
     fs::remove(path);
     EXPECT_EQ(launch(path, no_key(), shell, problems), kExitError);
-    EXPECT_EQ(problems.str(), std::format("ben: {}\nben: {}\n", kKeyNotSet, kModelNotSet));
+    EXPECT_EQ(
+        problems.str(),
+        std::format("ben: {}\nben: {}\nben: {}\n", kProviderNotSet, kModelNotSet, missing_ai_shortcut(path)));
 
     std::ostringstream no_home;
     EXPECT_EQ(
@@ -518,7 +571,7 @@ bool is_inside(const fs::path& path, const fs::path& directory)
 }
 
 // Why `ben` must not run with these arguments, this `HOME` and this `XDG_CONFIG_HOME`, if it
-// must not. Only `get` and `--help` never change anything; every other command, including a
+// must not. Only `get`, `fingerprint` and `--help` never change anything; every other command, including a
 // launch, must have a home directory inside the test's own directory, and a configuration
 // directory there too when one is given.
 std::optional<std::string> isolation_problem(
@@ -527,8 +580,8 @@ std::optional<std::string> isolation_problem(
     const std::optional<std::string>& home,
     const std::optional<std::string>& config_home = std::nullopt)
 {
-    const bool reads_only =
-        !arguments.empty() && (arguments[0] == "get" || arguments[0] == "--help" || arguments[0] == "-h");
+    const bool reads_only = !arguments.empty() && (arguments[0] == "get" || arguments[0] == "fingerprint" ||
+                                                   arguments[0] == "--help" || arguments[0] == "-h");
     if (reads_only)
     {
         return std::nullopt;
@@ -561,7 +614,8 @@ BenRun run_ben(
     const fs::path& dir,
     std::optional<std::string> home,
     std::string_view input = "",
-    std::optional<std::string> config_home = std::nullopt)
+    std::optional<std::string> config_home = std::nullopt,
+    const std::vector<std::string>& extra_environment = {})
 {
     // Checked before anything runs: a failure here means the test itself is wrong.
     if (std::optional<std::string> problem = isolation_problem(arguments, dir, home, config_home))
@@ -576,8 +630,9 @@ BenRun run_ben(
     for (char** variable = environ; *variable != nullptr; ++variable)
     {
         std::string_view entry(*variable);
+        // The nested-session marker too, so the tests behave the same when run inside Ben.
         if (!entry.starts_with("HOME=") && !entry.starts_with("XDG_CONFIG_HOME=") &&
-            !entry.starts_with("DBUS_SESSION_BUS_ADDRESS="))
+            !entry.starts_with("DBUS_SESSION_BUS_ADDRESS=") && !entry.starts_with("__BEN_SHELL_ACTIVE_SESSION__="))
         {
             environment_text.emplace_back(entry);
         }
@@ -591,6 +646,7 @@ BenRun run_ben(
         environment_text.push_back("XDG_CONFIG_HOME=" + *config_home);
     }
     environment_text.emplace_back("DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/ben-test-bus");
+    environment_text.insert(environment_text.end(), extra_environment.begin(), extra_environment.end());
 
     // Everything the child needs is made before `fork`.
     auto pointers = [](std::vector<std::string>& texts)
@@ -691,6 +747,27 @@ TEST(BenExecutable, HelpIsPrintedWithoutReadingTheSettings)
     }
 }
 
+TEST(BenExecutable, FingerprintPrintsTheSystemBlockWithoutReadingTheSettings)
+{
+    TestDir dir("exe-fingerprint");
+    // A broken settings file is never read for the fingerprint.
+    write(settings_in(dir.path()), "default-model = [\n");
+    const BenRun run = run_ben({"fingerprint"}, dir.path(), dir.path().string());
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(run.errors, "");
+
+    // Exactly the block a request would send: this machine's facts through the same formatter.
+    const std::string expected =
+        ben::ai::format_fingerprint(ben::ai::MachineFingerprint(ben::shell::collect_platform_facts()));
+    EXPECT_EQ(run.output, expected);
+    // No Bash is running, so its version is unknown; no other Bash is started to ask.
+    EXPECT_TRUE(run.output.ends_with("\nBash: unknown\n")) << run.output;
+    EXPECT_TRUE(run.output.starts_with("System:\nOS: ")) << run.output;
+    EXPECT_EQ(std::ranges::count(run.output, '\n'), 6);
+    // The settings file is left as it was.
+    EXPECT_EQ(read(settings_in(dir.path())), "default-model = [\n");
+}
+
 TEST(BenExecutable, ArgumentErrorsExitWithTheUsageStatus)
 {
     TestDir dir("exe-usage");
@@ -702,8 +779,9 @@ TEST(BenExecutable, ArgumentErrorsExitWithTheUsageStatus)
     run = run_ben({"get", "colour"}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitUsage);
     EXPECT_EQ(
-        run.errors, "ben: unknown property `colour`. Properties: provider, default-model, api-key. Run `ben "
-                    "--help` for usage.\n");
+        run.errors,
+        "ben: unknown property `colour`. Properties: provider, default-model, ai-shortcut, api-key. Run `ben "
+        "--help` for usage.\n");
 
     run = run_ben({"get", "\xFF"}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitUsage);
@@ -727,7 +805,7 @@ TEST(BenExecutable, GetAndSetUseTheSettingsFileInTheXdgConfigDirectory)
     EXPECT_EQ(run.status, 0) << run.errors;
     const fs::path path = config_home / kConfigDirectoryName / kConfigFileName;
     EXPECT_EQ(run.output, std::format("Saved provider in {}.\n", path.string()));
-    EXPECT_EQ(read(path), "provider = \"local\"\n");
+    EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"Ctrl+]\"\n");
     EXPECT_FALSE(fs::exists(home));
     EXPECT_EQ(run_ben({"get", "provider"}, dir.path(), home, "", config_home.string()).output, "local\n");
     // Without it, the file under the home directory, which does not exist.
@@ -748,8 +826,36 @@ TEST(BenExecutable, GetAndSetUseTheSettingsFileInTheHomeDirectory)
     run = run_ben({"set", "provider"}, dir.path(), home, "local\n");
     EXPECT_EQ(run.status, 0);
     EXPECT_EQ(run.output, std::format("provider: Saved provider in {}.\n", (settings_in(dir.path())).string()));
-    EXPECT_EQ(read(settings_in(dir.path())), "default-model = \"claude-haiku-5-5\"\nprovider = \"local\"\n");
+    // The new file got the default shortcut with its first setting.
+    EXPECT_EQ(
+        read(settings_in(dir.path())),
+        "default-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+]\"\nprovider = \"local\"\n");
     EXPECT_EQ(run_ben({"get", "default-model"}, dir.path(), home).output, "claude-haiku-5-5\n");
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "Ctrl+]\n");
+    run = run_ben({"set", "ai-shortcut", "ctrl + SPACE"}, dir.path(), home);
+    EXPECT_EQ(run.status, 0) << run.errors;
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "Ctrl+Space\n");
+    run = run_ben({"set", "ai-shortcut", "f9"}, dir.path(), home);
+    EXPECT_EQ(run.status, 0) << run.errors;
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "F9\n");
+    // A value outside the list is refused, and the file keeps the last one.
+    for (const char* value : {"Alt+Enter", "F1", "F10", "Ctrl+_"})
+    {
+        run = run_ben({"set", "ai-shortcut", value}, dir.path(), home);
+        EXPECT_EQ(run.status, kExitError) << value;
+        EXPECT_EQ(
+            run.errors,
+            "ben: `ai-shortcut` must be one of: Ctrl+], Ctrl+Space, Ctrl+^, F2, F3, F4, F5, F6, F7, F8, F9\n")
+            << value;
+    }
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "F9\n");
+    // Without a terminal, `set` without a value reads one, which is checked the same way.
+    run = run_ben({"set", "ai-shortcut"}, dir.path(), home, "f3\n");
+    EXPECT_EQ(run.status, 0) << run.errors;
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "F3\n");
+    run = run_ben({"set", "ai-shortcut"}, dir.path(), home, "Alt+Enter\n");
+    EXPECT_EQ(run.status, kExitError);
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), home).output, "F3\n");
 
     // An invalid value or file: the settings error status, and the file is kept.
     run = run_ben({"set", "default-model", "claude haiku"}, dir.path(), home);
@@ -800,15 +906,1224 @@ TEST(BenExecutable, ALaunchReportsEachMissingSettingAndExitsWithAnError)
     BenRun run = run_ben({}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitError);
     EXPECT_EQ(run.output, "");
-    // The store is unreachable here, so its error comes first, then the missing model.
+    // No file: every required setting is named, and the store is not read, since no
+    // provider says a key is needed.
+    EXPECT_EQ(
+        run.errors, std::format(
+                        "ben: {}\nben: {}\nben: {}\n", kProviderNotSet, kModelNotSet,
+                        missing_ai_shortcut(settings_in(dir.path()))));
+    EXPECT_FALSE(fs::exists(settings_in(dir.path())));
+
+    // An existing file without the shortcut: reported with the approved two lines, and the
+    // file is never changed. The store is unreachable here, so its error comes first.
+    const std::string old = "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n";
+    write(settings_in(dir.path()), old);
+    run = run_ben({}, dir.path(), dir.path().string());
+    EXPECT_EQ(run.status, kExitError);
     EXPECT_TRUE(run.errors.starts_with("ben: cannot use the OS credential store: ")) << run.errors;
-    EXPECT_TRUE(run.errors.ends_with(std::format("\nben: {}\n", kModelNotSet))) << run.errors;
+    EXPECT_TRUE(run.errors.ends_with(
+        std::format(
+            "\nben: {}: the required setting `ai-shortcut` is missing.\nRun `ben set ai-shortcut Ctrl+]` to "
+            "add it.\n",
+            settings_in(dir.path()).string())))
+        << run.errors;
+    EXPECT_EQ(read(settings_in(dir.path())), old);
+
+    // `--help`, `get`, `set` and `fingerprint` still work with the file incomplete.
+    EXPECT_EQ(run_ben({"--help"}, dir.path(), dir.path().string()).status, 0);
+    EXPECT_EQ(run_ben({"fingerprint"}, dir.path(), dir.path().string()).status, 0);
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), dir.path().string()).output, "<Not Set>\n");
+    EXPECT_EQ(run_ben({"set", "ai-shortcut", "Ctrl+Space"}, dir.path(), dir.path().string()).status, 0);
+    EXPECT_EQ(read(settings_in(dir.path())), old + "ai-shortcut = \"Ctrl+Space\"\n");
+
+    // An invalid shortcut is the file's error, before anything else is checked.
+    write(settings_in(dir.path()), old + "ai-shortcut = \"F1\"\n");
+    run = run_ben({}, dir.path(), dir.path().string());
+    EXPECT_EQ(run.status, kExitError);
+    EXPECT_EQ(
+        run.errors,
+        std::format(
+            "ben: {}: `ai-shortcut` must be one of: Ctrl+], Ctrl+Space, Ctrl+^, F2, F3, F4, F5, F6, F7, F8, F9. "
+            "Run `ben set ai-shortcut` to replace it\n",
+            settings_in(dir.path()).string()));
+
+    // The obsolete shortcut a file may hold from before the list changed (CFG-8): the launch
+    // refuses it, `set` with a value replaces it, and nothing else in the file changes.
+    const std::string obsolete = "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n";
+    write(settings_in(dir.path()), obsolete + "ai-shortcut = \"Alt+Enter\"\n");
+    EXPECT_EQ(run_ben({}, dir.path(), dir.path().string()).status, kExitError);
+    EXPECT_EQ(run_ben({"get", "ai-shortcut"}, dir.path(), dir.path().string()).status, kExitError);
+    // Another setting is not saved past it: the problem is not overlooked.
+    run = run_ben({"set", "provider", "local"}, dir.path(), dir.path().string());
+    EXPECT_EQ(run.status, kExitError);
+    EXPECT_NE(run.errors.find("Run `ben set ai-shortcut` to replace it"), std::string::npos) << run.errors;
+    EXPECT_EQ(read(settings_in(dir.path())), obsolete + "ai-shortcut = \"Alt+Enter\"\n");
+    run = run_ben({"set", "ai-shortcut", "Ctrl+]"}, dir.path(), dir.path().string());
+    EXPECT_EQ(run.status, 0) << run.errors;
+    EXPECT_EQ(read(settings_in(dir.path())), obsolete + "ai-shortcut = \"Ctrl+]\"\n");
+    // Without a terminal, the value `set` reads replaces it the same way.
+    write(settings_in(dir.path()), obsolete + "ai-shortcut = \"Alt+Enter\"\n");
+    run = run_ben({"set", "ai-shortcut"}, dir.path(), dir.path().string(), "F5\n");
+    EXPECT_EQ(run.status, 0) << run.errors;
+    EXPECT_EQ(read(settings_in(dir.path())), obsolete + "ai-shortcut = \"F5\"\n");
 
     write(settings_in(dir.path()), "default-model = [\n");
     run = run_ben({}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitError);
     EXPECT_TRUE(run.errors.starts_with(std::format("ben: {} is not valid TOML: ", (settings_in(dir.path())).string())))
         << run.errors;
+}
+
+// The marker as a shell Ben started sets it (SH-12).
+std::vector<std::string> marked(std::string_view value = "1")
+{
+    return {std::format("{}={}", ben::shell::kActiveSessionEnvVar, value)};
+}
+
+TEST(BenExecutable, ANestedLaunchIsRefusedBeforeAnythingIsRead)
+{
+    TestDir dir("exe-nested");
+    // A broken settings file would be reported if it were read.
+    write(settings_in(dir.path()), "default-model = [\n");
+    const BenRun run = run_ben({}, dir.path(), dir.path().string(), "", std::nullopt, marked());
+    EXPECT_EQ(run.status, kExitError);
+    EXPECT_EQ(run.output, "");
+    EXPECT_EQ(run.errors, "ben: Nested Ben sessions are not supported.\n");
+    EXPECT_EQ(read(settings_in(dir.path())), "default-model = [\n");
+    // Nothing was created in the home directory, such as a session or Setup's files.
+    EXPECT_EQ(std::distance(fs::directory_iterator(dir.path()), fs::directory_iterator()), 4)
+        << "only .config and the run's stdin, stdout and stderr";
+}
+
+TEST(BenExecutable, TheOtherCommandsWorkInsideABenSession)
+{
+    TestDir dir("exe-nested-commands");
+    const std::string home = dir.path().string();
+    BenRun run = run_ben({"--help"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(run.output, kHelp);
+    run = run_ben({"fingerprint"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_EQ(run.status, 0);
+    EXPECT_TRUE(run.output.starts_with("System:\n")) << run.output;
+    run = run_ben({"set", "provider", "local"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_EQ(run.status, 0) << run.errors;
+    run = run_ben({"set", "default-model"}, dir.path(), home, "claude-haiku-5-5\n", std::nullopt, marked());
+    EXPECT_EQ(run.status, 0) << run.errors;
+    run = run_ben({"get", "provider"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_EQ(run.status, 0);
+    EXPECT_EQ(run.output, "local\n");
+    // The store is unreachable here: its own error, not the nested-session one.
+    run = run_ben({"get", "api-key"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_TRUE(run.errors.starts_with("ben: cannot use the OS credential store: ")) << run.errors;
+    // A usage error is still a usage error.
+    run = run_ben({"--version"}, dir.path(), home, "", std::nullopt, marked());
+    EXPECT_EQ(run.status, kExitUsage);
+}
+
+TEST(BenExecutable, OnlyTheExactMarkerRefusesALaunch)
+{
+    TestDir dir("exe-not-nested");
+    // A terminal without the marker, as in another terminal, or with any other value: the
+    // launch goes on to check the settings, and reports the missing ones.
+    const std::string missing = std::format(
+        "ben: {}\nben: {}\nben: {}\n", kProviderNotSet, kModelNotSet, missing_ai_shortcut(settings_in(dir.path())));
+    for (const std::vector<std::string>& environment :
+         {std::vector<std::string>{}, marked(""), marked("0"), marked("true"), marked(" 1"), marked("1 "), marked("11"),
+          std::vector<std::string>{"__BEN_SHELL_ACTIVE_SESSION=1"}})
+    {
+        const BenRun run = run_ben({}, dir.path(), dir.path().string(), "", std::nullopt, environment);
+        EXPECT_EQ(run.status, kExitError);
+        EXPECT_EQ(run.errors, missing) << (environment.empty() ? "(unset)" : environment[0]);
+    }
+}
+
+// Plays the menus of `ben set ai-shortcut`: each call records what was shown and gives the
+// next of `results`.
+struct FakeMenus
+{
+    struct Shown
+    {
+        std::string title;
+        std::vector<std::string> labels;
+        std::size_t selected = 0;
+        EscapeLabel escape = EscapeLabel::Back;
+    };
+
+    std::vector<std::expected<MenuResult, std::string>> results;
+    std::vector<Shown> shown;
+
+    [[nodiscard]] MenuChooser chooser()
+    {
+        return [this](
+                   std::string_view title, const std::vector<std::string>& labels, std::size_t selected,
+                   EscapeLabel escape)
+        {
+            shown.push_back(
+                Shown{.title = std::string(title), .labels = labels, .selected = selected, .escape = escape});
+            if (shown.size() > results.size())
+            {
+                ADD_FAILURE() << "an unexpected menu: " << title;
+                return std::expected<MenuResult, std::string>(menu_result::Cancelled{});
+            }
+            return results.at(shown.size() - 1);
+        };
+    }
+};
+
+// The first menu's choices, and the full list with `current` marked.
+const std::vector<std::string> kFirstMenu = {"Use default (Ctrl+])", "Choose another shortcut..."};
+std::vector<std::string> shortcut_list(std::string_view current = {})
+{
+    std::vector<std::string> labels;
+    for (const ben::shell::AiShortcutKey& key : ben::shell::kAiShortcuts)
+    {
+        labels.push_back(key.name == current ? std::format("{} (current)", key.name) : std::string(key.name));
+    }
+    return labels;
+}
+
+TEST(ChooseAiShortcut, TheListIsTheSharedOneAndTheFirstMenuNamesTheDefault)
+{
+    EXPECT_EQ(use_default_shortcut_label(), kFirstMenu[0]);
+    EXPECT_EQ(kChooseAnotherShortcut, kFirstMenu[1]);
+    EXPECT_EQ(
+        shortcut_list(),
+        (std::vector<std::string>{"Ctrl+]", "Ctrl+Space", "Ctrl+^", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9"}));
+}
+
+TEST(ChooseAiShortcut, UseDefaultSavesCtrlRightBracket)
+{
+    const TestDir dir("choose-default");
+    const fs::path path = dir.path() / kConfigFileName;
+    write(path, "provider = \"local\"\nai-shortcut = \"F5\"\n");
+    FakeMenus menus{.results = {MenuResult(menu_result::Chosen{.index = 0})}, .shown = {}};
+    std::ostringstream output;
+    std::ostringstream errors;
+
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), 0);
+    ASSERT_EQ(menus.shown.size(), 1U);
+    EXPECT_EQ(menus.shown[0].title, "AI shortcut (currently F5)");
+    EXPECT_EQ(menus.shown[0].labels, kFirstMenu);
+    EXPECT_EQ(menus.shown[0].selected, 0U);
+    EXPECT_EQ(menus.shown[0].escape, EscapeLabel::Cancel) << "Esc leaves without saving";
+    EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"Ctrl+]\"\n");
+    EXPECT_EQ(
+        output.str(),
+        std::format("Saved ai-shortcut in {}. It applies to Ben sessions started from now on.\n", path.string()));
+    EXPECT_EQ(errors.str(), "");
+}
+
+TEST(ChooseAiShortcut, AnotherShortcutIsChosenFromTheListWithTheCurrentOneHighlightedAndMarked)
+{
+    const TestDir dir("choose-another");
+    const fs::path path = dir.path() / kConfigFileName;
+    write(path, "# mine\nai-shortcut = \"Ctrl+Space\"\n");
+    FakeMenus menus{
+        .results = {MenuResult(menu_result::Chosen{.index = 1}), MenuResult(menu_result::Chosen{.index = 6})},
+        .shown = {}};
+    std::ostringstream output;
+    std::ostringstream errors;
+
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), 0);
+    ASSERT_EQ(menus.shown.size(), 2U);
+    EXPECT_EQ(menus.shown[1].title, "AI shortcut (currently Ctrl+Space)");
+    EXPECT_EQ(menus.shown[1].labels, shortcut_list("Ctrl+Space"));
+    EXPECT_EQ(menus.shown[1].selected, 1U);
+    EXPECT_EQ(menus.shown[1].escape, EscapeLabel::Back) << "Esc returns to the first menu";
+    EXPECT_EQ(read(path), "# mine\nai-shortcut = \"F5\"\n");
+    EXPECT_EQ(errors.str(), "");
+}
+
+TEST(ChooseAiShortcut, WithoutASavedShortcutTheTitleSaysSoAndANewFileHoldsTheChoice)
+{
+    const TestDir dir("choose-new");
+    const fs::path path = dir.path() / kConfigFileName;
+    FakeMenus menus{
+        .results = {MenuResult(menu_result::Chosen{.index = 1}), MenuResult(menu_result::Chosen{.index = 3})},
+        .shown = {}};
+    std::ostringstream output;
+    std::ostringstream errors;
+
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), 0);
+    ASSERT_EQ(menus.shown.size(), 2U);
+    EXPECT_EQ(menus.shown[0].title, "AI shortcut (currently <Not Set>)");
+    EXPECT_EQ(menus.shown[1].labels, shortcut_list());
+    EXPECT_EQ(menus.shown[1].selected, 0U);
+    EXPECT_EQ(read(path), "ai-shortcut = \"F2\"\n");
+}
+
+TEST(ChooseAiShortcut, EscInTheListGoesBackAndEscThenSavesNothing)
+{
+    const TestDir dir("choose-escape");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::string contents = "ai-shortcut = \"F9\"\n";
+    write(path, contents);
+    FakeMenus menus{
+        .results =
+            {MenuResult(menu_result::Chosen{.index = 1}), MenuResult(menu_result::Back{}),
+             MenuResult(menu_result::Back{})},
+        .shown = {}};
+    std::ostringstream output;
+    std::ostringstream errors;
+
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), kExitError);
+    ASSERT_EQ(menus.shown.size(), 3U);
+    EXPECT_EQ(menus.shown[2].labels, kFirstMenu);
+    EXPECT_EQ(menus.shown[2].selected, 1U) << "back at the choice that led to the list";
+    EXPECT_EQ(menus.shown[2].escape, EscapeLabel::Cancel);
+    EXPECT_EQ(read(path), contents);
+    EXPECT_EQ(output.str(), "");
+    EXPECT_EQ(errors.str(), "ben: cancelled; nothing was saved.\n");
+}
+
+TEST(ChooseAiShortcut, CtrlCASignalOrAMenuErrorSavesNothing)
+{
+    const TestDir dir("choose-cancel");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::string contents = "ai-shortcut = \"F9\"\n";
+    const std::string cancelled = "ben: cancelled; nothing was saved.\n";
+    const struct
+    {
+        std::vector<std::expected<MenuResult, std::string>> results;
+        int status;
+        std::string error;
+    } cases[] = {
+        {{MenuResult(menu_result::Cancelled{})}, kExitError, cancelled},
+        {{MenuResult(menu_result::Chosen{.index = 1}), MenuResult(menu_result::Cancelled{})}, kExitError, cancelled},
+        {{MenuResult(menu_result::Signalled{.signal = SIGTERM})}, 128 + SIGTERM, cancelled},
+        {{std::unexpected(std::string("the terminal cannot be used"))},
+         kExitError,
+         "ben: the terminal cannot be used\n"},
+    };
+    for (const auto& test : cases)
+    {
+        write(path, contents);
+        FakeMenus menus{.results = test.results, .shown = {}};
+        std::ostringstream output;
+        std::ostringstream errors;
+        EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), test.status) << test.error;
+        EXPECT_EQ(read(path), contents);
+        EXPECT_EQ(output.str(), "");
+        EXPECT_EQ(errors.str(), test.error);
+    }
+}
+
+TEST(ChooseAiShortcut, AnObsoleteShortcutIsNamedAndTheDefaultIsOfferedFirst)
+{
+    const TestDir dir("choose-obsolete");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::string before = "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n";
+    write(path, before + "ai-shortcut = \"Alt+Enter\"\n");
+    FakeMenus menus{
+        .results =
+            {MenuResult(menu_result::Chosen{.index = 1}), MenuResult(menu_result::Back{}),
+             MenuResult(menu_result::Chosen{.index = 0})},
+        .shown = {}};
+    std::ostringstream output;
+    std::ostringstream errors;
+
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), 0) << errors.str();
+    ASSERT_EQ(menus.shown.size(), 3U);
+    EXPECT_EQ(menus.shown[0].title, "AI shortcut (currently \"Alt+Enter\", not supported)");
+    EXPECT_EQ(menus.shown[0].labels, kFirstMenu);
+    EXPECT_EQ(menus.shown[0].selected, 0U) << "Use default (Ctrl+]) comes first";
+    // The list marks nothing as current, and starts on the default.
+    EXPECT_EQ(menus.shown[1].labels, shortcut_list());
+    EXPECT_EQ(menus.shown[1].selected, 0U);
+    EXPECT_EQ(read(path), before + "ai-shortcut = \"Ctrl+]\"\n");
+    EXPECT_EQ(errors.str(), "");
+}
+
+TEST(ChooseAiShortcut, AnObsoleteValueIsShownSafelyAndCutShort)
+{
+    const TestDir dir("choose-shown");
+    const fs::path path = dir.path() / kConfigFileName;
+    // A multi-line string may hold line feeds and tabs, which must not reach the terminal.
+    write(path, "ai-shortcut = '''\nAlt\t+Enter\n'''\n");
+    FakeMenus menus{.results = {MenuResult(menu_result::Cancelled{})}, .shown = {}};
+    std::ostringstream output;
+    std::ostringstream errors;
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), kExitError);
+    ASSERT_EQ(menus.shown.size(), 1U);
+    EXPECT_EQ(menus.shown[0].title, "AI shortcut (currently '''?Alt?+Enter?''', not supported)");
+
+    write(path, std::format("ai-shortcut = \"{}\"\n", std::string(60, 'x')));
+    menus = FakeMenus{.results = {MenuResult(menu_result::Cancelled{})}, .shown = {}};
+    EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), kExitError);
+    ASSERT_EQ(menus.shown.size(), 1U);
+    EXPECT_EQ(
+        menus.shown[0].title, std::format("AI shortcut (currently \"{}..., not supported)", std::string(39, 'x')));
+}
+
+TEST(ChooseAiShortcut, ABrokenFileIsReportedBeforeAnyMenu)
+{
+    const TestDir dir("choose-broken");
+    const fs::path path = dir.path() / kConfigFileName;
+    // Problems other than the shortcut itself.
+    for (const std::string_view contents : {
+             "provider = \"openai\"\nai-shortcut = \"Alt+Enter\"\n",
+             "editor = \"vi\"\n",
+             "ai-shortcut = \"Alt+Enter\n",
+         })
+    {
+        write(path, contents);
+        FakeMenus menus;
+        std::ostringstream output;
+        std::ostringstream errors;
+
+        EXPECT_EQ(choose_ai_shortcut(path, menus.chooser(), output, errors), kExitError) << contents;
+        EXPECT_TRUE(menus.shown.empty()) << contents;
+        EXPECT_EQ(read(path), contents);
+        EXPECT_TRUE(errors.str().starts_with("ben: " + path.string())) << errors.str();
+    }
+}
+
+} // namespace
+
+namespace
+{
+
+// The AI shelf's placeholder in a real terminal. tmux, on a socket of the test's own, is the
+// terminal and runs `ben`; Ben itself never uses tmux. The tests are skipped without tmux.
+std::optional<fs::path> find_tmux()
+{
+    const char* path = std::getenv("PATH");
+    std::string_view rest = path != nullptr ? path : "";
+    while (!rest.empty())
+    {
+        const std::size_t end = std::min(rest.find(':'), rest.size());
+        const fs::path candidate = fs::path(rest.substr(0, end)) / "tmux";
+        if (!rest.substr(0, end).empty() && ::access(candidate.c_str(), X_OK) == 0)
+        {
+            return candidate;
+        }
+        rest.remove_prefix(std::min(end + 1, rest.size()));
+    }
+    return std::nullopt;
+}
+
+constexpr std::string_view kShelfText = "Ben AI shelf";
+
+class TmuxBen
+{
+public:
+    // Starts `ben` in a new 80-by-24 tmux window, its requests answered by the local stand-in.
+    TmuxBen(const fs::path& tmux, const TestDir& dir) : tmux_(tmux), directory_(dir.path()), home_(dir.path() / "home")
+    {
+        fs::create_directory(home_);
+        write(home_ / ".bashrc", "PS1='$ '\n");
+        for (const auto& [name, value] :
+             {std::pair{"provider", "local"}, {"default-model", "claude-haiku-5-5"}, {"ai-shortcut", "Ctrl+]"}})
+        {
+            EXPECT_EQ(run_ben({"set", name, value}, dir.path(), home_.string()).status, 0) << name;
+        }
+        // Ten rows, so Bash keeps 14 of the 24, whatever the default is.
+        {
+            std::ofstream settings(settings_in(home_), std::ios::app);
+            settings << "shelf-height = 10\n";
+        }
+        if (std::optional<std::string> problem = isolation_problem({}, dir.path(), home_.string()))
+        {
+            ADD_FAILURE() << *problem;
+            return;
+        }
+        for (char** variable = environ; *variable != nullptr; ++variable)
+        {
+            const std::string_view entry(*variable);
+            if (!entry.starts_with("HOME=") && !entry.starts_with("XDG_CONFIG_HOME=") &&
+                !entry.starts_with("DBUS_SESSION_BUS_ADDRESS=") &&
+                !entry.starts_with("__BEN_SHELL_ACTIVE_SESSION__=") && !entry.starts_with("TMUX=") &&
+                !entry.starts_with("TMUX_PANE="))
+            {
+                environment_.emplace_back(entry);
+            }
+        }
+        environment_.push_back("HOME=" + home_.string());
+        environment_.emplace_back("DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/ben-test-bus");
+        const std::string started = run({"new-session", "-d", "-x", "80", "-y", "24", "-s", "ben", BEN_EXECUTABLE});
+        EXPECT_EQ(started, "") << "tmux could not start";
+        started_ = true;
+        run({"set-option", "-g", "window-size", "manual"});
+    }
+
+    TmuxBen(const TmuxBen&) = delete;
+    TmuxBen& operator=(const TmuxBen&) = delete;
+
+    ~TmuxBen()
+    {
+        if (started_)
+        {
+            run({"kill-server"});
+        }
+    }
+
+    // The visible rows, as text.
+    [[nodiscard]] std::vector<std::string> rows() const
+    {
+        return lines(run({"capture-pane", "-p", "-t", "ben"}));
+    }
+
+    // Every row, the scrollback's first.
+    [[nodiscard]] std::vector<std::string> history() const
+    {
+        return lines(run({"capture-pane", "-p", "-S", "-", "-t", "ben"}));
+    }
+
+    // The cursor's row and column, counted from 0.
+    [[nodiscard]] std::pair<int, int> cursor() const
+    {
+        const std::string place = run({"display-message", "-p", "-t", "ben", "#{cursor_y} #{cursor_x}"});
+        std::istringstream in(place);
+        std::pair<int, int> result{-1, -1};
+        in >> result.first >> result.second;
+        return result;
+    }
+
+    // Types `text` as it is.
+    void type(std::string_view text) const
+    {
+        std::ignore = run({"send-keys", "-l", "-t", "ben", std::string(text)});
+    }
+
+    // Presses a key tmux names, such as `Enter` or `F7`.
+    void press(std::string_view key) const
+    {
+        std::ignore = run({"send-keys", "-t", "ben", std::string(key)});
+    }
+
+    // Resizes the terminal, then gives Ben time to see the signal.
+    void resize(int columns, int rows) const
+    {
+        std::ignore = run({"resize-window", "-t", "ben", "-x", std::to_string(columns), "-y", std::to_string(rows)});
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
+
+    // Waits until `ready` holds for the visible rows, for up to ten seconds.
+    bool wait_until(const std::function<bool(const std::vector<std::string>&)>& ready) const
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            if (ready(rows()))
+            {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return ready(rows());
+    }
+
+    // Waits until a visible row contains `text`.
+    bool wait_for(std::string_view text) const
+    {
+        return wait_until(
+            [text](const std::vector<std::string>& rows)
+            {
+                return std::ranges::any_of(
+                    rows,
+                    [text](const std::string& row)
+                    {
+                        return row.contains(text);
+                    });
+            });
+    }
+
+    // Waits for bash's prompt, `$ ` with nothing after it; tmux leaves out the space.
+    bool wait_for_prompt() const
+    {
+        return wait_until(
+            [](const std::vector<std::string>& rows)
+            {
+                return std::ranges::any_of(
+                    rows,
+                    [](const std::string& row)
+                    {
+                        return row.ends_with(" $");
+                    });
+            });
+    }
+
+    // Runs `command` at the prompt and waits for `marker` in what it shows, then, unless the
+    // command keeps running, for the next prompt: the last row in use above the shelf.
+    bool run_line(std::string_view command, std::string_view marker, bool then_prompt = true) const
+    {
+        type(command);
+        press("Enter");
+        if (!wait_for(marker))
+        {
+            return false;
+        }
+        return !then_prompt || wait_until(
+                                   [](const std::vector<std::string>& rows)
+                                   {
+                                       // Bash's rows are those above the separator.
+                                       auto above = std::ranges::find_if(
+                                           rows,
+                                           [](const std::string& row)
+                                           {
+                                               return row.starts_with("─") || row.contains(kShelfText);
+                                           });
+                                       const auto in_use = std::find_if(
+                                           std::make_reverse_iterator(above), rows.rend(),
+                                           [](const std::string& row)
+                                           {
+                                               return !row.empty();
+                                           });
+                                       return in_use != rows.rend() && in_use->ends_with(" $");
+                                   });
+    }
+
+private:
+    static std::vector<std::string> lines(const std::string& text)
+    {
+        std::vector<std::string> result;
+        std::istringstream in(text);
+        for (std::string line; std::getline(in, line);)
+        {
+            result.push_back(line);
+        }
+        return result;
+    }
+
+    // Runs tmux with `arguments` on the test's socket and returns what it printed.
+    std::string run(std::vector<std::string> arguments) const
+    {
+        // The socket is named from the test's directory, where tmux runs: its full path could be
+        // longer than a socket's name may be.
+        std::vector<std::string> argument_text = {tmux_.string(), "-S", "tmux.sock", "-f", "/dev/null"};
+        argument_text.insert(argument_text.end(), arguments.begin(), arguments.end());
+        std::vector<std::string> environment = environment_;
+        auto pointers = [](std::vector<std::string>& texts)
+        {
+            std::vector<char*> result;
+            for (std::string& text : texts)
+            {
+                result.push_back(text.data());
+            }
+            result.push_back(nullptr);
+            return result;
+        };
+        std::vector<char*> argv = pointers(argument_text);
+        std::vector<char*> envp = pointers(environment);
+        int ends[2];
+        if (::pipe2(ends, O_CLOEXEC) != 0)
+        {
+            ADD_FAILURE() << "no pipe for tmux";
+            return {};
+        }
+        const pid_t child = ::fork();
+        if (child == 0)
+        {
+            ::dup2(ends[1], STDOUT_FILENO);
+            ::dup2(ends[1], STDERR_FILENO);
+            if (::chdir(directory_.c_str()) != 0)
+            {
+                ::_exit(127);
+            }
+            ::execve(argv[0], argv.data(), envp.data());
+            ::_exit(127);
+        }
+        ::close(ends[1]);
+        std::string output;
+        char buffer[4096];
+        for (ssize_t count = 0; (count = ::read(ends[0], buffer, sizeof buffer)) > 0;)
+        {
+            output.append(buffer, static_cast<std::size_t>(count));
+        }
+        ::close(ends[0]);
+        int status = 0;
+        ::waitpid(child, &status, 0);
+        return output;
+    }
+
+    fs::path tmux_;
+    fs::path directory_;
+    fs::path home_;
+    std::vector<std::string> environment_;
+    bool started_ = false;
+};
+
+// Whether the shelf is drawn below `bash_rows` rows, its rule first and its header next, and
+// nothing of it above.
+bool shelf_below(const std::vector<std::string>& rows, std::size_t bash_rows)
+{
+    if (rows.size() < bash_rows + 3 || !rows[bash_rows].starts_with("─") || rows[bash_rows].contains(' ') ||
+        !rows[bash_rows + 1].contains(kShelfText))
+    {
+        return false;
+    }
+    return std::ranges::none_of(
+        rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(bash_rows),
+        [](const std::string& row)
+        {
+            return row.contains("─") || row.contains(kShelfText);
+        });
+}
+
+// Whether no row shows the shelf.
+bool no_shelf(const std::vector<std::string>& rows)
+{
+    return std::ranges::none_of(
+        rows,
+        [](const std::string& row)
+        {
+            return row.contains("─") || row.contains(kShelfText);
+        });
+}
+
+// Whether the separator below `bash_rows` rows names `focus`.
+bool focus_is(const std::vector<std::string>& rows, std::string_view focus, std::size_t bash_rows = 14)
+{
+    return shelf_below(rows, bash_rows) && rows[bash_rows + 1].contains(focus);
+}
+
+// Presses F7 on an 80-by-24 terminal and waits until the shelf is drawn with the focus.
+bool focus_shelf(const TmuxBen& ben, std::size_t bash_rows = 14)
+{
+    ben.press("F7");
+    return ben.wait_until(
+        [bash_rows](const std::vector<std::string>& rows)
+        {
+            return focus_is(rows, "Viewer focus", bash_rows);
+        });
+}
+
+// Opens the shelf, which takes the focus, and gives the focus back to bash.
+bool open_shelf(const TmuxBen& ben)
+{
+    if (!focus_shelf(ben))
+    {
+        return false;
+    }
+    // A terminal too small for the shelf hides it and gives Bash the keys; grown again, the shelf
+    // returns with the keys still Bash's.
+    ben.resize(80, 9);
+    if (!ben.wait_until(no_shelf))
+    {
+        return false;
+    }
+    ben.resize(80, 24);
+    return ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return focus_is(rows, "Bash focus");
+        });
+}
+
+// Closes the shelf from bash's prompt: the focus key, then `key` in the shelf, which is the
+// dismiss key or the focus key again.
+bool close_shelf(const TmuxBen& ben, std::size_t bash_rows = 14, const std::string& key = "q")
+{
+    if (!focus_shelf(ben, bash_rows))
+    {
+        return false;
+    }
+    ben.press(key);
+    return ben.wait_until(no_shelf);
+}
+
+TEST(ShelfInTmux, APartlyTypedLineAndTheCursorSurviveOpeningAndClosing)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-line");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    ben.type("clear");
+    ben.press("Enter");
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return !rows.empty() && rows.front().ends_with(" $");
+        }));
+    ben.type("echo par");
+    ASSERT_TRUE(ben.wait_for("echo par"));
+    const std::pair<int, int> before = ben.cursor();
+    ASSERT_TRUE(focus_shelf(ben)) << ::testing::PrintToString(ben.rows());
+    EXPECT_EQ(ben.cursor(), before);
+    // Closed from inside, by the focus key: the line is bash's to go on with.
+    ben.press("F7");
+    ASSERT_TRUE(ben.wait_until(
+        [before, &ben](const std::vector<std::string>& rows)
+        {
+            return no_shelf(rows) && ben.cursor() == before;
+        }))
+        << ::testing::PrintToString(ben.rows());
+    ben.type("tial");
+    ASSERT_TRUE(ben.wait_for("echo partial"));
+    ben.press("Enter");
+    EXPECT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return std::ranges::count(rows, std::string("partial")) == 1;
+        }))
+        << ::testing::PrintToString(ben.rows());
+}
+
+TEST(ShelfInTmux, BashGetsTheRowsAboveTheShelfAndKeepsItsScrollback)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-scrollback");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(open_shelf(ben));
+    ASSERT_TRUE(ben.run_line("stty size", "14 80"));
+    ASSERT_TRUE(ben.run_line(
+        "seq 1 60; echo seq-"
+        "done",
+        "seq-done"));
+    EXPECT_TRUE(shelf_below(ben.rows(), 14)) << ::testing::PrintToString(ben.rows());
+    // Each number once, in order, in the scrollback and the rows below it, and the shelf once.
+    const std::vector<std::string> history = ben.history();
+    std::vector<std::string> numbers;
+    std::ranges::copy_if(
+        history, std::back_inserter(numbers),
+        [](const std::string& row)
+        {
+            return !row.empty() && std::ranges::all_of(row, ::isdigit);
+        });
+    std::vector<std::string> expected;
+    for (int number = 1; number <= 60; ++number)
+    {
+        expected.push_back(std::to_string(number));
+    }
+    EXPECT_EQ(numbers, expected);
+    EXPECT_EQ(
+        std::ranges::count_if(
+            history,
+            [](const std::string& row)
+            {
+                return row.contains(kShelfText);
+            }),
+        1);
+}
+
+TEST(ShelfInTmux, ClearResetAndEscapesThatReachBelowStayAboveTheShelf)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-clear");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(open_shelf(ben));
+    const std::vector<std::pair<std::string, std::string>> commands = {
+        {"clear; echo cleared", "cleared"},
+        {"reset; echo was-"
+         "reset",
+         "was-reset"},
+        {"printf '\\e[r'; seq 1 30; echo region-"
+         "reset",
+         "region-reset"},
+        {"printf '\\e[99;1Hlow\\n'; echo moved-"
+         "down",
+         "moved-down"},
+        {"printf '\\e[2J\\e[30;1Hbottom\\n'", "bottom"},
+        {"printf '\\ec'; echo full-"
+         "reset",
+         "full-reset"},
+        // Sequences that reach Ben in two reads, split after the Escape and inside the numbers.
+        {"printf '\\e'; sleep 0.3; printf '[r'; seq 1 25; printf '\\e[9'; sleep 0.3; printf '9;1Hsplit\\n'", "split"},
+    };
+    for (const auto& [command, marker] : commands)
+    {
+        ASSERT_TRUE(ben.run_line(command, marker)) << command << ::testing::PrintToString(ben.rows());
+        EXPECT_TRUE(ben.wait_until(
+            [](const std::vector<std::string>& rows)
+            {
+                return shelf_below(rows, 14);
+            }))
+            << command << ::testing::PrintToString(ben.rows());
+    }
+    ASSERT_TRUE(ben.run_line("stty size", "14 80"));
+}
+
+TEST(ShelfInTmux, FullScreenProgramsUseTheRowsAboveAndTheShelfComesBack)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-programs");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(open_shelf(ben));
+    // Each program, a row it shows once started, and the keys that end it.
+    struct Program
+    {
+        std::string command;
+        std::string started;
+        std::string quit;
+        // A program on the alternate screen has every row; the others keep to bash's.
+        bool alternate_screen = false;
+    };
+    const std::vector<Program> programs = {
+        {.command = "vim -u NONE -N -i NONE", .started = "0,0-1", .quit = ":q\r", .alternate_screen = true},
+        {.command = "seq 1 100 | less", .started = "17", .quit = "q", .alternate_screen = true},
+        {.command = "top -d 0.5", .started = "PID", .quit = "q"},
+    };
+    for (const Program& program : programs)
+    {
+        if (program.command.starts_with("vim") && ::access("/usr/bin/vim", X_OK) != 0)
+        {
+            continue;
+        }
+        ASSERT_TRUE(ben.run_line(program.command, program.started, false)) << ::testing::PrintToString(ben.rows());
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        const std::vector<std::string> running = ben.rows();
+        if (program.alternate_screen)
+        {
+            EXPECT_TRUE(no_shelf(running)) << program.command << ::testing::PrintToString(running);
+        }
+        else
+        {
+            EXPECT_TRUE(shelf_below(running, 14)) << program.command << ::testing::PrintToString(running);
+        }
+        ben.type(program.quit);
+        EXPECT_TRUE(ben.wait_until(
+            [](const std::vector<std::string>& rows)
+            {
+                return shelf_below(rows, 14);
+            }))
+            << program.command << ::testing::PrintToString(ben.rows());
+        ASSERT_TRUE(ben.run_line(
+            "echo after-"
+            "program",
+            "after-program"));
+    }
+}
+
+TEST(ShelfInTmux, AProgramsSavedCursorIsNeverUsedByBen)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-cursor");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    // Saved and restored with the shelf open. Bash's next prompt is then written over the
+    // command's line, so only the restored row is awaited.
+    ben.type("clear");
+    ben.press("Enter");
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return !rows.empty() && rows.front().ends_with(" $");
+        }));
+    ASSERT_TRUE(open_shelf(ben));
+    ASSERT_TRUE(ben.run_line("printf 'ma''rk\\e7\\n'", "mark"));
+    ASSERT_TRUE(ben.run_line("printf '\\e8Y\\n'", "markY", false)) << ::testing::PrintToString(ben.rows());
+    // Saved with the shelf open, then a redraw at a new size and a close, then restored.
+    ben.type("clear");
+    ben.press("Enter");
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return !rows.empty() && rows.front().ends_with(" $");
+        }));
+    ASSERT_TRUE(ben.run_line("printf 'MA''RK\\e7\\n'", "MARK"));
+    ben.resize(80, 30);
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return shelf_below(rows, 20);
+        }))
+        << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(close_shelf(ben, 20)) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(ben.run_line("printf '\\e8Z\\n'", "MARKZ", false)) << ::testing::PrintToString(ben.rows());
+}
+
+TEST(ShelfInTmux, ResizingRedrawsTheShelfAndTooFewRowsGiveThemAllToBash)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-resize");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(open_shelf(ben));
+    ben.type("echo " + std::string(100, 'w'));
+    ASSERT_TRUE(ben.wait_for("wwwwwwwwww"));
+    // Narrower: the terminal reflows the old shelf; nothing of it is left above the new one.
+    ben.resize(50, 24);
+    EXPECT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return shelf_below(rows, 14) && rows[14].size() <= 3 * 50;
+        }))
+        << ::testing::PrintToString(ben.rows());
+    ben.press("C-u");
+    ASSERT_TRUE(ben.run_line("stty size", "14 50"));
+    ben.resize(50, 10);
+    ASSERT_TRUE(ben.wait_until(no_shelf)) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(ben.run_line("stty size", "10 50"));
+    // Hidden, not closed: it comes back with the rows.
+    ben.resize(80, 24);
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return shelf_below(rows, 14);
+        }))
+        << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(ben.run_line("stty size", "14 80"));
+    ASSERT_TRUE(close_shelf(ben)) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(ben.run_line("stty size", "24 80"));
+}
+
+// Types `request` at the prompt and submits it with the AI shortcut.
+void ask_for(const TmuxBen& ben, std::string_view request)
+{
+    ben.type(request);
+    ASSERT_TRUE(ben.wait_for(request)) << ::testing::PrintToString(ben.rows());
+    ben.press("C-]");
+}
+
+TEST(ShelfInTmux, ACommandIsPlacedOnTheLineWithoutOpeningTheShelfOrRunningIt)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("inline-command");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    ben.type("clear");
+    ben.press("Enter");
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return !rows.empty() && rows.front().ends_with(" $");
+        }));
+    ASSERT_NO_FATAL_FAILURE(ask_for(ben, "list files"));
+    // One command on the line, what to do next beneath it, and no shelf.
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return no_shelf(rows) && rows.size() > 1 && rows.front().ends_with("$ ls -la") &&
+                   rows[1].find("Ctrl+] shows your request") != std::string::npos;
+        }))
+        << ::testing::PrintToString(ben.rows());
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    EXPECT_FALSE(ben.rows()[1].starts_with("total")) << "placed, not run";
+    ben.press("Enter");
+    EXPECT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return rows.size() > 1 && rows[1].starts_with("total");
+        }))
+        << ::testing::PrintToString(ben.rows());
+}
+
+// The rows, and the scrollback above them, that are not blank.
+std::vector<std::string> written(const std::vector<std::string>& rows)
+{
+    std::vector<std::string> result;
+    std::ranges::copy_if(
+        rows, std::back_inserter(result),
+        [](const std::string& row)
+        {
+            return !row.empty();
+        });
+    return result;
+}
+
+TEST(ShelfInTmux, RepeatedCyclesPutThePromptBackAndAddNothingToTheScrollback)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-cycles");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(ben.run_line("seq 1 60; echo fil''led", "filled"));
+    ben.type("echo par");
+    ASSERT_TRUE(ben.wait_for("echo par"));
+    const std::vector<std::string> before = ben.rows();
+    const std::vector<std::string> history_before = written(ben.history());
+    const std::pair<int, int> cursor = ben.cursor();
+    ASSERT_EQ(cursor.first, 23) << "the prompt is on the last row";
+
+    // The rows above the ten the shelf took stay blank; every other row is where it was.
+    std::vector<std::string> expected(10);
+    expected.insert(expected.end(), before.begin() + 10, before.end());
+    std::size_t history_rows = 0;
+    for (int cycle = 0; cycle < 5; ++cycle)
+    {
+        ASSERT_TRUE(focus_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
+        ben.press("q");
+        EXPECT_TRUE(ben.wait_until(
+            [&expected](const std::vector<std::string>& rows)
+            {
+                return rows == expected;
+            }))
+            << cycle << ::testing::PrintToString(ben.rows());
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        EXPECT_EQ(ben.cursor(), cursor) << cycle;
+        EXPECT_EQ(written(ben.history()), history_before) << cycle;
+        if (cycle == 0)
+        {
+            history_rows = ben.history().size();
+        }
+        EXPECT_EQ(ben.history().size(), history_rows) << "blank rows must not pile up, cycle " << cycle;
+    }
+    ben.type("tial");
+    ben.press("Enter");
+    EXPECT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return std::ranges::count(rows, std::string("partial")) == 1 && rows.back().ends_with(" $");
+        }))
+        << ::testing::PrintToString(ben.rows());
+}
+
+TEST(ShelfInTmux, ClosingAfterCommandsRanWithTheShelfOpenPutsThePromptAtTheBottom)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-after");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    // A screen that is not yet full: the commands fill it while the shelf is open.
+    ASSERT_TRUE(open_shelf(ben));
+    ASSERT_TRUE(ben.run_line("seq 1 40; echo fil''led", "filled"));
+    ASSERT_TRUE(focus_shelf(ben));
+    ben.press("q");
+    EXPECT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return no_shelf(rows) && rows.size() == 24 && rows.back().ends_with(" $") && rows[22] == "filled";
+        }))
+        << ::testing::PrintToString(ben.rows());
+
+    // On a cleared screen nothing was pushed up, so nothing moves.
+    ben.type("clear");
+    ben.press("Enter");
+    ASSERT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return !rows.empty() && rows.front().ends_with(" $");
+        }));
+    ASSERT_TRUE(open_shelf(ben));
+    ASSERT_TRUE(close_shelf(ben));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    EXPECT_EQ(ben.cursor().first, 0) << ::testing::PrintToString(ben.rows());
+}
+
+// The numbers printed, in the order they appear in the scrollback and on the screen.
+std::vector<int> printed_numbers(const TmuxBen& ben)
+{
+    std::vector<int> numbers;
+    for (const std::string& row : ben.history())
+    {
+        if (!row.empty() && std::ranges::all_of(row, ::isdigit))
+        {
+            numbers.push_back(std::stoi(row));
+        }
+    }
+    return numbers;
+}
+
+std::vector<int> numbers_up_to(int last)
+{
+    std::vector<int> numbers(static_cast<std::size_t>(last));
+    std::iota(numbers.begin(), numbers.end(), 1);
+    return numbers;
+}
+
+// Prints the next twenty numbers and waits for the prompt. The marker is quoted, so only the
+// output shows it.
+bool print_more(const TmuxBen& ben, int& last)
+{
+    const std::string command = std::format("seq {} {}; echo ma''rk{}", last + 1, last + 20, last);
+    const std::string marker = std::format("mark{}", last);
+    last += 20;
+    return ben.run_line(command, marker);
+}
+
+// Closes the shelf and waits until the prompt is back on the last row.
+bool close_to_the_bottom(const TmuxBen& ben, const std::string& key = "q")
+{
+    if (!focus_shelf(ben))
+    {
+        return false;
+    }
+    ben.press(key);
+    return ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return no_shelf(rows) && rows.size() == 24 && rows.back().ends_with(" $");
+        });
+}
+
+TEST(ShelfInTmux, CyclesWithCommandsBetweenThemLoseRepeatAndReorderNothing)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-history");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    int last = 0;
+    ASSERT_TRUE(print_more(ben, last));
+    ASSERT_TRUE(print_more(ben, last));
+    for (int cycle = 0; cycle < 4; ++cycle)
+    {
+        const std::string close = cycle % 2 == 0 ? "F7" : "q";
+        ASSERT_TRUE(close_to_the_bottom(ben, close)) << cycle << ::testing::PrintToString(ben.rows());
+        EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << cycle;
+        ASSERT_TRUE(open_shelf(ben)) << cycle << ::testing::PrintToString(ben.rows());
+        ASSERT_TRUE(print_more(ben, last)) << cycle;
+        ASSERT_TRUE(close_to_the_bottom(ben, close)) << cycle << ::testing::PrintToString(ben.rows());
+        EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << cycle;
+        ASSERT_TRUE(print_more(ben, last)) << cycle;
+        EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << cycle << ::testing::PrintToString(ben.history());
+    }
+}
+
+// Ben's own thinking line, toast and indicator scroll the screen when the prompt is on its
+// last row. The blank rows left by closing have then moved, and must not be counted on.
+TEST(ShelfInTmux, BensOwnLinesBelowThePromptNeverCostALineOfOutput)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-overlay");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    int last = 0;
+    ASSERT_TRUE(print_more(ben, last));
+    ASSERT_TRUE(print_more(ben, last));
+    ASSERT_TRUE(close_to_the_bottom(ben)) << ::testing::PrintToString(ben.rows());
+    // The AI shortcut on an empty line, with nothing to recall: a message below the last row,
+    // which scrolls the screen one row, and nothing from bash that would show it.
+    ben.press("C-]");
+    ASSERT_TRUE(ben.wait_for("No requests to recall")) << ::testing::PrintToString(ben.rows());
+    ASSERT_TRUE(close_shelf(ben)) << ::testing::PrintToString(ben.rows());
+    EXPECT_EQ(printed_numbers(ben), numbers_up_to(last)) << ::testing::PrintToString(ben.history());
 }
 
 } // namespace

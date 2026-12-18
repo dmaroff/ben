@@ -92,17 +92,12 @@ struct Collected
 {
     // Authenticated prompt messages, in order.
     std::vector<readline::ShellMessage> messages;
+    // The fields of authenticated line reports (`submitted`), in order.
+    std::vector<std::string> lines;
     // The fields of other authenticated payloads, in order.
     std::vector<std::string> other;
     // Payloads that failed authentication.
     std::size_t forged = 0;
-};
-
-// Whether bash is asked to bind the activation key, as `BEN_CHAT_PREVIEW=1` asks.
-enum class Activation
-{
-    NotRequested,
-    Requested,
 };
 
 // Bash started with the integration script and a session token, as Ben starts it, with its
@@ -117,7 +112,6 @@ public:
     explicit IntegratedBash(
         const std::optional<std::string>& bashrc,
         const Delivery& delivery = deliver_token,
-        Activation activation = Activation::NotRequested,
         const std::optional<std::string>& hint_style = std::nullopt);
 
     // Waits until `text` has been displayed.
@@ -135,6 +129,13 @@ public:
         std::chrono::milliseconds timeout);
     std::expected<std::optional<readline::BashLineMessage>, readline::LineError> replace_line(
         const CommandLine& line,
+        std::chrono::milliseconds timeout);
+
+    // Places `command` through `LineAccess`, as the core does, over the line `expected`,
+    // waiting for bash's reply. Nothing if the request timed out or bash's output ended.
+    std::expected<std::optional<readline::PlacementMessage>, readline::LineError> place_line(
+        std::string_view expected,
+        const CommandLine& command,
         std::chrono::milliseconds timeout);
 
     // Collects payloads for `duration`, authenticated as the core authenticates them.
@@ -192,6 +193,8 @@ private:
     bool pump(std::chrono::milliseconds remaining);
     // Feeds payloads to the pending line request until it ends.
     std::optional<readline::BashLineMessage> wait_for_reply();
+    // Feeds payloads to the pending placement until it ends.
+    std::optional<readline::PlacementMessage> wait_for_placement();
 
     SessionDir dir_;
     std::filesystem::path fifo_;

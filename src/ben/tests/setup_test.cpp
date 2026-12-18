@@ -253,8 +253,11 @@ TEST(Setup, AFirstRunChoosesTestsAndSavesEverything)
     EXPECT_EQ(settings.provider, ben::shell::ChatProvider::Anthropic);
     EXPECT_EQ(settings.model, "claude-haiku-5-5");
     EXPECT_EQ(settings.api_key->secret(), kNewKey);
+    EXPECT_EQ(settings.ai_shortcut, ben::shell::AiShortcut::CtrlBracket);
     EXPECT_EQ(saved_key(store), kNewKey);
-    EXPECT_EQ(read(dir.settings()), "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n");
+    EXPECT_EQ(
+        read(dir.settings()),
+        "provider = \"anthropic\"\nai-shortcut = \"Ctrl+]\"\ndefault-model = \"claude-haiku-5-5\"\n");
 
     ASSERT_EQ(fake.menus.size(), 2U);
     EXPECT_EQ(fake.menus[0].title, "Choose an AI provider:");
@@ -280,7 +283,7 @@ TEST(Setup, AFirstRunChoosesTestsAndSavesEverything)
 TEST(Setup, TheSavedKeyCanBeKeptAndTheSavedModelIsHighlighted)
 {
     const TestDir dir("saved");
-    write(dir.settings(), "# my settings\ndefault-model = \"claude-opus-5-5\"\n");
+    write(dir.settings(), "# my settings\ndefault-model = \"claude-opus-5-5\"\nai-shortcut = \"Ctrl+Space\"\n");
     TestStore store(std::optional<ApiKey>(key(kSavedKey)));
     FakeIo fake;
     fake.menu_answers = {chosen(0), chosen(0), chosen(0)};
@@ -299,13 +302,15 @@ TEST(Setup, TheSavedKeyCanBeKeptAndTheSavedModelIsHighlighted)
     EXPECT_EQ(fake.menus[2].selected, 0U) << "the saved model";
     EXPECT_TRUE(fake.prompts.empty());
     // The rest of the file is kept.
-    EXPECT_EQ(read(dir.settings()), "# my settings\ndefault-model = \"claude-opus-5-5\"\nprovider = \"anthropic\"\n");
+    EXPECT_EQ(
+        read(dir.settings()),
+        "# my settings\ndefault-model = \"claude-opus-5-5\"\nai-shortcut = \"Ctrl+Space\"\nprovider = \"anthropic\"\n");
 }
 
 TEST(Setup, ASavedModelThatIsNotOfferedLeavesTheCheapestHighlighted)
 {
     const TestDir dir("saved-gone");
-    write(dir.settings(), "default-model = \"claude-retired\"\n");
+    write(dir.settings(), "default-model = \"claude-retired\"\nai-shortcut = \"Ctrl+Space\"\n");
     TestStore store(std::optional<ApiKey>(key(kSavedKey)));
     FakeIo fake;
     // Anthropic, a new key, and the highlighted model.
@@ -326,7 +331,7 @@ TEST(Setup, ASavedModelThatIsNotOfferedLeavesTheCheapestHighlighted)
 TEST(Setup, AnAppearanceTableIsKeptAndItsColourUsedAndTheSettingsGoAboveIt)
 {
     const TestDir dir("appearance");
-    write(dir.settings(), "[appearance]\nhint_color = \"#102030\"\n");
+    write(dir.settings(), "ai-shortcut = \"Ctrl+Space\"\n[appearance]\nhint_color = \"#102030\"\n");
     TestStore store(std::optional<ApiKey>{});
     FakeIo fake;
     fake.menu_answers = {chosen(0), chosen(1)};
@@ -339,8 +344,9 @@ TEST(Setup, AnAppearanceTableIsKeptAndItsColourUsedAndTheSettingsGoAboveIt)
 
     EXPECT_EQ(settings.hint_color, (ben::shell::Rgb{.red = 0x10, .green = 0x20, .blue = 0x30}));
     EXPECT_EQ(
-        read(dir.settings()),
-        "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n[appearance]\nhint_color = \"#102030\"\n");
+        read(dir.settings()), "ai-shortcut = \"Ctrl+Space\"\nprovider = \"anthropic\"\ndefault-model = "
+                              "\"claude-haiku-5-5\"\n[appearance]\nhint_color = "
+                              "\"#102030\"\n");
 }
 
 TEST(Setup, EscGoesBackAStepAndCancelsFromTheFirst)
@@ -693,7 +699,9 @@ TEST(Setup, AKeyThatCannotBeSavedIsReportedAfterTheSettingsAreSaved)
         result.error(), "the test worked, but the API key could not be saved: cannot use the OS credential "
                         "store: the collection is locked. Setup is not complete.");
     // Saved first, and not undone.
-    EXPECT_EQ(read(dir.settings()), "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n");
+    EXPECT_EQ(
+        read(dir.settings()),
+        "provider = \"anthropic\"\nai-shortcut = \"Ctrl+]\"\ndefault-model = \"claude-haiku-5-5\"\n");
     EXPECT_EQ(messages.str().find("Setup complete"), std::string::npos);
 }
 
@@ -746,7 +754,8 @@ TEST(Setup, OnlyWhatChangedIsSaved)
     {
         GTEST_SKIP() << "root can write to read-only files";
     }
-    const std::string saved = "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n";
+    const std::string saved =
+        "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+Space\"\n";
     {
         // The saved key and the saved model: neither the file nor the store is written,
         // which here would fail.
@@ -1018,11 +1027,11 @@ const std::string kModelPage = R"({"data": [)"
                                R"( "capabilities": {"structured_outputs": {"supported": true}}}],)"
                                R"( "has_more": false})";
 
-// A streamed reply that Ben reads as an answer.
+// A streamed reply that Ben reads as a classification.
 const std::string kReplyStream =
     "event: content_block_delta\n"
     R"(data: {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": )"
-    R"("{\"explanation\": \"Hello!\", \"choices\": []}"}})"
+    R"("{\"classification\": \"command_assistance\"}"}})"
     "\n\n"
     "event: message_delta\n"
     R"(data: {"type": "message_delta", "delta": {"stop_reason": "end_turn"}})"
@@ -1136,7 +1145,8 @@ TEST(SessionModelEditing, SavingChangesOnlyTheModelAndAFailureLeavesTheFileAsItW
     EXPECT_EQ(read(dir.settings()), before);
 }
 
-TEST(SetupWrappers, TheTestAsksTheChosenModelOneSmallQuestion)
+// D-53: the model is tested with a classification of a fixed text, and nothing else is sent.
+TEST(SetupWrappers, TheTestClassifiesAFixedRequestWithTheChosenModel)
 {
     std::vector<ben::ai::HttpRequest> requests;
     ben::ai::AnthropicProvider provider(
@@ -1151,7 +1161,38 @@ TEST(SetupWrappers, TheTestAsksTheChosenModelOneSmallQuestion)
     EXPECT_EQ(requests[0].url, "https://api.anthropic.com/v1/messages");
     EXPECT_TRUE(has_header(requests[0], "x-api-key", kNewKey)) << requests[0];
     EXPECT_NE(requests[0].body.find(R"("model":"claude-haiku-5-5")"), std::string::npos) << requests[0];
-    EXPECT_NE(requests[0].body.find(kTestQuestion), std::string::npos) << requests[0];
+    // Keys in byte order, no spaces: the exact bytes sent.
+    EXPECT_NE(requests[0].body.find(R"("max_tokens":512,)"), std::string::npos) << requests[0];
+    // The same request as every classification, thinking off for this model included.
+    EXPECT_NE(requests[0].body.find(R"("thinking":{"type":"disabled"})"), std::string::npos) << requests[0];
+    EXPECT_NE(
+        requests[0].body.find(
+            R"("messages":[{"content":[{"text":"list the files in this directory","type":"text"}],"role":"user"}])"),
+        std::string::npos)
+        << requests[0];
+    EXPECT_EQ(kTestRequest, "list the files in this directory");
+    // No fingerprint (FP-6).
+    EXPECT_EQ(requests[0].body.find("Architecture: "), std::string::npos) << requests[0];
+    EXPECT_EQ(requests[0].body.find("Kernel: "), std::string::npos) << requests[0];
+}
+
+TEST(SetupWrappers, ATestReplyThatIsNotAClassificationFails)
+{
+    std::vector<ben::ai::HttpRequest> requests;
+    const std::string chat_reply = std::string(kReplyStream)
+                                       .replace(
+                                           kReplyStream.find(R"({\"classification\": \"command_assistance\"})"),
+                                           std::string_view(R"({\"classification\": \"command_assistance\"})").size(),
+                                           R"({\"explanation\": \"Hello!\", \"choices\": []})");
+    ben::ai::AnthropicProvider provider(
+        key(kNewKey), "claude-haiku-5-5", ben::ai::kDefaultMaxTokens,
+        std::make_unique<FakeTransport>(requests, CannedResponse{.status = 200, .body = chat_reply}), kTimeout);
+
+    const Verification verification = verify_until_cancelled(provider);
+
+    const auto* error = std::get_if<ProviderError>(&verification);
+    ASSERT_NE(error, nullptr);
+    EXPECT_EQ(error->message, "Anthropic's reply was not in the expected form: an unknown field");
 }
 
 TEST(SetupWrappers, ATestThatFailsGivesTheReason)
@@ -1204,7 +1245,9 @@ TEST(FirstRun, BenWithoutSettingsRunsSetupAndThenStartsTheShellWithWhatItTested)
     shell.check = [&]
     {
         EXPECT_EQ(saved_key(store), kNewKey);
-        EXPECT_EQ(read(dir.settings()), "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n");
+        EXPECT_EQ(
+            read(dir.settings()),
+            "provider = \"anthropic\"\nai-shortcut = \"Ctrl+]\"\ndefault-model = \"claude-haiku-5-5\"\n");
     };
     std::ostringstream messages;
     std::ostringstream errors;
@@ -1226,7 +1269,9 @@ TEST(FirstRun, BenWithoutSettingsRunsSetupAndThenStartsTheShellWithWhatItTested)
 TEST(FirstRun, CompleteSettingsStartTheShellWithoutSetupOrARequest)
 {
     const TestDir dir("launch-complete");
-    write(dir.settings(), "provider = \"anthropic\"\ndefault-model = \"claude-opus-5-5\"\n");
+    write(
+        dir.settings(),
+        "provider = \"anthropic\"\ndefault-model = \"claude-opus-5-5\"\nai-shortcut = \"Ctrl+Space\"\n");
     TestStore store(std::optional<ApiKey>(key(kSavedKey)));
     // Nothing scripted: any question or request fails the test.
     FakeIo fake;
@@ -1250,7 +1295,7 @@ TEST(FirstRun, CompleteSettingsStartTheShellWithoutSetupOrARequest)
 TEST(FirstRun, AnUnsetProviderOnATerminalRunsSetup)
 {
     const TestDir dir("launch-no-provider");
-    write(dir.settings(), "default-model = \"claude-haiku-5-5\"\n");
+    write(dir.settings(), "default-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+Space\"\n");
     TestStore store(std::optional<ApiKey>(key(kSavedKey)));
     FakeIo fake;
     // Anthropic, the saved key, the saved model.
@@ -1273,13 +1318,15 @@ TEST(FirstRun, AnUnsetProviderOnATerminalRunsSetup)
     EXPECT_EQ(shell.started[0].model, "claude-haiku-5-5");
     EXPECT_EQ(shell.started[0].api_key->secret(), kSavedKey);
     // The provider chosen is saved; the unchanged model is kept as it was.
-    EXPECT_EQ(read(dir.settings()), "default-model = \"claude-haiku-5-5\"\nprovider = \"anthropic\"\n");
+    EXPECT_EQ(
+        read(dir.settings()),
+        "default-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+Space\"\nprovider = \"anthropic\"\n");
 }
 
-TEST(FirstRun, AnUnsetProviderWithoutATerminalStillMeansAnthropic)
+TEST(FirstRun, AnUnsetProviderWithoutATerminalIsReportedAndNeverMeansAnthropic)
 {
     const TestDir dir("launch-no-provider-no-terminal");
-    write(dir.settings(), "default-model = \"claude-haiku-5-5\"\n");
+    write(dir.settings(), "default-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+Space\"\n");
     TestStore store(std::optional<ApiKey>(key(kSavedKey)));
     ShellRecorder shell;
     std::ostringstream messages;
@@ -1287,17 +1334,64 @@ TEST(FirstRun, AnUnsetProviderWithoutATerminalStillMeansAnthropic)
 
     const int status = launch_or_set_up(dir.settings(), store, std::nullopt, shell.starter(), messages, errors);
 
-    EXPECT_EQ(status, 0);
-    EXPECT_EQ(errors.str(), "");
+    EXPECT_EQ(status, kExitError);
+    EXPECT_EQ(errors.str(), std::format("ben: {}\n", kProviderNotSet));
+    EXPECT_TRUE(shell.started.empty());
+    EXPECT_EQ(read(dir.settings()), "default-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+Space\"\n");
+}
+
+TEST(FirstRun, AnExistingFileWithoutTheAiShortcutIsReportedBeforeSetupAsksAnything)
+{
+    // Complete but for the shortcut, and incomplete otherwise too: either way the shortcut is
+    // reported first, nothing is asked or sent, and the file is never changed (D-39).
+    for (const std::string& contents :
+         {std::string("provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n"), std::string("# mine\n"),
+          std::string()})
+    {
+        const TestDir dir("launch-no-shortcut");
+        write(dir.settings(), contents);
+        TestStore store(std::optional<ApiKey>(key(kSavedKey)));
+        FakeIo fake;
+        ShellRecorder shell;
+        std::ostringstream messages;
+        std::ostringstream errors;
+
+        const int status = launch_or_set_up(dir.settings(), store, fake.io(), shell.starter(), messages, errors);
+
+        EXPECT_EQ(status, kExitError);
+        EXPECT_EQ(
+            errors.str(), std::format(
+                              "ben: {}: the required setting `ai-shortcut` is missing.\nRun `ben set ai-shortcut "
+                              "Ctrl+]` to add it.\n",
+                              dir.settings().string()));
+        EXPECT_EQ(messages.str(), "");
+        EXPECT_TRUE(fake.menus.empty());
+        EXPECT_TRUE(fake.listed_with.empty());
+        EXPECT_TRUE(fake.verified_with.empty());
+        EXPECT_TRUE(shell.started.empty());
+        EXPECT_EQ(read(dir.settings()), contents);
+    }
+}
+
+TEST(FirstRun, TheConfiguredAiShortcutReachesTheShell)
+{
+    const TestDir dir("launch-alt-enter");
+    write(dir.settings(), "provider = \"local\"\ndefault-model = \"claude-haiku-5-5\"\nai-shortcut = \"f5\"\n");
+    TestStore store(std::optional<ApiKey>{});
+    FakeIo fake;
+    ShellRecorder shell;
+    std::ostringstream messages;
+    std::ostringstream errors;
+
+    EXPECT_EQ(launch_or_set_up(dir.settings(), store, fake.io(), shell.starter(), messages, errors), 0);
     ASSERT_EQ(shell.started.size(), 1U);
-    EXPECT_EQ(shell.started[0].provider, ben::shell::ChatProvider::Anthropic);
-    EXPECT_EQ(read(dir.settings()), "default-model = \"claude-haiku-5-5\"\n");
+    EXPECT_EQ(shell.started[0].ai_shortcut, ben::shell::AiShortcut::F5);
 }
 
 TEST(FirstRun, TheLocalProviderStartsWithoutAKeyOrSetup)
 {
     const TestDir dir("launch-local");
-    write(dir.settings(), "provider = \"local\"\ndefault-model = \"claude-haiku-5-5\"\n");
+    write(dir.settings(), "provider = \"local\"\ndefault-model = \"claude-haiku-5-5\"\nai-shortcut = \"Ctrl+Space\"\n");
     // Not even readable: the local stand-in never asks.
     TestStore store(std::unexpected(StoreError{.reason = "no Secret Service"}));
     FakeIo fake;
@@ -1326,7 +1420,9 @@ TEST(FirstRun, WithoutATerminalTheMissingSettingsAreListedAsBefore)
     const int status = launch_or_set_up(dir.settings(), store, std::nullopt, shell.starter(), messages, errors);
 
     EXPECT_EQ(status, kExitError);
-    EXPECT_EQ(errors.str(), std::format("ben: {}\nben: {}\n", kKeyNotSet, kModelNotSet));
+    EXPECT_EQ(
+        errors.str(),
+        std::format("ben: {}\nben: {}\nben: {}\n", kProviderNotSet, kModelNotSet, missing_ai_shortcut(dir.settings())));
     EXPECT_EQ(messages.str(), "");
     EXPECT_TRUE(shell.started.empty());
     EXPECT_FALSE(fs::exists(dir.settings()));
@@ -1534,7 +1630,9 @@ TEST(FirstRun, OnATerminalSetupRunsAndTheShellStarts)
     EXPECT_NE(screen.find("Testing selected model..."), std::string::npos);
     // The hidden prompt never shows the key.
     EXPECT_EQ(screen.find(kNewKey), std::string::npos);
-    EXPECT_EQ(read(dir.settings()), "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n");
+    EXPECT_EQ(
+        read(dir.settings()),
+        "provider = \"anthropic\"\nai-shortcut = \"Ctrl+]\"\ndefault-model = \"claude-haiku-5-5\"\n");
 }
 
 TEST(FirstRun, WithoutATerminalSetupCannotRun)

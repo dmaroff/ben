@@ -19,7 +19,7 @@ constexpr TerminalSize kFallbackSize{.rows = 24, .columns = 80};
 // The rows that are not choices: the title and the keys.
 constexpr std::size_t kFrameRows = 2;
 
-constexpr std::string_view kKeys = "Up/Down: move, Enter: choose, Esc: back";
+constexpr std::string_view kKeys = "Up/Down: move, Enter: choose, Esc: ";
 constexpr std::string_view kHideCursor = "\x1b[?25l";
 constexpr std::string_view kShowCursor = "\x1b[?25h";
 constexpr std::string_view kHighlight = "\x1b[7m";
@@ -298,7 +298,8 @@ std::vector<MenuLine> menu_lines(
     std::string_view title,
     const std::vector<std::string>& labels,
     MenuSelection& selection,
-    TerminalSize size)
+    TerminalSize size,
+    EscapeLabel escape)
 {
     const std::size_t visible = visible_choices(labels.size(), size);
     selection.scroll_into_view(visible);
@@ -314,6 +315,7 @@ std::vector<MenuLine> menu_lines(
         });
     }
     std::string keys(kKeys);
+    keys += escape == EscapeLabel::Cancel ? "cancel" : "back";
     if (visible < labels.size())
     {
         keys += std::format("  ({} of {})", selection.selected() + 1, labels.size());
@@ -345,7 +347,8 @@ std::optional<MenuResult> apply(MenuKey key, MenuSelection& selection)
 std::expected<MenuResult, std::string> choose(
     std::string_view title,
     const std::vector<std::string>& labels,
-    std::size_t selected)
+    std::size_t selected,
+    EscapeLabel escape)
 {
     if (labels.empty())
     {
@@ -369,7 +372,7 @@ std::expected<MenuResult, std::string> choose(
     std::optional<MenuResult> result;
     while (!result)
     {
-        if (!drawing.draw(menu_lines(title, labels, selection, drawing.size())))
+        if (!drawing.draw(menu_lines(title, labels, selection, drawing.size(), escape)))
         {
             return std::unexpected(describe_write_error(errno));
         }

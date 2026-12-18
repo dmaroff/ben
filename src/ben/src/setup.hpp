@@ -111,9 +111,11 @@ struct Signalled
 
 using SetupResult = std::variant<setup_result::Completed, setup_result::Cancelled, setup_result::Signalled>;
 
-// The question the test request asks: short, so the test costs little, and answered like
-// any Chat question, so it proves the model returns a reply Ben can read.
-inline constexpr std::string_view kTestQuestion = "Reply with a one-line greeting.";
+// The fixed request the model test classifies (D-53): short, so the test costs little, and
+// classified as every request made with the AI shortcut is, with structured outputs, so it
+// proves the model returns a reply Ben can read. Nothing else is sent: no fingerprint
+// (FP-6).
+inline constexpr std::string_view kTestRequest = "list the files in this directory";
 
 // Runs setup for the settings file at `path` and the key in `store`. Progress and failures
 // are written to `messages`. The error is a message to show: the settings file or the
@@ -136,8 +138,9 @@ inline constexpr std::string_view kTestQuestion = "Reply with a one-line greetin
 // The same through `transport`, for tests.
 [[nodiscard]] ListedModels list_models_until_cancelled(const ben::ai::ApiKey& key, const ben::ai::Transport& transport);
 
-// Sends `kTestQuestion` to `model` with `AnthropicProvider`, which `Ctrl+C` stops. It
-// worked when the reply was read as Ben reads every reply.
+// Classifies `kTestRequest` with `model` through `AnthropicProvider`, which `Ctrl+C` stops.
+// It worked when the reply was read as Ben reads every classification, whatever the
+// classification.
 [[nodiscard]] Verification verify_until_cancelled(const ben::ai::ApiKey& key, const std::string& model);
 // The same with `provider`, which tests make with their own transport.
 [[nodiscard]] Verification verify_until_cancelled(ben::ai::AnthropicProvider& provider);
@@ -162,9 +165,9 @@ inline constexpr std::string_view kTestQuestion = "Reply with a one-line greetin
 // Plain `ben`. With every setting in place, starts the shell with them and asks Anthropic
 // nothing. With some missing and `setup` given, runs setup instead of listing them, and
 // starts the shell with the settings it tested and saved; cancelled or failed, the shell
-// does not start. Here an unset provider counts as missing, rather than meaning Anthropic.
-// Without `setup` (no terminal), the same as `launch`, where an unset provider still means
-// Anthropic. Setup's progress goes to `messages`; problems go to `errors`. Returns the exit
+// does not start. An existing settings file without `ai-shortcut` is reported before setup
+// asks anything, and setup does not run (D-39). Without `setup` (no terminal), the same as
+// `launch`. Setup's progress goes to `messages`; problems go to `errors`. Returns the exit
 // status: after a signal, 128 plus its number.
 [[nodiscard]] int launch_or_set_up(
     const std::expected<std::filesystem::path, ConfigError>& path,

@@ -2,9 +2,11 @@
 // connects the commands to the real terminal, settings file and credential store.
 
 #include <csignal>
+#include <cstdlib>
 #include <iostream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -34,8 +36,21 @@ int main(int argc, char** argv)
         std::cout << ben::app::kHelp;
         return 0;
     }
+    if (std::holds_alternative<ben::app::command::Fingerprint>(*command))
+    {
+        // Reads no settings: it works whatever their state.
+        return ben::app::show_fingerprint(std::cout);
+    }
     if (std::holds_alternative<ben::app::command::Launch>(*command))
     {
+        // Inside a shell Ben started, nothing else is done: no settings, credential store,
+        // provider, PTY or bash (SH-12). The other commands work there as anywhere.
+        const char* marker = std::getenv(std::string(ben::shell::kActiveSessionEnvVar).c_str());
+        if (ben::app::inside_ben_session(marker != nullptr ? std::optional<std::string_view>(marker) : std::nullopt))
+        {
+            std::cerr << "ben: " << ben::app::kNestedSession << '\n';
+            return ben::app::kExitError;
+        }
         // Checked before anything else, so bash never starts without them (CFG-1). Missing
         // ones are set up on the terminal when there is one.
         ben::app::OsKeyStore store;
@@ -80,6 +95,13 @@ int main(int argc, char** argv)
     {
         std::cerr << "ben: " << ben::app::to_string(path.error()) << '\n';
         return ben::app::kExitError;
+    }
+    // `ben set ai-shortcut` without a value offers the supported keys in a menu on a
+    // terminal. Without one, the value is read from standard input, as for other settings.
+    if (const auto* set = std::get_if<ben::app::command::Set>(&*command);
+        set != nullptr && set->property == ben::app::Property::AiShortcut && !set->value && ben::app::can_run_setup())
+    {
+        return ben::app::choose_ai_shortcut(*path, ben::app::choose, std::cout, std::cerr);
     }
     return ben::app::configure(*command, *path, std::cin, std::cout, std::cerr);
 }
