@@ -65,15 +65,16 @@ public:
     {
         return !anchor_.has_value();
     }
-    // Whether the user has not scrolled away from the newest messages: the view follows the
-    // newest row, or shows a long reply from its start, where Ben put it.
-    [[nodiscard]] bool follows_latest() const
+    // Whether the view is pinned to a reply's first row, where Ben put it: only the user's
+    // scrolling takes it away.
+    [[nodiscard]] bool pinned() const
     {
-        return !anchor_.has_value() || automatic_;
+        return pinned_;
     }
-    // Shows the rows from `first`, or the newest rows where those include it, without taking
-    // it as the user's scrolling.
-    void show_from(const std::vector<TranscriptRow>& rows, std::size_t height, std::size_t first);
+    // Pins the view to the row `first`, which is the top row shown even where fewer rows follow
+    // it than the view has. A resize or a redraw keeps it, as it is the exchange and row that
+    // are kept. Scrolling unpins it.
+    void show_from(const std::vector<TranscriptRow>& rows, std::size_t first);
     // The index of the first row shown.
     [[nodiscard]] std::size_t first_row(const std::vector<TranscriptRow>& rows, std::size_t height) const;
     [[nodiscard]] bool newer_below(const std::vector<TranscriptRow>& rows, std::size_t height) const
@@ -87,6 +88,7 @@ public:
     void end()
     {
         anchor_.reset();
+        pinned_ = false;
     }
     // A view that shows the newest row, after a resize for example, follows again.
     void settle(const std::vector<TranscriptRow>& rows, std::size_t height);
@@ -102,7 +104,7 @@ private:
 
     std::optional<Anchor> anchor_;
     // The anchor was set by `show_from`, not by a key.
-    bool automatic_ = false;
+    bool pinned_ = false;
 };
 
 enum class ShelfFocus
@@ -127,8 +129,8 @@ inline constexpr std::size_t kShelfHeaderRows = 2;
 // The header below it, centred in `width` columns, in the same colour: the shelf's title, the
 // focus in words, `state` where there is one, so it is clear without colour, what the keys do, and a note when newer
 // messages are below. `keys` is a list joined as the header is, the most needed first. Where
-// that is too wide, the note is shortened, then keys are left out from the end, then the title,
-// and what is left is cut before the note.
+// that is too wide, the note is shortened, then the state is left out, then keys are left out from the end, then the
+// title, and what is left is cut before the note.
 [[nodiscard]] std::string header_row(
     std::size_t width,
     bool utf8,

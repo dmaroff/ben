@@ -78,8 +78,10 @@ enum class ShelfKey
     Escape,
     Dismiss,
     Focus,
-    // The AI shortcut: back to bash, which is sent it as if typed there (SHF-5).
+    // The AI shortcut: closes the shelf and is sent to bash as if typed there (SHF-5).
     Ask,
+    // A key, a sequence or a paste that means nothing here: the core says typing needs Bash.
+    Ignored,
 };
 
 // Reads the keys typed while the shelf has focus. None of the bytes go anywhere else: a key

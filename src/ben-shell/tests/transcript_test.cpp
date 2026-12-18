@@ -199,23 +199,78 @@ TEST(TranscriptScroll, FollowsTheNewestUntilScrolledBackAndThenHoldsItsPlace)
     EXPECT_EQ(rows.back().text, "Thinking, please wait...");
 }
 
-TEST(TranscriptScroll, ShowingAReplyFromItsStartIsNotTheUsersScrolling)
+TEST(TranscriptScroll, ARepliesFirstRowIsPinnedAtTheTopUntilTheUserScrolls)
 {
     const Transcript transcript = numbered(10);
     const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
     TranscriptScroll scroll;
-    scroll.show_from(rows, 5, 4);
+    scroll.show_from(rows, 4);
     EXPECT_EQ(scroll.first_row(rows, 5), 4U);
-    EXPECT_TRUE(scroll.follows_latest());
+    EXPECT_TRUE(scroll.pinned());
     EXPECT_TRUE(scroll.newer_below(rows, 5));
-    // A key that moves the view is.
+    // A redraw keeps it.
+    scroll.settle(rows, 5);
+    EXPECT_EQ(scroll.first_row(rows, 5), 4U);
+    // A key that moves the view unpins it.
     scroll.up(rows, 5, 1);
-    EXPECT_FALSE(scroll.follows_latest());
+    EXPECT_FALSE(scroll.pinned());
+    EXPECT_EQ(scroll.first_row(rows, 5), 3U);
     scroll.end();
-    EXPECT_TRUE(scroll.follows_latest());
-    // Where the newest rows include the row asked for, the view follows them.
-    scroll.show_from(rows, 5, 27);
     EXPECT_TRUE(scroll.following());
+    EXPECT_FALSE(scroll.pinned());
+}
+
+TEST(TranscriptScroll, AShortReplyIsTopAlignedWithBlankRowsBelow)
+{
+    const Transcript transcript = numbered(10);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
+    TranscriptScroll scroll;
+    // The last reply: the view is taller than what is left, and still starts at it.
+    const std::size_t last_reply = rows.size() - 1;
+    scroll.show_from(rows, last_reply);
+    EXPECT_EQ(scroll.first_row(rows, 8), last_reply);
+    EXPECT_EQ(rows[scroll.first_row(rows, 8)].text, "reply 10");
+    EXPECT_FALSE(scroll.newer_below(rows, 8));
+    scroll.settle(rows, 8);
+    EXPECT_EQ(scroll.first_row(rows, 8), last_reply) << "a redraw does not move it to the bottom";
+    // Earlier turns are above, a key away: the view stops being pinned, and shows them.
+    scroll.up(rows, 8, 1);
+    EXPECT_FALSE(scroll.pinned());
+    const std::size_t first = scroll.first_row(rows, 8);
+    EXPECT_LT(first, last_reply);
+    EXPECT_EQ(rows[first + 7].text, "reply 10") << "the newest reply is still in view";
+}
+
+TEST(TranscriptScroll, AResizeKeepsThePinnedReplyAtTheTop)
+{
+    Transcript transcript;
+    transcript.resolve(transcript.submit("first"), AssistantReply{.text = "old reply"});
+    std::string long_text;
+    for (int number = 0; number < 30; ++number)
+    {
+        long_text += "a line of the explanation\n";
+    }
+    const std::uint64_t id = transcript.submit("second");
+    transcript.resolve(id, AssistantReply{.text = long_text + "last"});
+    TranscriptScroll scroll;
+    std::vector<TranscriptRow> rows = layout_transcript(transcript, 80, true);
+    std::size_t first_reply = 0;
+    for (std::size_t index = 0; index < rows.size(); ++index)
+    {
+        if (rows[index].exchange == id && rows[index].text.starts_with("a line"))
+        {
+            first_reply = index;
+            break;
+        }
+    }
+    scroll.show_from(rows, first_reply);
+    for (const std::size_t width : {80U, 30U, 80U})
+    {
+        rows = layout_transcript(transcript, width, true);
+        scroll.settle(rows, 9);
+        EXPECT_EQ(rows[scroll.first_row(rows, 9)].text.substr(0, 6), "a line") << width;
+        EXPECT_EQ(rows[scroll.first_row(rows, 9)].exchange, id) << width;
+    }
 }
 
 TEST(TranscriptScroll, HomeEndAndEitherEndOfTheTranscript)
@@ -292,12 +347,12 @@ TEST(ShelfRendering, TheHeaderNamesTheFocusAndItsKeysCentred)
         "   \x1b[38;5;244mBen AI shelf · Bash focus · F7 focuses\x1b[0m");
     const std::string shelf = header_row(80, true, ShelfFocus::Shelf, "Enter places · Esc Bash", true, colors);
     EXPECT_NE(
-        shelf.find("\x1b[38;5;179mBen AI shelf · Shelf focus · Enter places · Esc Bash · ↓ newer messages"),
+        shelf.find("\x1b[38;5;179mBen AI shelf · Viewer focus · Enter places · Esc Bash · ↓ newer messages"),
         std::string::npos)
         << shelf;
     // Without colour the words say it, and ASCII stays ASCII.
     EXPECT_EQ(
-        header_row(41, false, ShelfFocus::Shelf, "F7 closes", false, {}), " Ben AI shelf - Shelf focus - F7 closes");
+        header_row(41, false, ShelfFocus::Shelf, "F7 closes", false, {}), " Ben AI shelf - Viewer focus - F7 closes");
 }
 
 TEST(ShelfRendering, ANarrowHeaderIsAbbreviatedAndNeverOverflows)
@@ -309,14 +364,14 @@ TEST(ShelfRendering, ANarrowHeaderIsAbbreviatedAndNeverOverflows)
         const std::string row = header_row(width, true, ShelfFocus::Shelf, keys, newer, {});
         return row.substr(std::min(row.find_first_not_of(' '), row.size()));
     };
-    EXPECT_EQ(at(80, false), "Ben AI shelf · Shelf focus · Enter places · Esc Bash · q/F7 close · Tab next");
+    EXPECT_EQ(at(80, false), "Ben AI shelf · Viewer focus · Enter places · Esc Bash · q/F7 close · Tab next");
     // The note is shortened first, then keys are left out from the end.
-    EXPECT_EQ(at(80, true), "Ben AI shelf · Shelf focus · Enter places · Esc Bash · q/F7 close · ↓ newer");
-    EXPECT_EQ(at(60, false), "Ben AI shelf · Shelf focus · Enter places · Esc Bash");
+    EXPECT_EQ(at(80, true), "Ben AI shelf · Viewer focus · Enter places · Esc Bash · q/F7 close · ↓ newer");
+    EXPECT_EQ(at(60, false), "Ben AI shelf · Viewer focus · Enter places · Esc Bash");
     // Then the title, and then the rest is cut, keeping the note.
-    EXPECT_EQ(at(30, false), "Shelf focus · Enter places");
-    EXPECT_EQ(at(30, true), "Shelf focus · Enter… · ↓ newer");
-    EXPECT_EQ(at(8, false), "Shelf f…");
+    EXPECT_EQ(at(30, false), "Viewer focus · Enter places");
+    EXPECT_EQ(at(30, true), "Viewer focus · Ente… · ↓ newer");
+    EXPECT_EQ(at(8, false), "Viewer …");
     for (std::size_t width = 0; width <= 100; ++width)
     {
         for (const bool newer : {false, true})

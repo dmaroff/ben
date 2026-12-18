@@ -515,8 +515,12 @@ constexpr std::string_view kTroubleshootingInstructions =
     "direct, at most 4000 characters; it may ask a question. The step, when there is a useful one, is a single "
     "Bash command line that the user can review and run themselves, with a short description of what it is for. "
     "Prefer a step that only looks before one that changes anything, and say in the description when it changes or "
-    "deletes something. Do not put further commands in the explanation for the user to run. Give the step as null "
-    "when you need an answer first.\n"
+    "deletes something. Do not put further commands in the explanation for the user to run.\n"
+    "\n"
+    "When one safe, read-only diagnostic command would help the investigation move forward, give it as the step. "
+    "Give the step as null when an explanation or a question to the user is the better reply, when you need an "
+    "answer first, or when no command would help. Do not repeat a step you already gave unless it is needed again; "
+    "the explanation may refer to it. Never invent a command only to have one.\n"
     "\n"
     "If the user turns to an unrelated problem, answer it.";
 

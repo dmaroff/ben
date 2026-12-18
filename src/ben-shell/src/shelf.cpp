@@ -60,6 +60,14 @@ std::vector<ShelfKey> ShelfKeyDecoder::decode(std::string_view bytes, readline::
     std::string text = std::move(pending_) + std::string(bytes);
     reset();
     std::vector<ShelfKey> keys;
+    // One notice is enough for a run of keys that mean nothing.
+    const auto ignore = [&keys]
+    {
+        if (keys.empty() || keys.back() != ShelfKey::Ignored)
+        {
+            keys.push_back(ShelfKey::Ignored);
+        }
+    };
     // Keeps the rest of the read until more of it comes, or the deadline passes.
     const auto hold = [&](std::size_t from)
     {
@@ -106,6 +114,10 @@ std::vector<ShelfKey> ShelfKeyDecoder::decode(std::string_view bytes, readline::
             {
                 keys.push_back(ShelfKey::Dismiss);
             }
+            else
+            {
+                ignore();
+            }
             ++at;
             continue;
         }
@@ -122,6 +134,7 @@ std::vector<ShelfKey> ShelfKeyDecoder::decode(std::string_view bytes, readline::
             {
                 const std::size_t end = rest.find_first_not_of("0123456789;", 3);
                 at += end == std::string_view::npos ? rest.size() : end + 1;
+                ignore();
                 continue;
             }
             keys.push_back(ShelfKey::Escape);
@@ -132,6 +145,7 @@ std::vector<ShelfKey> ShelfKeyDecoder::decode(std::string_view bytes, readline::
         {
             // Alt with a key: it has no meaning here.
             at += 2;
+            ignore();
             continue;
         }
         // `ESC [ parameters final` or `ESC O final`.
@@ -149,6 +163,7 @@ std::vector<ShelfKey> ShelfKeyDecoder::decode(std::string_view bytes, readline::
         if (sequence == kPasteStart)
         {
             in_paste_ = true;
+            ignore();
         }
         else if (sequence == "\x1b[A" || sequence == "\x1bOA")
         {
@@ -173,6 +188,10 @@ std::vector<ShelfKey> ShelfKeyDecoder::decode(std::string_view bytes, readline::
         else if (sequence == "\x1b[F" || sequence == "\x1bOF" || sequence == "\x1b[4~" || sequence == "\x1b[8~")
         {
             keys.push_back(ShelfKey::End);
+        }
+        else if (sequence != kPasteStart)
+        {
+            ignore();
         }
     }
     return keys;

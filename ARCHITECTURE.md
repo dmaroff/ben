@@ -1061,7 +1061,7 @@ Every request goes through the same start: the thinking line beneath the prompt 
 
 - A plain value type in `ben-shell`, owned by the core (`transcript.hpp`): a list of exchanges, each a request and its outcome, `Thinking`, `AssistantReply` (text and commands, each a validated `CommandLine` with its description), `Failed` or `Cancelled`, held in a `std::variant`. It keeps the session's most recent 1,000 exchanges and marks that older ones were removed (SHF-6). S5 and S6 add the conversation's divider and the prepared-history preview. It has no knowledge of the terminal.
 - Rendering is a pure function from the transcript, the width, the height and the scroll position to the shelf's rows, so it is tested without a terminal. Requests are right-aligned and replies left-aligned. Wrapping is by display width (`wcwidth`, conservative for unknown characters), reusing the model dialog's `cut_to_width`. All text is sanitized first (SEC-11).
-- Scrolling follows the newest message while the view is at the bottom; otherwise it keeps its position and shows an indicator for newer messages (SHF-8).
+- A new reply is pinned with its first row at the top of the view until the user scrolls; redraws and resizes keep the pinned row, and an indicator shows newer messages below (SHF-8, D-70).
 - **Colours.** The separator is neutral grey with Bash focus, and `shelf_focus_color` with shelf focus. The fallback is the prompt mark's, `hint_style`: 24-bit when `COLORTERM` says so, otherwise the nearest of 256 colours (`#C5A344` is colour 179), otherwise a basic colour; with `NO_COLOR` or a dumb terminal, the label alone.
 - **Separator and header (S3 refinement, 2026-12-15).** The shelf's first row is an unbroken rule across every column; the second holds the title, the focus, the keys and the newer-messages note, centred, in the rule's colour. The rest is the conversation: 8 rows at the default height of 10. A header too wide for the terminal shortens the note, then leaves out keys from the end, then the title, and cuts what is left before the note; the first of the keys, which may be the reason nothing was placed, is cut rather than left out. Neither row can wrap, as Ben draws with autowrap off. At the least height, 3, one row of conversation is left.
 
@@ -1097,7 +1097,7 @@ Built in S5, except `Include recent history`:
 - **The reply.** An explanation and at most one step (AIR-8), with the strict validation and the single correction attempt of command replies (AIR-9). A troubleshooting request allows 8,192 reply tokens (`kTroubleshootingMaxTokens`), more than a command's, as the model's thinking counts against it too.
 - **A command (S5R).** A reply's step is placed over the request by the same acknowledged `place` as a command request's, so bash keeps its question for the toggle, and the core's step record, not the refinement record, takes the command once bash acknowledges it. The line beneath says `Press F7 to view AI explanation` (SUG-17). The viewer is not opened.
 - **No command.** The viewer opens, Bash keeping the focus, and the request is cleared by a placement of nothing over exactly that request (TRB-25). After any failure the line is left.
-- **Opening later.** A reply that arrives while the viewer is closed is remembered, so opening it starts a long reply at its beginning (SHF-8).
+- **Opening later.** A reply that arrives while the viewer is closed is remembered, so opening it pins the newest reply at the top, while reopening without a new reply keeps the user's position (SHF-8).
 - Output reaches the AI only through Send (TRB-22).
 - **Limits (TRB-19).** `conversation-limit` answered exchanges; 64 KiB of earlier turns in one request, whole turns left out oldest first; 4,096 characters of explanation.
 - **Ending (TRB-18, D-69).** `route_submission` returns `route::EndConversation` for a line that `is_end_word` accepts while a conversation is active: the whole line, case-insensitive, blanks trimmed, with an optional leading `/`. The core then calls `TroubleshootingSession::end()`, drops the step and inline records, marks the transcript ended, clears the line as TRB-25 does and says `Conversation ended`. Nothing is classified or sent, and a reply for an earlier request finds no pending id and is discarded. The record in AI History is not made, as no AI request was.
@@ -1121,7 +1121,7 @@ All optional (CFG-1), in `settings.toml`:
 |---|---|---|
 | `focus-shortcut` | `F7` (D-60) | `F2`, `F3`, `F4`, `F7`, `F8`, `F9` or `Ctrl+^`, never the same as `ai-shortcut`; a user's own binding is kept (CFG-11). |
 | `shelf-dismiss-key` | `q` | One lowercase letter, `a` to `z` (CFG-12). |
-| `shelf-height` | `10` | At least 3, with Bash keeping 8 rows (CFG-13). |
+| `shelf-height` | `22` | At least 3, with Bash keeping 8 rows (CFG-13). |
 | `command-insert-delay-ms` | `15` | 0 to 1,000 ms a character; 0 shows a command at once (CFG-15). Inline mode too. |
 | `conversation-limit` | `100` | 1 to 1,000 exchanges (CFG-14). |
 | `[appearance] shelf_focus_color` | `#C5A344` | `#RRGGBB` (CFG-9). |

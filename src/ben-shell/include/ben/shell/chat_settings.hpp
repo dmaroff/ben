@@ -133,7 +133,7 @@ inline constexpr Rgb kDefaultShelfFocusColor{.red = 0xC5, .green = 0xA3, .blue =
 // and header included.
 inline constexpr AiShortcut kDefaultFocusShortcut = AiShortcut::F7;
 inline constexpr char kDefaultShelfDismissKey = 'q';
-inline constexpr std::uint16_t kDefaultShelfRows = 10;
+inline constexpr std::uint16_t kDefaultShelfRows = 22;
 
 // The most answered exchanges a troubleshooting conversation holds unless `conversation-limit`
 // says otherwise, and the most it may say (CFG-14).

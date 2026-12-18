@@ -1317,6 +1317,11 @@ public:
         {
             EXPECT_EQ(run_ben({"set", name, value}, dir.path(), home_.string()).status, 0) << name;
         }
+        // Ten rows, so Bash keeps 14 of the 24, whatever the default is.
+        {
+            std::ofstream settings(settings_in(home_), std::ios::app);
+            settings << "shelf-height = 10\n";
+        }
         if (std::optional<std::string> problem = isolation_problem({}, dir.path(), home_.string()))
         {
             ADD_FAILURE() << *problem;
@@ -1579,7 +1584,7 @@ bool focus_shelf(const TmuxBen& ben, std::size_t bash_rows = 14)
     return ben.wait_until(
         [bash_rows](const std::vector<std::string>& rows)
         {
-            return focus_is(rows, "Shelf focus", bash_rows);
+            return focus_is(rows, "Viewer focus", bash_rows);
         });
 }
 

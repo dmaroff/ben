@@ -3222,6 +3222,10 @@ Transcript sample_conversation()
     return transcript;
 }
 
+// The shelf's height in the tests, which do not depend on the default: ten rows, Bash keeping 14
+// of a 24-row terminal.
+inline const ShelfOptions kTenRowShelf{.rows = 10};
+
 class AskSession
 {
 public:
@@ -3234,7 +3238,7 @@ public:
         const std::vector<std::string>& history = {},
         bool history_fails = false,
         bool shelf = false,
-        const ShelfOptions& shelf_options = {},
+        const ShelfOptions& shelf_options = kTenRowShelf,
         const Transcript& conversation = sample_conversation(),
         std::size_t conversation_limit = kDefaultConversationLimit)
         : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(support::make_home(dir_, bashrc))
@@ -4905,7 +4909,7 @@ void answer_probe(AskSession& session)
 // An interactive bash with the shelf available, its prompt `$ `.
 struct ShelfSession
 {
-    explicit ShelfSession(const std::string& bashrc = "PS1='$ '\n", const ShelfOptions& options = {})
+    explicit ShelfSession(const std::string& bashrc = "PS1='$ '\n", const ShelfOptions& options = kTenRowShelf)
         : provider(suggested_reply()), session(provider, bashrc, AiShortcut::CtrlSpace, {}, false, true, options)
     {
         // A binding of the user's own for the focus key leaves the shelf unused, and then Ben
@@ -5168,7 +5172,7 @@ TEST(ShelfWithBash, EscSplitFromItsSequenceIsStillAnArrow)
     open_shelf(session);
     session.type("\x1b");
     press(session, "[A");
-    EXPECT_NE(session.shown().rfind("Shelf focus"), std::string::npos);
+    EXPECT_NE(session.shown().rfind("Viewer focus"), std::string::npos);
     EXPECT_EQ(session.shown().find("[A$"), std::string::npos);
     dismiss(session, "\x1b");
     EXPECT_TRUE(wait_for_pty_rows(session, 24));
@@ -5270,7 +5274,7 @@ TEST(ShelfWithBash, EscClosesTheShelfAndTheFocusKeyOpensItAgain)
     back_to_bash(session);
     EXPECT_EQ(session.pty_rows(), 14);
     const std::string drawn = drawn_by(session, kFocusKey);
-    EXPECT_NE(drawn.find("Shelf focus"), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_NE(drawn.find("Viewer focus"), std::string::npos) << ::testing::PrintToString(drawn);
     back_to_bash(session);
     run_line(session, "echo st''ill\r", "still\r\n");
     session.finish();
@@ -5318,7 +5322,8 @@ TEST(ShelfWithBash, TheConfiguredKeysAndHeightAreUsed)
 
 TEST(ShelfWithBash, AUsersOwnBindingOfAConfiguredFocusKeyIsKept)
 {
-    ShelfSession shelf("PS1='$ '\nbind '\"\\C-^\": \"mine\"'\n", ShelfOptions{.focus_shortcut = AiShortcut::CtrlCaret});
+    ShelfSession shelf(
+        "PS1='$ '\nbind '\"\\C-^\": \"mine\"'\n", ShelfOptions{.focus_shortcut = AiShortcut::CtrlCaret, .rows = 10});
     AskSession& session = shelf.session;
     EXPECT_NE(session.shown().find("binds Ctrl+^"), std::string::npos) << ::testing::PrintToString(session.shown());
     const std::size_t before = session.shown().size();
@@ -5413,7 +5418,7 @@ struct AiShelf
               {},
               false,
               true,
-              {},
+              kTenRowShelf,
               conversation,
               conversation_limit),
           screen{session}
@@ -5477,7 +5482,7 @@ TEST(InlineWithShelf, TheShelfWorksWhileARequestIsPendingAndTheReplyIsPlacedInli
             const std::size_t asked = session.shown().size();
             session.type(kAsk);
             ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", asked));
-            EXPECT_NE(shelf.screen.press(kFocusKey).find("Shelf focus"), std::string::npos);
+            EXPECT_NE(shelf.screen.press(kFocusKey).find("Viewer focus"), std::string::npos);
             EXPECT_NE(shelf.screen.press("\x1b[H").find("how do I find"), std::string::npos);
             // Closed and opened again.
             shelf.screen.press("q");
@@ -6132,6 +6137,142 @@ TEST(TroubleshootingInShelf, OpeningAndClosingTheViewerNeverChangesTheLine)
         session.finish();
         EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
     }
+}
+
+TEST(TroubleshootingInShelf, TheHeaderNamesTheFocusAndIgnoredKeysSaySoWithoutReachingBash)
+{
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {explanation_of("First.", "ls -l ~/.ssh"), explanation_of("Second.")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    const std::size_t from = session.shown().size();
+    submit(shelf, "why does ssh fail");
+    ASSERT_TRUE(shelf.screen.shows(kExplanationHint, from));
+    shelf.screen.settle(900ms);
+
+    // The viewer has the keyboard: the header says so, and keys that mean nothing are noted.
+    std::string drawn = shelf.screen.press(kFocusKey);
+    EXPECT_NE(drawn.find("Viewer focus"), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_NE(drawn.find("return to Bash"), std::string::npos) << ::testing::PrintToString(drawn);
+    drawn = shelf.screen.press("\x15");
+    EXPECT_NE(drawn.find("Typing needs Bash"), std::string::npos) << ::testing::PrintToString(drawn);
+    drawn = shelf.screen.press("/goodbye");
+    EXPECT_NE(drawn.find("Typing needs Bash"), std::string::npos);
+    shelf.screen.press("\r");
+    EXPECT_EQ(provider.classifications().size(), 1U);
+
+    // Esc returns to Bash and closes the viewer. The command was never touched.
+    shelf.screen.press("\x1b");
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+    expect_line(session, "ls -l ~/.ssh", std::nullopt);
+
+    // At Bash, Ctrl+U clears the line, and an ending word ends the conversation.
+    session.type("\x15");
+    session.watch(300ms);
+    expect_line(session, "", std::nullopt);
+    const std::size_t ended = session.shown().size();
+    submit(shelf, "/goodbye");
+    ASSERT_TRUE(shelf.screen.shows("Conversation ended", ended));
+    EXPECT_EQ(provider.classifications().size(), 1U);
+    EXPECT_EQ(provider.troubleshootings().size(), 1U);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(TroubleshootingInShelf, AViewerOpenedBySelfHasBashFocusAndSaysHowToEnterIt)
+{
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {explanation_of("What does it say?")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    const std::size_t from = session.shown().size();
+    submit(shelf, "writing fails");
+    ASSERT_TRUE(shelf.screen.shows("What does it say?", from));
+    shelf.screen.settle(700ms);
+    const std::string all = session.shown().substr(from);
+    EXPECT_NE(all.find("Bash focus"), std::string::npos);
+    EXPECT_NE(all.find("F7 enters viewer"), std::string::npos) << ::testing::PrintToString(all);
+    // At 80 columns "asks AI" is cut after the conversation state; the first hint stays.
+    // Bash has the keyboard: Ctrl+U and the ending word work at once.
+    session.type("typed");
+    ASSERT_TRUE(session.wait_for("typed", from));
+    session.type("\x15");
+    session.watch(300ms);
+    expect_line(session, "", std::nullopt);
+    session.finish();
+}
+
+TEST(TroubleshootingInShelf, ANewReplyReplacesTheScrollPositionButReopeningKeepsIt)
+{
+    const auto lengthy = [](std::string first, std::string last)
+    {
+        std::string text = first;
+        for (int number = 0; number < 40; ++number)
+        {
+            text += "\nmore of it";
+        }
+        return text + "\n" + last;
+    };
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {explanation_of(lengthy("FIRST-A", "LAST-A")), explanation_of(lengthy("FIRST-B", "LAST-B"))};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    std::size_t from = session.shown().size();
+    submit(shelf, "first problem");
+    ASSERT_TRUE(shelf.screen.shows("FIRST-A", from));
+    shelf.screen.settle(700ms);
+    EXPECT_EQ(session.shown().find("LAST-A", from), std::string::npos) << "not at the bottom";
+
+    // Scrolled to the end by the user, closed and opened again: the position is kept.
+    std::string drawn = shelf.screen.press(kFocusKey);
+    drawn = shelf.screen.press("\x1b[F");
+    EXPECT_NE(drawn.find("LAST-A"), std::string::npos);
+    shelf.screen.press("q");
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+    drawn = shelf.screen.press(kFocusKey);
+    ASSERT_TRUE(wait_for_pty_rows(session, 14));
+    EXPECT_NE(drawn.find("LAST-A"), std::string::npos) << ::testing::PrintToString(drawn);
+    shelf.screen.press("\x1b");
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+
+    // A new reply starts at its own first line, wherever the user had scrolled to.
+    from = session.shown().size();
+    submit(shelf, "second problem");
+    ASSERT_TRUE(shelf.screen.shows("FIRST-B", from));
+    shelf.screen.settle(700ms);
+    EXPECT_EQ(session.shown().find("LAST-B", from), std::string::npos);
+    session.finish();
+}
+
+TEST(TroubleshootingInShelf, TheDefaultHeightIs22RowsAdaptedToTheTerminal)
+{
+    ShelfSession shelf("PS1='$ '\n", ShelfOptions{});
+    AskSession& session = shelf.session;
+    // 24 rows: Bash keeps its eight.
+    std::size_t before = session.shown().size();
+    session.type(kFocusKey);
+    answer_cursor_query(session, before, "\x1b[5;3R");
+    ASSERT_TRUE(wait_for_pty_rows(session, 8));
+    session.watch(200ms);
+    // A taller terminal gives the viewer all 22 while it is open.
+    before = session.shown().size();
+    session.resize_screen(WindowSize{.rows = 40, .columns = 80});
+    answer_cursor_query(session, before, "\x1b[2;3R");
+    ASSERT_TRUE(wait_for_pty_rows(session, 18));
+    session.watch(200ms);
+    // A smaller one shrinks it, leaving Bash its eight rows.
+    before = session.shown().size();
+    session.resize_screen(WindowSize{.rows = 20, .columns = 80});
+    answer_cursor_query(session, before, "\x1b[2;3R");
+    ASSERT_TRUE(wait_for_pty_rows(session, 8));
+    session.watch(200ms);
+    // Closed, Bash has every row again.
+    dismiss(session, "q", "\x1b[2;3R");
+    ASSERT_TRUE(wait_for_pty_rows(session, 20));
+    session.finish();
 }
 
 TEST(TroubleshootingInShelf, AtTheLimitAFollowUpIsRefusedAndTheLineKept)

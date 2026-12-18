@@ -304,15 +304,17 @@ std::string Core::shelf_hint() const
     {
         return shelf_notice_;
     }
+    const bool utf8 = shelf_appearance_.utf8;
+    const std::string_view between = utf8 ? " \u00b7 " : " - ";
+    const std::string_view focus_key = ai_shortcut_key(shelf_options_.focus_shortcut).name;
     if (shelf_appearance_.focus == ShelfFocus::Bash)
     {
-        return std::format("{} focuses", ai_shortcut_key(shelf_options_.focus_shortcut).name);
+        return std::format(
+            "{1} enters viewer{0}{2} asks AI", between, focus_key, ai_shortcut_key(handoff_.ai_shortcut()).name);
     }
     // The most needed first: a narrow terminal cuts the end.
-    const bool utf8 = shelf_appearance_.utf8;
     return std::format(
-        "{} scroll{}Esc/{}/{} close", utf8 ? "\u2191\u2193" : "Up/Down", utf8 ? " \u00b7 " : " - ",
-        shelf_options_.dismiss_key, ai_shortcut_key(shelf_options_.focus_shortcut).name);
+        "Esc/{2} return to Bash{0}{1}/PgUp/PgDn scroll", between, utf8 ? "\u2191\u2193" : "Up/Down", focus_key);
 }
 
 std::optional<Core::ShelfView> Core::shelf_view() const
@@ -447,6 +449,11 @@ std::expected<void, IoError> Core::shelf_key(ShelfKey key)
             break;
         case ShelfKey::End:
             transcript_scroll_.end();
+            break;
+        case ShelfKey::Ignored:
+            // Not silently: typing is Bash's, and the keyboard is the viewer's until it is closed.
+            shelf_notice_ = std::format(
+                "Typing needs Bash: Esc or {} returns", ai_shortcut_key(shelf_options_.focus_shortcut).name);
             break;
         case ShelfKey::Escape:
         case ShelfKey::Dismiss:
@@ -1401,9 +1408,10 @@ void Core::show_new_reply()
         {
             return row.exchange == *unseen_reply_ && row.style != RowStyle::Request;
         });
-    if (reply != view->rows.end() && transcript_scroll_.follows_latest())
+    // A new reply replaces any earlier position, the user's scrolling included.
+    if (reply != view->rows.end())
     {
-        transcript_scroll_.show_from(view->rows, view->height, static_cast<std::size_t>(reply - view->rows.begin()));
+        transcript_scroll_.show_from(view->rows, static_cast<std::size_t>(reply - view->rows.begin()));
     }
     unseen_reply_.reset();
 }

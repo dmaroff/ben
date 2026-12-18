@@ -298,24 +298,31 @@ std::size_t TranscriptScroll::first_row(const std::vector<TranscriptRow>& rows, 
             found = index;
         }
     }
-    return std::min(found, last_first);
+    // A pinned view may leave blank rows below the last one.
+    return pinned_ ? found : std::min(found, last_first);
 }
 
 void TranscriptScroll::move_to(const std::vector<TranscriptRow>& rows, std::size_t height, std::size_t first)
 {
+    pinned_ = false;
     if (first + height >= rows.size())
     {
         anchor_.reset();
         return;
     }
     anchor_ = Anchor{.exchange = rows[first].exchange, .line = rows[first].line};
-    automatic_ = false;
 }
 
-void TranscriptScroll::show_from(const std::vector<TranscriptRow>& rows, std::size_t height, std::size_t first)
+void TranscriptScroll::show_from(const std::vector<TranscriptRow>& rows, std::size_t first)
 {
-    move_to(rows, height, first);
-    automatic_ = anchor_.has_value();
+    if (first >= rows.size())
+    {
+        anchor_.reset();
+        pinned_ = false;
+        return;
+    }
+    anchor_ = Anchor{.exchange = rows[first].exchange, .line = rows[first].line};
+    pinned_ = true;
 }
 
 void TranscriptScroll::up(const std::vector<TranscriptRow>& rows, std::size_t height, std::size_t count)
@@ -336,7 +343,7 @@ void TranscriptScroll::home(const std::vector<TranscriptRow>& rows, std::size_t 
 
 void TranscriptScroll::settle(const std::vector<TranscriptRow>& rows, std::size_t height)
 {
-    if (anchor_ && first_row(rows, height) + height >= rows.size())
+    if (anchor_ && !pinned_ && first_row(rows, height) + height >= rows.size())
     {
         anchor_.reset();
     }
@@ -424,7 +431,7 @@ std::string header_row(
     const auto before_note = [&]
     {
         std::string text = titled ? "Ben AI shelf" + std::string(between) : std::string();
-        text += focus == ShelfFocus::Bash ? "Bash focus" : "Shelf focus";
+        text += focus == ShelfFocus::Bash ? "Bash focus" : "Viewer focus";
         if (!state.empty())
         {
             text += between;

@@ -57,17 +57,30 @@ void expect_same_however_split(std::string_view input, std::optional<std::uint16
     EXPECT_EQ(out, whole) << "byte by byte";
 }
 
-TEST(ShelfLayout, NineRowsWhenTheTerminalIsTallEnoughThenFewerThenNone)
+TEST(ShelfLayout, TwentyTwoRowsWhenTheTerminalIsTallEnoughThenFewerThenNone)
 {
+    using ben::shell::kDefaultShelfRows;
+    EXPECT_EQ(kDefaultShelfRows, 22U);
+    // Bash keeps at least eight rows, and the shelf is the rest, up to its height.
+    EXPECT_EQ(
+        ben::shell::shelf_layout(WindowSize{.rows = 60, .columns = 80}),
+        (ShelfLayout{.shelf_rows = 22, .bash_rows = 38}));
+    EXPECT_EQ(
+        ben::shell::shelf_layout(WindowSize{.rows = 30, .columns = 80}),
+        (ShelfLayout{.shelf_rows = 22, .bash_rows = 8}));
     EXPECT_EQ(
         ben::shell::shelf_layout(WindowSize{.rows = 24, .columns = 80}),
-        (ShelfLayout{.shelf_rows = 10, .bash_rows = 14}));
+        (ShelfLayout{.shelf_rows = 16, .bash_rows = 8}));
     EXPECT_EQ(
         ben::shell::shelf_layout(WindowSize{.rows = 13, .columns = 80}),
         (ShelfLayout{.shelf_rows = 5, .bash_rows = 8}));
     EXPECT_EQ(
         ben::shell::shelf_layout(WindowSize{.rows = 11, .columns = 80}),
         (ShelfLayout{.shelf_rows = 3, .bash_rows = 8}));
+    // A height of the user's own overrides the default.
+    EXPECT_EQ(
+        ben::shell::shelf_layout(WindowSize{.rows = 24, .columns = 80}, 10),
+        (ShelfLayout{.shelf_rows = 10, .bash_rows = 14}));
     EXPECT_EQ(ben::shell::shelf_layout(WindowSize{.rows = 10, .columns = 80}), std::nullopt);
     EXPECT_EQ(ben::shell::shelf_layout(WindowSize{.rows = 24, .columns = 19}), std::nullopt);
 }
@@ -295,12 +308,14 @@ struct ShelfDriver
 {
     ShelfContext context{.size = {.rows = 24, .columns = 80}, .at_prompt = true, .can_draw = true, .now = {}};
     Shelf shelf{
-        context.size, [](ShelfLayout layout, std::uint16_t)
+        context.size,
+        [](ShelfLayout layout, std::uint16_t)
         {
             std::vector<std::string> rows(layout.shelf_rows);
             rows.front() = "Ben AI shelf";
             return rows;
-        }};
+        },
+        10};
 
     ShelfStep type(std::string keys)
     {
@@ -631,7 +646,7 @@ TEST(ShelfKeys, EveryKeyOfTheShelfIsReadInItsForms)
     EXPECT_EQ(keys_of("\x1b[H\x1bOH\x1b[1~\x1b[7~"), (std::vector{Home, Home, Home, Home}));
     EXPECT_EQ(keys_of("\x1b[F\x1bOF\x1b[4~\x1b[8~"), (std::vector{End, End, End, End}));
     // Nothing is chosen or placed in the shelf, so Enter and Tab mean nothing there.
-    EXPECT_TRUE(keys_of("\t\x1b[Z\r\n\x1bOM").empty());
+    EXPECT_EQ(keys_of("\t\x1b[Z\r\n\x1bOM"), (std::vector{Ignored}));
     EXPECT_EQ(keys_of("q\x1b[18~"), (std::vector{Dismiss, Focus}));
     EXPECT_EQ(keys_of("\x1b\x1b"), (std::vector{Escape}));
 }
@@ -643,24 +658,32 @@ TEST(ShelfKeys, TheAiShortcutIsReadWhateverItsBytesAre)
         ShelfKeyDecoder decoder(kF7, 'q', ask);
         EXPECT_EQ(decoder.decode("q" + std::string(ask), {}), (std::vector{ShelfKey::Dismiss, ShelfKey::Ask}));
         // Inside a paste it is only pasted text.
-        EXPECT_TRUE(decoder.decode("\x1b[200~" + std::string(ask) + "\x1b[201~", {}).empty());
+        EXPECT_EQ(decoder.decode("\x1b[200~" + std::string(ask) + "\x1b[201~", {}), std::vector{ShelfKey::Ignored});
     }
 }
 
 TEST(ShelfKeys, TheConfiguredKeysAreTheOnlyOnesThatAct)
 {
     ShelfKeyDecoder decoder("\x1e", 'x');
-    EXPECT_EQ(decoder.decode("q\x1b[18~\x1ex", {}), (std::vector{ShelfKey::Focus, ShelfKey::Dismiss}));
+    EXPECT_EQ(
+        decoder.decode("q\x1b[18~\x1ex", {}), (std::vector{ShelfKey::Ignored, ShelfKey::Focus, ShelfKey::Dismiss}));
 }
 
-TEST(ShelfKeys, KeysWithNoMeaningGiveNothing)
+TEST(ShelfKeys, KeysWithNoMeaningAreOneIgnoredKeyThatTheCoreSaysSomethingAbout)
 {
-    // Text, control keys, Alt with a key or an arrow, modified arrows and other function keys.
-    EXPECT_TRUE(keys_of("abc Q\x03\x04\x15\x7f\x1bq\x1bz").empty());
-    EXPECT_TRUE(keys_of("\x1b\x1b[A\x1b[1;5A\x1b[1;2H\x1b[24~\x1bOP\x1b[15~\x1b[?1;2R").empty());
+    using ben::shell::ShelfKey;
+    // Text, control keys such as Ctrl+U, Alt with a key or an arrow, modified arrows and other
+    // function keys: a run of them is one.
+    EXPECT_EQ(keys_of("abc Q\x03\x04\x15\x7f\x1bq\x1bz"), std::vector{ShelfKey::Ignored});
+    EXPECT_EQ(keys_of("\x1b\x1b[A\x1b[1;5A\x1b[1;2H\x1b[24~\x1bOP\x1b[15~\x1b[?1;2R"), std::vector{ShelfKey::Ignored});
+    EXPECT_EQ(keys_of("\x15/goodbye"), std::vector{ShelfKey::Ignored});
+    // Between keys that mean something, each run is noted.
+    EXPECT_EQ(
+        keys_of("x\x1b[Ay\x1b[By"),
+        (std::vector{ShelfKey::Ignored, ShelfKey::Up, ShelfKey::Ignored, ShelfKey::Down, ShelfKey::Ignored}));
 }
 
-TEST(ShelfKeys, ABracketedPasteGivesNothingHoweverItIsSplit)
+TEST(ShelfKeys, ABracketedPasteIsOneIgnoredKeyHoweverItIsSplit)
 {
     const std::string paste = "\x1b[200~q\r\t\x1b[Aq\r\x1b[201~q";
     for (std::size_t cut = 0; cut <= paste.size(); ++cut)
@@ -669,7 +692,7 @@ TEST(ShelfKeys, ABracketedPasteGivesNothingHoweverItIsSplit)
         std::vector<ShelfKey> keys = decoder.decode(std::string_view(paste).substr(0, cut), {});
         const std::vector<ShelfKey> rest = decoder.decode(std::string_view(paste).substr(cut), {});
         keys.insert(keys.end(), rest.begin(), rest.end());
-        EXPECT_EQ(keys, std::vector{ShelfKey::Dismiss}) << "cut at " << cut;
+        EXPECT_EQ(keys, (std::vector{ShelfKey::Ignored, ShelfKey::Dismiss})) << "cut at " << cut;
         EXPECT_FALSE(decoder.in_paste());
     }
 }
