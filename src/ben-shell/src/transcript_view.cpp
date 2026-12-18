@@ -370,8 +370,10 @@ std::size_t TranscriptScroll::first_row(const std::vector<TranscriptRow>& rows, 
             found = index;
         }
     }
-    // A pinned view may leave blank rows below the last one.
-    return pinned_ ? found : std::min(found, last_first);
+    // Never blank rows below the last one while earlier rows could fill them. A pinned reply that fits
+    // thus ends the view, with its request above it where there is room, and one taller than the view
+    // starts at its first row.
+    return std::min(found, last_first);
 }
 
 void TranscriptScroll::move_to(const std::vector<TranscriptRow>& rows, std::size_t height, std::size_t first)

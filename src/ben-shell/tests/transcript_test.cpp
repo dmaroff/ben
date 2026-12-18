@@ -411,29 +411,181 @@ TEST(TranscriptScroll, ARepliesFirstRowIsPinnedAtTheTopUntilTheUserScrolls)
     EXPECT_FALSE(scroll.pinned());
 }
 
-TEST(TranscriptScroll, AShortReplyIsTopAlignedWithBlankRowsBelow)
+// The first row of Ben's box in `exchange`.
+std::size_t reply_top(const std::vector<TranscriptRow>& rows, std::uint64_t exchange)
+{
+    for (std::size_t index = 0; index < rows.size(); ++index)
+    {
+        if (rows[index].exchange == exchange && rows[index].by_ben)
+        {
+            return index;
+        }
+    }
+    return rows.size();
+}
+
+// A new reply is shown with the rows above it filling the view, not with blank rows under it
+// (the first real-API check of D-73). `numbered(n)` has eight rows per exchange, less the gap.
+TEST(TranscriptScroll, ANewReplyIsAtTheBottomOfTheViewWithEarlierRowsAboveIt)
 {
     const Transcript transcript = numbered(10);
     const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
     TranscriptScroll scroll;
-    // The last reply: the view is taller than what is left, and still starts at it.
-    // Its box's top edge, three rows from the end.
-    const std::size_t last_reply = rows.size() - 3;
-    scroll.show_from(rows, last_reply);
-    EXPECT_EQ(scroll.first_row(rows, 8), last_reply);
-    EXPECT_TRUE(rows[scroll.first_row(rows, 8)].by_ben);
-    EXPECT_EQ(bodies({rows[scroll.first_row(rows, 8) + 1]}).at(0), "reply 10");
-    EXPECT_FALSE(scroll.newer_below(rows, 8));
-    scroll.settle(rows, 8);
-    EXPECT_EQ(scroll.first_row(rows, 8), last_reply) << "a redraw does not move it to the bottom";
-    // Earlier turns are above, a key away: the view stops being pinned, and shows them.
-    scroll.up(rows, 8, 1);
+    scroll.show_from(rows, reply_top(rows, 10));
+    // Twelve rows: the newest reply and its request fit with room to spare, and the room is used.
+    EXPECT_EQ(scroll.first_row(rows, 12), rows.size() - 12);
+    EXPECT_FALSE(scroll.newer_below(rows, 12));
+    scroll.settle(rows, 12);
+    EXPECT_EQ(scroll.first_row(rows, 12), rows.size() - 12) << "a redraw does not move it";
+    // The request of the newest exchange is in view, and so is the end of the one before it.
+    EXPECT_EQ(rows[scroll.first_row(rows, 12)].exchange, 9U);
+    // Earlier turns are above, a key away: the view stops being pinned.
+    scroll.up(rows, 12, 1);
     EXPECT_FALSE(scroll.pinned());
-    const std::size_t first = scroll.first_row(rows, 8);
-    EXPECT_LT(first, last_reply);
-    EXPECT_EQ(first + 8, rows.size());
-    EXPECT_EQ(bodies(std::vector<TranscriptRow>(rows.end() - 8, rows.end())).back(), "reply 10")
-        << "the newest reply is still in view";
+    EXPECT_EQ(scroll.first_row(rows, 12), rows.size() - 13);
+}
+
+TEST(TranscriptScroll, AConversationThatFitsIsShownFromItsTopWithNothingBelow)
+{
+    for (const int count : {1, 2, 3})
+    {
+        SCOPED_TRACE(count);
+        const Transcript transcript = numbered(count);
+        const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
+        for (const std::size_t height : {rows.size(), rows.size() + 1, rows.size() + 20})
+        {
+            TranscriptScroll scroll;
+            scroll.show_from(rows, reply_top(rows, static_cast<std::uint64_t>(count)));
+            EXPECT_EQ(scroll.first_row(rows, height), 0U) << height;
+            EXPECT_FALSE(scroll.newer_below(rows, height));
+        }
+        // One row short: the first row scrolls out, the reply stays whole.
+        TranscriptScroll scroll;
+        scroll.show_from(rows, reply_top(rows, static_cast<std::uint64_t>(count)));
+        EXPECT_EQ(scroll.first_row(rows, rows.size() - 1), 1U);
+    }
+}
+
+// A reply taller than the view is shown from its first row, which a short one is not.
+TEST(TranscriptScroll, AReplyTallerThanTheViewStartsAtItsFirstRow)
+{
+    Transcript transcript = numbered(2);
+    std::string long_text;
+    for (int number = 0; number < 30; ++number)
+    {
+        long_text += "a line of the explanation\n";
+    }
+    const std::uint64_t id = transcript.submit("third");
+    transcript.resolve(id, AssistantReply{.text = long_text + "last"});
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 60, true);
+    TranscriptScroll scroll;
+    scroll.show_from(rows, reply_top(rows, id));
+    EXPECT_EQ(scroll.first_row(rows, 10), reply_top(rows, id));
+    EXPECT_TRUE(scroll.newer_below(rows, 10));
+    // Taller than the view by one row: still from the top, and the last row is below.
+    const std::size_t reply_rows = rows.size() - reply_top(rows, id);
+    EXPECT_EQ(scroll.first_row(rows, reply_rows - 1), reply_top(rows, id));
+    EXPECT_EQ(scroll.first_row(rows, reply_rows), reply_top(rows, id)) << "exactly the reply";
+    EXPECT_EQ(scroll.first_row(rows, reply_rows + 3), rows.size() - reply_rows - 3) << "room above it is used";
+}
+
+TEST(TranscriptScroll, SecondAndLaterRepliesEachEndTheView)
+{
+    Transcript transcript;
+    TranscriptScroll scroll;
+    for (std::uint64_t number = 1; number <= 6; ++number)
+    {
+        const std::uint64_t id = transcript.submit(std::format("question {}", number));
+        transcript.resolve(id, AssistantReply{.text = std::format("answer {}", number)});
+        // A request returns the view to the newest exchange, and the reply then pins it.
+        scroll.end();
+        const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
+        scroll.show_from(rows, reply_top(rows, id));
+        const std::size_t first = scroll.first_row(rows, 12);
+        EXPECT_EQ(first, rows.size() > 12 ? rows.size() - 12 : 0U) << number;
+        EXPECT_EQ(rows.size() - first <= 12, true);
+        // The newest reply is always whole and last.
+        EXPECT_EQ(bodies(rows).back(), std::format("answer {}", number));
+        EXPECT_FALSE(scroll.newer_below(rows, 12));
+        // And so is its question, while there is room for it.
+        if (rows.size() >= 7)
+        {
+            EXPECT_LE(first, rows.size() - 7) << number;
+        }
+    }
+}
+
+// What the user scrolled to stays put through redraws: only a new reply or request moves it.
+TEST(TranscriptScroll, ManualScrollingIsKeptThroughRedraws)
+{
+    const Transcript transcript = numbered(10);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
+    TranscriptScroll scroll;
+    scroll.show_from(rows, reply_top(rows, 10));
+    scroll.up(rows, 12, 20);
+    const std::size_t held = scroll.first_row(rows, 12);
+    for (int redraw = 0; redraw < 3; ++redraw)
+    {
+        scroll.settle(rows, 12);
+        EXPECT_EQ(scroll.first_row(rows, 12), held);
+    }
+    EXPECT_TRUE(scroll.newer_below(rows, 12));
+    // A new question returns to the newest exchange.
+    scroll.end();
+    EXPECT_EQ(scroll.first_row(rows, 12), rows.size() - 12);
+}
+
+// The view is recalculated from the rows at each size: the reply stays whole and last where it fits,
+// and starts at its first row where it no longer does.
+TEST(TranscriptScroll, AResizeKeepsTheNewestReplyInViewWithoutBlankRows)
+{
+    Transcript transcript = numbered(3);
+    const std::uint64_t id = transcript.submit("why");
+    transcript.resolve(
+        id, AssistantReply{.text = "This explanation is long enough that it takes more rows in a narrow terminal."});
+    TranscriptScroll scroll;
+    scroll.show_from(layout_transcript(transcript, 60, true), reply_top(layout_transcript(transcript, 60, true), id));
+    for (const std::size_t width : {60U, 24U, 14U, 60U, 40U})
+    {
+        SCOPED_TRACE(width);
+        const std::vector<TranscriptRow> rows = layout_transcript(transcript, width, true);
+        for (const std::size_t height : {6U, 9U, 14U})
+        {
+            scroll.settle(rows, height);
+            const std::size_t first = scroll.first_row(rows, height);
+            const std::size_t top = reply_top(rows, id);
+            EXPECT_EQ(first, std::min(top, rows.size() > height ? rows.size() - height : 0U)) << height;
+            // Blank rows only where the whole transcript is shorter than the view.
+            EXPECT_TRUE(rows.size() - first >= std::min(height, rows.size())) << height;
+            EXPECT_LE(first, top);
+        }
+    }
+}
+
+// The shelf as drawn: the same position when it is opened again with F7, rows filled from the top
+// and the newest reply ending the view.
+TEST(ShelfRendering, TheNewestReplyEndsTheViewAndReopeningShowsTheSame)
+{
+    const Transcript transcript = numbered(5);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 39, true);
+    TranscriptScroll scroll;
+    scroll.show_from(rows, reply_top(rows, 5));
+    const ShelfAppearance appearance{.keys = "F7 closes"};
+    const std::vector<std::string> first = render_shelf(transcript, scroll, appearance, 14, 40);
+    ASSERT_EQ(first.size(), 14U);
+    EXPECT_EQ(plain(first[13]), "╰" + rule("─", 37) + "╯");
+    EXPECT_EQ(plain(first[12]), "│ reply 5" + std::string(29, ' ') + "│");
+    EXPECT_EQ(plain(first[7]), "╭─ YOU " + rule("─", 31) + "╮") << "the request is above its reply";
+    // The rows above are the end of the exchange before: no blank rows but the one between boxes.
+    EXPECT_EQ(plain(first[2]), "");
+    EXPECT_NE(plain(first[3]), "");
+    EXPECT_NE(plain(first[4]), "");
+    // Closing and opening the shelf again draws the same rows.
+    EXPECT_EQ(render_shelf(transcript, scroll, appearance, 14, 40), first);
+    // Taller than the transcript: from the top, the blank rows below.
+    const std::vector<std::string> tall = render_shelf(transcript, scroll, appearance, 60, 40);
+    EXPECT_EQ(plain(tall[2]), "╭─ YOU " + rule("─", 31) + "╮");
+    EXPECT_EQ(plain(tall[2 + rows.size()]), "");
 }
 
 TEST(TranscriptScroll, AResizeKeepsThePinnedReplyAtTheTop)
