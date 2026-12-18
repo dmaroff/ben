@@ -1,8 +1,10 @@
 #include "context_selection.hpp"
 
+#include "sensitive_data.hpp"
+
 #include <algorithm>
-#include <iterator>
 #include <cctype>
+#include <iterator>
 
 namespace ben::shell
 {
@@ -13,16 +15,14 @@ namespace
 // Words that say nothing about which command is meant: question words, the words of asking for
 // help, and the words every troubleshooting request has (failing, error, broken).
 constexpr std::string_view kStopWords[]{
-    "the",     "and",      "for",     "why",     "what",     "how",      "did",     "does",
-    "not",                       "with",     "this",    "that",    "from",     "have",     "has",     "was",
-    "were",                      "are",      "can",     "you",     "please",   "help",     "show",    "tell",
-    "about",                     "when",     "where",   "which",   "who",      "its",      "just",    "now",
-    "run",                       "ran",      "running", "again",   "still",    "get",      "got",     "fail",
-    "failed",                    "fails",    "failing", "failure", "error",    "errors",   "broken",  "wrong",
-    "issue",                     "problem",  "doesn",   "didn",    "isn",      "won",      "couldn",  "cant",
-    "terminal",                  "command",  "commands", "output", "session",  "last",     "previous", "recent",
-    "earlier",                   "something", "anything", "working", "work",   "works",    "need",    "want",
-    "there",                     "then",     "than",    "but",     "any",      "all",      "out",     "into"};
+    "the",     "and",   "for",      "why",     "what",    "how",       "did",      "does",    "not",      "with",
+    "this",    "that",  "from",     "have",    "has",     "was",       "were",     "are",     "can",      "you",
+    "please",  "help",  "show",     "tell",    "about",   "when",      "where",    "which",   "who",      "its",
+    "just",    "now",   "run",      "ran",     "running", "again",     "still",    "get",     "got",      "fail",
+    "failed",  "fails", "failing",  "failure", "error",   "errors",    "broken",   "wrong",   "issue",    "problem",
+    "doesn",   "didn",  "isn",      "won",     "couldn",  "cant",      "terminal", "command", "commands", "output",
+    "session", "last",  "previous", "recent",  "earlier", "something", "anything", "working", "work",     "works",
+    "need",    "want",  "there",    "then",    "than",    "but",       "any",      "all",     "out",      "into"};
 
 bool is_word_byte(unsigned char c)
 {
@@ -86,13 +86,12 @@ void add_term(std::vector<Term>& terms, std::string_view word)
         return;
     }
     Term term{.text = lowered(word), .identifier = looks_like_identifier(word)};
-    if (is_stop_word(term.text) ||
-        std::ranges::any_of(
-            terms,
-            [&term](const Term& known)
-            {
-                return known.text == term.text;
-            }))
+    if (is_stop_word(term.text) || std::ranges::any_of(
+                                       terms,
+                                       [&term](const Term& known)
+                                       {
+                                           return known.text == term.text;
+                                       }))
     {
         return;
     }
@@ -135,10 +134,12 @@ int score_of(const std::vector<Term>& terms, const SelectableExecution& executio
 {
     const std::string command = lowered(execution.command);
     std::string output;
-    if (execution.output)
+    // The output of a command whose output is withheld is not read either: it would steer what is chosen.
+    if (execution.output && !execution.output_evicted && !withholds_output(execution.command))
     {
         const std::string_view text = execution.output->text;
-        output = lowered(text.size() > kContextSearchedOutput ? text.substr(text.size() - kContextSearchedOutput) : text);
+        output =
+            lowered(text.size() > kContextSearchedOutput ? text.substr(text.size() - kContextSearchedOutput) : text);
     }
     int score = 0;
     for (const Term& term : terms)

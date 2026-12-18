@@ -16,16 +16,34 @@
 //     output Ben leaves out whole (`[output withheld ...]`). There is no switch to turn it off.
 //
 // What it recognizes:
-//   private keys     `-----BEGIN ... PRIVATE KEY-----` to its END line, or to the end of the text
-//   tokens           AWS, GitHub, GitLab, Slack, Google, Anthropic and OpenAI style keys, Stripe,
-//                    npm, JSON web tokens, `Authorization:` values, `Bearer` values, Slack webhooks
-//   passwords        `password=`, `passwd: ...`, `--password value`, `user:password@` in a URL,
-//                    `curl -u user:password`
-//   secrets          assignments whose name says secret, token, key, credential and the like, in
-//                    `NAME=value`, `NAME: value`, `"name": "value"` and `--name value` forms
-// A value that is a reference (`$TOKEN`), a placeholder (`<your-token>`), already redacted, or
-// plainly not a secret (`null`, `true`) is left alone. Running it again on its own output changes
-// nothing.
+//   private keys     `-----BEGIN ... PRIVATE KEY-----` to its END line, or to the end of the text; and
+//                    three or more lines of mixed-case base64, as the body of a key that lost its header
+//                    when Ben stored only the start and the end of a long output
+//   tokens           AWS, GitHub, GitLab, Slack, Google, Anthropic and OpenAI style keys, Stripe, npm,
+//                    PyPI, Hugging Face, DigitalOcean, Shopify, SendGrid, JSON web tokens, `Authorization:`
+//                    values of any scheme, `Bearer` values, Slack webhooks, a token as a URL's user. What
+//                    is left of one where the stored output was cut (at its end, or before Ben's omission
+//                    line) is hidden from eight characters on.
+//   passwords        `password=`, `passwd: ...`, `--password value`, `user:password@` in a URL, `curl -u
+//                    user:password`, and the flags of mysql, sshpass, docker login, redis-cli, ldap tools,
+//                    zip and a few more (`-psecret`, `-p secret`)
+//   secrets          assignments whose name says secret, token, key, credential, signature and the like,
+//                    in `NAME=value`, `NAME: value`, `"name": "value"`, `--name value` and `set NAME value`
+//                    forms; quoted values whole, backslash-escaped spaces included
+// A value that is a reference (`$TOKEN`), a placeholder (`<your-token>`), already redacted, or plainly
+// not a secret (`null`, `true`) is left alone. Running it again on its own output changes nothing.
+//
+// What it cannot know, and the reader of the preview must:
+//   - a secret in a shape no rule knows, or in a free-text sentence: `the password is hunter two`
+//   - a password piped in or typed (`echo pw | sudo -S`, `read -s`), or one held in a variable that a
+//     command prints under a name that does not say so
+//   - a name that evades the keywords: another script (`ＰＡＳＳＷＯＲＤ=`), a homoglyph, a secret kept in
+//     a file whose name is not on the list, or a path built from a variable or a glob (`cat .e*`)
+//   - the start of a token that lies in the part of a long output Ben did not keep, or the middle of
+//     one that is cut at a place with no omission line after it
+//   - any value longer than 2048 bytes, beyond that length
+// Zero-width and other invisible characters are removed before this runs (`clean_for_context`), so they
+// cannot split a secret from it.
 
 #pragma once
 

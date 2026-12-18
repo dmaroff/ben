@@ -107,8 +107,7 @@ TEST(RankExecutions, AnIdentifierLikeTermScoresDouble)
 
 TEST(RankExecutions, EachTermCountsOncePerPlace)
 {
-    const Ranking ranking =
-        rank({run("grep error error", 0, "error error error")}, "grep error log");
+    const Ranking ranking = rank({run("grep error error", 0, "error error error")}, "grep error log");
     // `grep` in the command (4), `log` nowhere, `error` is a stop word.
     EXPECT_EQ(ranking.candidates[0].score, 4);
     const Ranking twice = rank({run("make", 0, "make make")}, "make");
@@ -152,16 +151,18 @@ TEST(RankExecutions, AnUnknownExitStatusIsNotAFailure)
 // Rule 4: the order, and the neighbours.
 TEST(RankExecutions, EqualScoresPutTheNewestFirst)
 {
-    const std::vector<SelectableExecution> executions{run("ping a"), run("ls"), run("ping b"), run("ls"), run("ping c")};
+    const std::vector<SelectableExecution> executions{
+        run("ping a"), run("ls"), run("ping b"), run("ls"), run("ping c")};
     const Ranking ranking = ben::shell::rank_executions(executions, "ping");
-    EXPECT_EQ((std::vector<std::size_t>{indexes(ranking)[0], indexes(ranking)[1], indexes(ranking)[2]}),
-              (std::vector<std::size_t>{4, 2, 0}));
+    EXPECT_EQ(
+        (std::vector<std::size_t>{indexes(ranking)[0], indexes(ranking)[1], indexes(ranking)[2]}),
+        (std::vector<std::size_t>{4, 2, 0}));
 }
 
 TEST(RankExecutions, TheNeighboursOfTheBestFollowTheRelatedOnes)
 {
-    const std::vector<SelectableExecution> executions{
-        run("cd /srv"), run("ls"), run("git pull"), run("make"), run("echo done"), run("pwd")};
+    const std::vector<SelectableExecution> executions{run("cd /srv"), run("ls"),        run("git pull"),
+                                                      run("make"),    run("echo done"), run("pwd")};
     const Ranking ranking = ben::shell::rank_executions(executions, "make");
     ASSERT_TRUE(ranking.relevance_found);
     ASSERT_EQ(ranking.candidates.size(), 3U);
@@ -243,7 +244,8 @@ TEST(RankExecutions, TheSameInputAlwaysGivesTheSameRanking)
     std::vector<SelectableExecution> executions;
     for (int number = 0; number < 30; ++number)
     {
-        executions.push_back(run("cmd " + std::to_string(number % 4), number % 3 == 0 ? 1 : 0, "out" + std::to_string(number % 5)));
+        executions.push_back(
+            run("cmd " + std::to_string(number % 4), number % 3 == 0 ? 1 : 0, "out" + std::to_string(number % 5)));
     }
     const Ranking first = ben::shell::rank_executions(executions, "cmd 2 out3 broke");
     for (int repeat = 0; repeat < 3; ++repeat)
@@ -259,6 +261,17 @@ TEST(RankExecutions, TheUsersHostAndNamesAreNotPartOfWhatIsRanked)
     // `StoredExecution` has no field for them, so a request naming one matches nothing.
     const std::vector<SelectableExecution> executions{run("ls")};
     EXPECT_FALSE(ben::shell::rank_executions(executions, "alice@workstation").relevance_found);
+}
+
+TEST(RankExecutions, TheOutputOfAWithheldCommandDoesNotSteerTheChoice)
+{
+    // A command that reads a secret store has its output withheld; reading it to rank would let it choose.
+    const Ranking ranking = rank(
+        {run("printenv", 0, "UNIQUEMARKER=1\n"), run("cat .env", 0, "UNIQUEMARKER=2\n"), run("ls", 0, "plain\n")},
+        "where is uniquemarker");
+    EXPECT_FALSE(ranking.relevance_found);
+    // The same words in the output of an ordinary command do match.
+    EXPECT_TRUE(rank({run("make", 0, "UNIQUEMARKER=1\n")}, "where is uniquemarker").relevance_found);
 }
 
 } // namespace

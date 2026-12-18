@@ -402,7 +402,9 @@ TEST(BashExecutionRepository, RecentReadsTheNewestExecutionsOldestFirstWithTheir
             record.exit_code = number == 3 ? 2 : 0;
             record.pipe_status = "0 1";
             record.output = bash_execution_repository::Output{
-                .text = output, .is_truncated = number == 5, .original_size = 99,
+                .text = output,
+                .is_truncated = number == 5,
+                .original_size = 99,
                 .attribution = OutputAttribution::Uncertain};
         }
         record.final_working_directory = "/tmp";
@@ -445,12 +447,12 @@ TEST(BashExecutionRepository, RecentChangesNothingAndLeavesEvictedOutputOut)
     bash_execution_repository::NewExecution record = execution(session_id, "make");
     const std::string text(100, 'x');
     record.output = bash_execution_repository::Output{
-        .text = text, .is_truncated = false, .original_size = 100,
-        .attribution = OutputAttribution::Certain};
+        .text = text, .is_truncated = false, .original_size = 100, .attribution = OutputAttribution::Certain};
     bash_execution_repository::create(database, record).value();
     bash_execution_repository::create(database, record).value();
-    ASSERT_TRUE(bash_execution_repository::evict(database, session_id, {.max_executions = 100, .max_total_output = 150})
-                    .has_value());
+    ASSERT_TRUE(
+        bash_execution_repository::evict(database, session_id, {.max_executions = 100, .max_total_output = 150})
+            .has_value());
 
     const auto before = number_column(database, "SELECT COUNT(*) FROM bash_execution WHERE ?1 > 0", 1);
     const std::vector<bash_execution_repository::StoredExecution> read =

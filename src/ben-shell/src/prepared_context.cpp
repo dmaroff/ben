@@ -31,21 +31,38 @@ constexpr std::string_view kPreamble =
     "Notes in [square brackets] were added by Ben: they mark text that was left out, redacted or withheld.\n";
 constexpr std::string_view kNoRelevance = "No command matched the request, so these are the most recent ones.\n";
 
+// Characters that show nothing, and so can split a word the eye reads whole, or hide text: soft hyphen, the
+// combining grapheme joiner, Hangul and Braille fillers, Mongolian free variation selectors, zero-width
+// spaces and joiners, the word joiner and invisible operators, deprecated formatting controls, variation
+// selectors, interlinear annotation marks and the tag characters. Control and bidirectional characters are
+// `is_prohibited`'s.
+bool is_invisible(char32_t c)
+{
+    return c == 0x00AD || c == 0x034F || c == 0x115F || c == 0x1160 || (c >= 0x180B && c <= 0x180F) ||
+           (c >= 0x200B && c <= 0x200D) || (c >= 0x2060 && c <= 0x2064) || (c >= 0x206A && c <= 0x206F) ||
+           c == 0x2800 || c == 0x3164 || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFFA0 || (c >= 0xFFF9 && c <= 0xFFFB) ||
+           (c >= 0xE0000 && c <= 0xE0FFF);
+}
+
 bool is_continuation(char c)
 {
     return (static_cast<unsigned char>(c) & 0xC0U) == 0x80U;
 }
 
-// The paths of the home directory are shown as `~`.
-std::string shown_path(std::string_view path, std::string_view home, std::size_t& removed)
+// A path, on one line: a directory name may hold a newline, and the line after it would then look like a note
+// of Ben's. The home directory is shown as `~`. A path may hold a secret as well as any other text.
+std::string shown_path(std::string_view path, std::string_view home, std::size_t& removed, std::size_t& redactions)
 {
     std::string cleaned = clean_for_context(path, removed);
+    std::ranges::replace(cleaned, '\n', ' ');
     if (!home.empty() && home != "/" && cleaned.starts_with(home) &&
         (cleaned.size() == home.size() || cleaned[home.size()] == '/'))
     {
-        return "~" + cleaned.substr(home.size());
+        cleaned = "~" + cleaned.substr(home.size());
     }
-    return cleaned;
+    Redaction redacted = redact_sensitive(cleaned);
+    redactions += redacted.count;
+    return std::move(redacted.text);
 }
 
 // `text` split at newlines, without them. A last line with no newline counts; the empty text has none.
@@ -121,11 +138,13 @@ Prepared prepare_execution(std::size_t index, const SelectableExecution& executi
     {
         prepared.header = "$ \n";
     }
-    prepared.header += "    directory: " + shown_path(execution.working_directory, home, prepared.removed) + "\n";
+    prepared.header +=
+        "    directory: " + shown_path(execution.working_directory, home, prepared.removed, prepared.redactions) + "\n";
     if (!execution.final_working_directory.empty() && execution.final_working_directory != execution.working_directory)
     {
-        prepared.header +=
-            "    directory afterwards: " + shown_path(execution.final_working_directory, home, prepared.removed) + "\n";
+        prepared.header += "    directory afterwards: " +
+                           shown_path(execution.final_working_directory, home, prepared.removed, prepared.redactions) +
+                           "\n";
     }
     prepared.header += "    exit status: " + (execution.exit_code ? std::to_string(*execution.exit_code) : "unknown");
     // The statuses of a pipeline, when they say more than the last one.
@@ -205,7 +224,8 @@ std::size_t head_end(std::string_view text, std::size_t count)
     return end;
 }
 
-// Where the last `count` bytes of `text` start, moved forward to a character boundary, and to a line start when one lies near.
+// Where the last `count` bytes of `text` start, moved forward to a character boundary, and to a line start when one
+// lies near.
 std::size_t tail_start(std::string_view text, std::size_t count)
 {
     std::size_t start = text.size() - std::min(count, text.size());
@@ -292,7 +312,7 @@ std::string clean_for_context(std::string_view text, std::size_t& removed)
         {
             clean += "    ";
         }
-        else if (!character || is_prohibited(character->character))
+        else if (!character || is_prohibited(character->character) || is_invisible(character->character))
         {
             ++removed;
         }
@@ -337,18 +357,25 @@ PreparedContext prepare_context(
         {
             continue;
         }
-        Prepared prepared = prepare_execution(candidate.index, executions[candidate.index], home);
         if (remaining <= kLabelReserve)
         {
             break;
         }
         const std::size_t available = remaining - kLabelReserve;
+        // A command larger than the room is skipped before it is scanned; the scan is for what will be shown.
+        if (executions[candidate.index].command.size() > available)
+        {
+            continue;
+        }
+        Prepared prepared = prepare_execution(candidate.index, executions[candidate.index], home);
         std::string block;
         if (prepared.state != OutputState::Present)
         {
             block = block_of(prepared, 0);
         }
-        else if (prepared.header.size() + prepared.after.size() + std::min(prepared.raw_output_size, kMinContextOutput) <= available)
+        else if (
+            prepared.header.size() + prepared.after.size() + std::min(prepared.raw_output_size, kMinContextOutput) <=
+            available)
         {
             prepare_output(prepared, executions[candidate.index]);
             // Shrinks the output until the block fits, and gives up below the least worth showing.
@@ -385,26 +412,34 @@ PreparedContext prepare_context(
             return left.prepared.index < right.prepared.index;
         });
 
-    std::string text = preamble;
+    std::string body = preamble;
     std::size_t number = 0;
     for (const Chosen& entry : chosen)
     {
-        text += std::format("[{}] ", ++number) + entry.block;
+        body += std::format("[{}] ", ++number) + entry.block;
         result.redactions += entry.prepared.redactions;
         result.removed_characters += entry.prepared.removed;
         result.withheld += entry.prepared.state == OutputState::Withheld ? 1U : 0U;
     }
+    // A last look at everything that will be sent, as one text: a cut or a join may have left a piece of a secret
+    // that no part showed whole. Nothing is found when each part was done right, and redacting what is found is
+    // then cheap and safe.
+    Redaction final_pass = redact_sensitive(body);
+    result.redactions += final_pass.count;
+    std::string text = std::move(final_pass.text);
     result.executions = chosen.size();
     result.left_out = ranking.candidates.size() - chosen.size();
     if (result.left_out > 0)
     {
         text += std::format(
-            "[{} more command{} left out to keep this short]\n", result.left_out, result.left_out == 1 ? " was" : "s were");
+            "[{} more command{} left out to keep this short]\n", result.left_out,
+            result.left_out == 1 ? " was" : "s were");
     }
     if (result.redactions > 0)
     {
         text += std::format(
-            "[{} value{} redacted as possible secrets]\n", result.redactions, result.redactions == 1 ? " was" : "s were");
+            "[{} value{} redacted as possible secrets]\n", result.redactions,
+            result.redactions == 1 ? " was" : "s were");
     }
     if (result.removed_characters > 0)
     {
@@ -412,9 +447,9 @@ PreparedContext prepare_context(
             "[{} control or invisible character{} removed]\n", result.removed_characters,
             result.removed_characters == 1 ? " was" : "s were");
     }
-    if (text.size() > max_bytes)
+    if (text.size() > max_bytes || count_sensitive(text) != 0)
     {
-        // Cannot happen with the reserves above; if it ever did, nothing is better than too much.
+        // Cannot happen with the reserves above, nor after the pass: if it ever did, nothing is better than too much.
         return PreparedContext{.relevance_found = ranking.relevance_found};
     }
     result.text = std::move(text);
