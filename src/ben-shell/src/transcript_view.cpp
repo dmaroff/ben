@@ -172,29 +172,15 @@ std::vector<std::string> wrap_words(std::string_view text, std::size_t width)
     return lines;
 }
 
-std::vector<std::string> wrap_characters(std::string_view text, std::size_t width)
-{
-    std::vector<std::string> lines;
-    for (const std::string_view paragraph : paragraphs(text))
-    {
-        lines.emplace_back();
-        std::size_t used = 0;
-        append_characters(lines, used, paragraph, width);
-    }
-    return lines;
-}
-
-std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width, bool utf8)
+std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width)
 {
     std::vector<TranscriptRow> rows;
     if (width == 0)
     {
         return rows;
     }
-    // Replies stand a column in from the left, and what belongs to a command further in.
+    // Replies stand a column in from the left.
     const std::size_t margin = width > 8 ? 1 : 0;
-    const std::size_t inner = width - margin;
-    const std::size_t hanging = width > 8 ? margin + 2 : 0;
     // A request keeps to the right three quarters, so the two sides are told apart.
     const std::size_t request_width = std::max(width * 3 / 4, std::min<std::size_t>(width, 20));
 
@@ -255,20 +241,13 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
             {
                 add_words(reply->text, margin, RowStyle::Reply);
             }
+            // A suggested command is placed on the Bash line and nowhere else; the shelf never draws it
+            // (D-72). Only what the reply says about it is shown.
             for (const Suggestion& suggestion : reply->commands)
             {
-                const std::size_t command_width = std::max<std::size_t>(inner > 2 ? inner - 2 : inner, 1);
-                std::string mark = width > 8 ? (utf8 ? "› " : "> ") : "";
-                std::size_t indent = margin;
-                for (const std::string& wrapped : wrap_characters(sanitized(suggestion.command.text()), command_width))
-                {
-                    add(indent, mark + wrapped, RowStyle::Command);
-                    mark.clear();
-                    indent = hanging;
-                }
                 if (!suggestion.description.empty())
                 {
-                    add_words(suggestion.description, hanging, RowStyle::Description);
+                    add_words(suggestion.description, margin, RowStyle::Description);
                 }
             }
             for (const std::string& note : reply->notes)
@@ -492,7 +471,7 @@ std::vector<std::string> render_shelf(
     // One column is left free on every row of the conversation, so the last character never waits
     // to wrap. The separator and the header may use it: they are drawn with autowrap off.
     const std::size_t width = columns > 1 ? columns - 1 : 0;
-    const std::vector<TranscriptRow> rows = layout_transcript(transcript, width, appearance.utf8);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, width);
     const std::size_t view = height - kShelfHeaderRows;
     scroll.settle(rows, view);
     const std::size_t first = scroll.first_row(rows, view);
@@ -509,9 +488,6 @@ std::vector<std::string> render_shelf(
         std::string line(row.indent, ' ');
         switch (row.style)
         {
-            case RowStyle::Command:
-                line += "\x1b[1m" + row.text + "\x1b[0m";
-                break;
             case RowStyle::Description:
             case RowStyle::Status:
                 line += "\x1b[2m" + row.text + "\x1b[0m";

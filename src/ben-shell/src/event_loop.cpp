@@ -326,7 +326,7 @@ std::optional<Core::ShelfView> Core::shelf_view() const
         return std::nullopt;
     }
     return ShelfView{
-        .rows = layout_transcript(transcript_, size.columns - 1U, shelf_appearance_.utf8),
+        .rows = layout_transcript(transcript_, size.columns - 1U),
         .height = layout->shelf_rows - kShelfHeaderRows,
     };
 }

@@ -28,14 +28,11 @@ namespace ben::shell
 // `text`, already sanitized, in lines of at most `width` columns, broken between words where
 // it can be. A character wider than `width` has a line to itself.
 [[nodiscard]] std::vector<std::string> wrap_words(std::string_view text, std::size_t width);
-// The same, broken at any character with every space kept, for commands.
-[[nodiscard]] std::vector<std::string> wrap_characters(std::string_view text, std::size_t width);
 
 enum class RowStyle
 {
     Request,
     Reply,
-    Command,
     Description,
     // Thinking, an error, a cancellation or a notice.
     Status,
@@ -53,7 +50,7 @@ struct TranscriptRow
 };
 
 // Every row of the transcript in `width` columns, oldest first, with an empty row between exchanges.
-[[nodiscard]] std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width, bool utf8);
+[[nodiscard]] std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width);
 
 // Where the view is in the transcript. It follows the newest row until it is scrolled up, and
 // then stays on the same exchange and row, whatever is added, removed or rewrapped (SHF-8).

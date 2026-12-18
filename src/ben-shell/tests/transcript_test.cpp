@@ -84,7 +84,7 @@ TEST(Transcript, KeepsTheMostRecentExchangesAndSaysWhenOlderOnesAreGone)
     ASSERT_EQ(transcript.exchanges().size(), 3U);
     EXPECT_EQ(transcript.exchanges().front().request, "request 2");
     EXPECT_EQ(transcript.exchanges().back().id, 4U);
-    EXPECT_EQ(layout_transcript(transcript, 60, true).front().text, "Earlier messages were removed.");
+    EXPECT_EQ(layout_transcript(transcript, 60).front().text, "Earlier messages were removed.");
     EXPECT_EQ(ben::shell::kMaxExchanges, 1000U);
 }
 
@@ -97,15 +97,40 @@ TEST(TranscriptLayout, RequestsAreOnTheRightAndRepliesOnTheLeft)
         AssistantReply{
             .text = "Here.",
             .commands = {Suggestion{.command = CommandLine::create("ls -la").value(), .description = "Every entry."}}});
-    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
-    ASSERT_EQ(rows.size(), 4U);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40);
+    ASSERT_EQ(rows.size(), 3U);
     EXPECT_EQ(rows[0].indent + ben::shell::text_width(rows[0].text), 40U);
     EXPECT_EQ(rows[1].indent, 1U);
-    EXPECT_EQ(rows[2].text, "› ls -la");
-    EXPECT_EQ(rows[2].style, RowStyle::Command);
-    EXPECT_EQ(rows[3].text, "Every entry.");
-    EXPECT_EQ(rows[3].indent, 3U);
-    EXPECT_EQ(layout_transcript(transcript, 40, false)[2].text, "> ls -la");
+    EXPECT_EQ(rows[2].text, "Every entry.");
+    EXPECT_EQ(rows[2].style, RowStyle::Description);
+    EXPECT_EQ(rows[2].indent, 1U);
+}
+
+// D-72: a suggested command is placed on the Bash line; the shelf draws no entry for it, with or
+// without a description, at any width.
+TEST(TranscriptLayout, ASuggestedCommandIsNeverDrawnInTheShelf)
+{
+    Transcript transcript;
+    const std::uint64_t id = transcript.submit("why did it fail");
+    transcript.resolve(
+        id, AssistantReply{
+                .text = "Look at the log first.",
+                .commands = {
+                    Suggestion{.command = CommandLine::create("journalctl -xe").value(), .description = "The log."},
+                    Suggestion{.command = CommandLine::create("systemctl status ben").value(), .description = ""}}});
+    for (std::size_t width = 2; width <= 100; ++width)
+    {
+        for (const TranscriptRow& row : layout_transcript(transcript, width))
+        {
+            EXPECT_EQ(row.text.find("journalctl"), std::string::npos) << width << " " << row.text;
+            EXPECT_EQ(row.text.find("systemctl"), std::string::npos) << width << " " << row.text;
+            EXPECT_EQ(row.text.find("\xe2\x80\xba"), std::string::npos) << width << " " << row.text;
+            EXPECT_NE(row.text.rfind("> ", 0), 0U) << width << " " << row.text;
+        }
+    }
+    EXPECT_EQ(
+        texts(layout_transcript(transcript, 60)),
+        (std::vector<std::string>{"why did it fail", "Look at the log first.", "The log."}));
 }
 
 TEST(TranscriptLayout, EveryOutcomeHasItsOwnRow)
@@ -115,7 +140,7 @@ TEST(TranscriptLayout, EveryOutcomeHasItsOwnRow)
     transcript.resolve(transcript.submit("b"), Cancelled{});
     transcript.submit("c");
     EXPECT_EQ(
-        texts(layout_transcript(transcript, 60, true)),
+        texts(layout_transcript(transcript, 60)),
         (std::vector<std::string>{
             "a", "Error: No reply in time.", "", "b", "Cancelled", "", "c", "Thinking, please wait..."}));
 }
@@ -125,8 +150,7 @@ TEST(TranscriptLayout, AFailuresHintIsUnderItsMessage)
     Transcript transcript;
     transcript.resolve(transcript.submit("a"), Failed{.message = "No reply.", .hint = "Try again."});
     EXPECT_EQ(
-        texts(layout_transcript(transcript, 60, true)),
-        (std::vector<std::string>{"a", "Error: No reply.", "Try again."}));
+        texts(layout_transcript(transcript, 60)), (std::vector<std::string>{"a", "Error: No reply.", "Try again."}));
 }
 
 TEST(TranscriptLayout, WrapsByDisplayWidthBetweenWordsWhereItCan)
@@ -142,8 +166,6 @@ TEST(TranscriptLayout, WrapsByDisplayWidthBetweenWordsWhereItCan)
     EXPECT_EQ(ben::shell::text_width("é"), 1U);
     EXPECT_EQ(wrap_words("ééé", 2), (std::vector<std::string>{"éé", "é"}));
     EXPECT_EQ(wrap_words("日", 1), (std::vector<std::string>{"日"}));
-    // A command keeps its spaces.
-    EXPECT_EQ(ben::shell::wrap_characters("echo  'a  b'", 6), (std::vector<std::string>{"echo  ", "'a  b'"}));
 }
 
 TEST(TranscriptLayout, NoRowIsWiderThanTheShelfAtAnyWidth)
@@ -158,7 +180,7 @@ TEST(TranscriptLayout, NoRowIsWiderThanTheShelfAtAnyWidth)
                     .description = "Large files."}}});
     for (std::size_t width = 2; width <= 100; ++width)
     {
-        for (const TranscriptRow& row : layout_transcript(transcript, width, true))
+        for (const TranscriptRow& row : layout_transcript(transcript, width))
         {
             EXPECT_LE(row.indent + ben::shell::text_width(row.text), width) << width << " " << row.text;
         }
@@ -170,14 +192,14 @@ TEST(TranscriptLayout, TextFromOutsideCannotControlTheTerminal)
     Transcript transcript;
     const std::uint64_t id = transcript.submit("a\x1b[2Jb\tc");
     transcript.resolve(id, AssistantReply{.text = "x\x1b]0;t\x07y\xe2\x80\xaez\rw\xff"});
-    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 60, true);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 60);
     EXPECT_EQ(texts(rows), (std::vector<std::string>{"a[2Jb c", "x]0;tyzw�"}));
 }
 
 TEST(TranscriptScroll, FollowsTheNewestUntilScrolledBackAndThenHoldsItsPlace)
 {
     Transcript transcript = numbered(10);
-    std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
+    std::vector<TranscriptRow> rows = layout_transcript(transcript, 40);
     TranscriptScroll scroll;
     EXPECT_EQ(scroll.first_row(rows, 5), 24U);
     EXPECT_FALSE(scroll.newer_below(rows, 5));
@@ -188,13 +210,13 @@ TEST(TranscriptScroll, FollowsTheNewestUntilScrolledBackAndThenHoldsItsPlace)
     EXPECT_TRUE(scroll.newer_below(rows, 5));
 
     transcript.submit("another");
-    rows = layout_transcript(transcript, 40, true);
+    rows = layout_transcript(transcript, 40);
     EXPECT_EQ(rows[scroll.first_row(rows, 5)].text, "reply 6") << "the view stays where it was";
 
     scroll.down(rows, 5, 100);
     EXPECT_TRUE(scroll.following());
     transcript.submit("one more");
-    rows = layout_transcript(transcript, 40, true);
+    rows = layout_transcript(transcript, 40);
     EXPECT_FALSE(scroll.newer_below(rows, 5));
     EXPECT_EQ(rows.back().text, "Thinking, please wait...");
 }
@@ -202,7 +224,7 @@ TEST(TranscriptScroll, FollowsTheNewestUntilScrolledBackAndThenHoldsItsPlace)
 TEST(TranscriptScroll, ARepliesFirstRowIsPinnedAtTheTopUntilTheUserScrolls)
 {
     const Transcript transcript = numbered(10);
-    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40);
     TranscriptScroll scroll;
     scroll.show_from(rows, 4);
     EXPECT_EQ(scroll.first_row(rows, 5), 4U);
@@ -223,7 +245,7 @@ TEST(TranscriptScroll, ARepliesFirstRowIsPinnedAtTheTopUntilTheUserScrolls)
 TEST(TranscriptScroll, AShortReplyIsTopAlignedWithBlankRowsBelow)
 {
     const Transcript transcript = numbered(10);
-    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40);
     TranscriptScroll scroll;
     // The last reply: the view is taller than what is left, and still starts at it.
     const std::size_t last_reply = rows.size() - 1;
@@ -253,7 +275,7 @@ TEST(TranscriptScroll, AResizeKeepsThePinnedReplyAtTheTop)
     const std::uint64_t id = transcript.submit("second");
     transcript.resolve(id, AssistantReply{.text = long_text + "last"});
     TranscriptScroll scroll;
-    std::vector<TranscriptRow> rows = layout_transcript(transcript, 80, true);
+    std::vector<TranscriptRow> rows = layout_transcript(transcript, 80);
     std::size_t first_reply = 0;
     for (std::size_t index = 0; index < rows.size(); ++index)
     {
@@ -266,7 +288,7 @@ TEST(TranscriptScroll, AResizeKeepsThePinnedReplyAtTheTop)
     scroll.show_from(rows, first_reply);
     for (const std::size_t width : {80U, 30U, 80U})
     {
-        rows = layout_transcript(transcript, width, true);
+        rows = layout_transcript(transcript, width);
         scroll.settle(rows, 9);
         EXPECT_EQ(rows[scroll.first_row(rows, 9)].text.substr(0, 6), "a line") << width;
         EXPECT_EQ(rows[scroll.first_row(rows, 9)].exchange, id) << width;
@@ -276,7 +298,7 @@ TEST(TranscriptScroll, AResizeKeepsThePinnedReplyAtTheTop)
 TEST(TranscriptScroll, HomeEndAndEitherEndOfTheTranscript)
 {
     const Transcript transcript = numbered(10);
-    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40);
     TranscriptScroll scroll;
     scroll.home(rows, 5);
     EXPECT_EQ(scroll.first_row(rows, 5), 0U);
@@ -298,14 +320,14 @@ TEST(TranscriptScroll, KeepsTheSameExchangeThroughRewrappingAndRemoval)
             transcript.submit(std::format("request {}", number)),
             AssistantReply{.text = "a reply long enough to wrap on a narrow terminal"});
     }
-    std::vector<TranscriptRow> wide = layout_transcript(transcript, 80, true);
+    std::vector<TranscriptRow> wide = layout_transcript(transcript, 80);
     TranscriptScroll scroll;
     scroll.up(wide, 4, 8);
     const std::uint64_t exchange = wide[scroll.first_row(wide, 4)].exchange;
 
-    const std::vector<TranscriptRow> narrow = layout_transcript(transcript, 20, true);
+    const std::vector<TranscriptRow> narrow = layout_transcript(transcript, 20);
     EXPECT_EQ(narrow[scroll.first_row(narrow, 4)].exchange, exchange);
-    wide = layout_transcript(transcript, 80, true);
+    wide = layout_transcript(transcript, 80);
     EXPECT_EQ(wide[scroll.first_row(wide, 4)].exchange, exchange);
 
     // The anchored exchange is removed: the view goes to the oldest left.
@@ -313,14 +335,14 @@ TEST(TranscriptScroll, KeepsTheSameExchangeThroughRewrappingAndRemoval)
     {
         transcript.submit("newer");
     }
-    wide = layout_transcript(transcript, 80, true);
+    wide = layout_transcript(transcript, 80);
     EXPECT_EQ(scroll.first_row(wide, 4), 0U);
 }
 
 TEST(TranscriptScroll, AResizeThatShowsTheNewestFollowsAgain)
 {
     const Transcript transcript = numbered(4);
-    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40, true);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, 40);
     TranscriptScroll scroll;
     scroll.up(rows, 3, 2);
     EXPECT_FALSE(scroll.following());
@@ -482,12 +504,11 @@ TEST(TranscriptInTmux, TheConversationIsAlignedAtEachWidth)
         // The last column is left free, and each request ends just before it.
         EXPECT_EQ(rows[2], std::string(columns - 1 - 13, ' ') + "writing fails");
         EXPECT_EQ(rows[3], " The disk 磁盘 may be full.");
-        EXPECT_EQ(rows[4], " › df -h");
-        EXPECT_EQ(rows[5], "   Free space");
+        EXPECT_EQ(rows[4], " Free space");
         // Four wide characters and eight narrow ones: sixteen columns.
-        EXPECT_EQ(rows[6], "");
-        EXPECT_EQ(rows[7], std::string(columns - 1 - 16, ' ') + "ディスク is full");
-        EXPECT_EQ(rows[8], " Cancelled");
+        EXPECT_EQ(rows[5], "");
+        EXPECT_EQ(rows[6], std::string(columns - 1 - 16, ' ') + "ディスク is full");
+        EXPECT_EQ(rows[7], " Cancelled");
     }
 }
 

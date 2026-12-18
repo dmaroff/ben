@@ -1003,7 +1003,7 @@ Every request goes through the same start: the thinking line beneath the prompt 
 
 **Revised 2026-12-16 (D-64): the shelf is for troubleshooting only** ([AI interaction model](#ai-interaction-model-d-64)).
 
-**Revised 2026-12-17 (D-68, S5R): Ben places commands, the shelf explains them, the user executes them.** The shelf is a read-only viewer. Every recommended command, troubleshooting's included, goes to the Bash line; selection in the shelf, placement from it and its controls are removed, with bash's `shelf` placement request. Where the S1 to S5 notes below describe selection, `Enter`, Tab, `End conversation` or placement from the shelf, they record what was built then. D-69 settles the rest: the AI shortcut in the viewer closes it before it acts, and a viewer that opens itself leaves the keyboard with Bash. D-71 (2026-12-18) replaces D-69's ending words with the conversation choice: a troubleshooting request made while a conversation is active asks `Continue` or `Start new` before it is sent.
+**Revised 2026-12-17 (D-68, S5R): Ben places commands, the shelf explains them, the user executes them.** The shelf is a read-only viewer. Every recommended command, troubleshooting's included, goes to the Bash line; selection in the shelf, placement from it and its controls are removed, with bash's `shelf` placement request. Where the S1 to S5 notes below describe selection, `Enter`, Tab, `End conversation` or placement from the shelf, they record what was built then. D-69 settles the rest: the AI shortcut in the viewer closes it before it acts, and a viewer that opens itself leaves the keyboard with Bash. D-71 (2026-12-18) replaces D-69's ending words with the conversation choice: a troubleshooting request made while a conversation is active asks `Continue` or `Start new` before it is sent. D-72 (2026-12-18): the transcript layout draws no row for a suggested command, so the command appears once, on the Bash line; the reply's text and its description are shown.
 
 **Decided 2026-12-15 (D-58 to D-63); S0 to S4 done, S5 to S7 planned** ([ROADMAP.md](ROADMAP.md#ai-shelf--answers-below-bash-in-the-same-terminal-decided-2026-12-15)). Requirements SHF, TRB-13 to TRB-19 and CFG-11 to CFG-13. The terminal technique was validated by a proof of concept on `dmaroff/master/feature/ai-shelf-poc`, kept as a reference; production code ports it rather than merging that branch. The focus shortcut is F7 by default (D-60), measured in Konsole, VS Code and tmux. It toggles in both directions, and Esc also returns to Bash.
 
@@ -1017,7 +1017,7 @@ Every request goes through the same start: the thinking line beneath the prompt 
                                      why did the build fail?     
  The compiler reports that `x` is used in main.c line 3
  without being declared. Declare it, or check the spelling.
- › grep -n "x" main.c                            [End conversation]
+ Look at the line number first.
 ```
 
 ### Terminal technique (from the proof of concept)

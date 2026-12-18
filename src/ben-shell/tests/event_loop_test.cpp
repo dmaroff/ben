@@ -5744,6 +5744,46 @@ TEST(TroubleshootingInShelf, ACommandIsPlacedEvenWhenTheTerminalHasBecomeTooSmal
     EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }
 
+// D-72: a diagnostic step is placed on the Bash line and the viewer says nothing of it but the
+// reply's own text: no command entry, with or without the description.
+TEST(TroubleshootingInShelf, TheViewerDoesNotDrawTheDiagnosticStepAsASecondCommand)
+{
+    CommandProvider provider(listing_command(), true);
+    provider.classification = ai::RequestKind::SessionTroubleshooting;
+    provider.explained = {explanation_of("The disk may be full.", "echo step")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    const std::size_t asked = session.shown().size();
+    submit(shelf, "writing fails");
+    ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", asked));
+    provider.release();
+    ASSERT_TRUE(shelf.screen.shows(kExplanationHint, asked));
+    expect_line(session, "echo step", std::nullopt);
+
+    const std::string drawn = shelf.screen.press(kFocusKey);
+    EXPECT_NE(drawn.find("The disk may be full."), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_NE(drawn.find("Look first"), std::string::npos) << "the description is still shown";
+    // Opening the viewer makes Bash redraw its own line once; the shelf adds no second one.
+    const auto count = [&drawn](std::string_view text)
+    {
+        std::size_t found = 0;
+        for (std::size_t at = drawn.find(text); at != std::string::npos; at = drawn.find(text, at + 1))
+        {
+            ++found;
+        }
+        return found;
+    };
+    EXPECT_LE(count("echo step"), 1U) << ::testing::PrintToString(drawn);
+    EXPECT_EQ(count("\xe2\x80\xba echo step"), 0U) << "no › entry";
+    EXPECT_EQ(count("> echo step"), 0U) << "no > entry";
+    // Closing the viewer leaves the step on the line, and Bash was never told to run it.
+    shelf.screen.press("\x1b");
+    expect_line(session, "echo step", std::nullopt);
+    clear_line(session);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
 TEST(TroubleshootingInShelf, FollowUpsCarryTheTurnsAndACommandRequestStaysInline)
 {
     CommandProvider provider(listing_command());
