@@ -3,6 +3,7 @@
 # session directory and token, the core event loop, line access and prompt state.
 add_library(ben-shell STATIC
     src/chat_settings.cpp
+    src/context_selection.cpp
     src/command_line.cpp
     src/utf8.cpp
     src/file_descriptor.cpp
@@ -68,6 +69,7 @@ target_compile_options(ben-shell PRIVATE
 
 add_executable(ben-shell-tests
     tests/chat_settings_test.cpp
+    tests/context_selection_test.cpp
     tests/command_line_test.cpp
     tests/bash_version_test.cpp
     tests/filter_test.cpp

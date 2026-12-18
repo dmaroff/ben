@@ -386,6 +386,82 @@ TEST(BashExecutionRepository, CreateStoresAFinishedExecutionWithItsOutput)
     EXPECT_EQ(text_column(database, "SELECT attribution " + output, id), "Certain");
 }
 
+TEST(BashExecutionRepository, RecentReadsTheNewestExecutionsOldestFirstWithTheirOutput)
+{
+    Database database = Database::open_in_memory().value();
+    const std::int64_t session_id = insert_session(database);
+    const std::int64_t other_session = insert_session(database);
+    for (int number = 1; number <= 5; ++number)
+    {
+        // NewExecution holds string_views, so the text must outlive it.
+        const std::string command = std::format("cmd {}", number);
+        bash_execution_repository::NewExecution record = execution(session_id, command);
+        const std::string output = std::format("out {}\n", number);
+        if (number % 2 == 1)
+        {
+            record.exit_code = number == 3 ? 2 : 0;
+            record.pipe_status = "0 1";
+            record.output = bash_execution_repository::Output{
+                .text = output, .is_truncated = number == 5, .original_size = 99,
+                .attribution = OutputAttribution::Uncertain};
+        }
+        record.final_working_directory = "/tmp";
+        bash_execution_repository::create(database, record).value();
+    }
+    bash_execution_repository::create(database, execution(other_session, "other session")).value();
+
+    const std::vector<bash_execution_repository::StoredExecution> all =
+        bash_execution_repository::recent(database, session_id).value();
+    ASSERT_EQ(all.size(), 5U);
+    EXPECT_EQ(all.front().command, "cmd 1");
+    EXPECT_EQ(all.back().command, "cmd 5");
+    EXPECT_EQ(all[0].working_directory, "/home/user");
+    EXPECT_EQ(all[0].final_working_directory, "/tmp");
+    EXPECT_EQ(all[0].exit_code, 0);
+    EXPECT_EQ(all[1].exit_code, std::nullopt) << "an unknown status stays unknown";
+    EXPECT_EQ(all[2].exit_code, 2);
+    EXPECT_EQ(all[0].pipe_status, "0 1");
+    ASSERT_TRUE(all[0].output.has_value());
+    EXPECT_EQ(all[0].output->text, "out 1\n");
+    EXPECT_EQ(all[0].output->attribution, OutputAttribution::Uncertain);
+    EXPECT_FALSE(all[0].output->is_truncated);
+    EXPECT_TRUE(all[4].output->is_truncated);
+    EXPECT_EQ(all[4].output->original_size, 99);
+    EXPECT_FALSE(all[1].output.has_value()) << "no output";
+
+    // `limit` keeps the newest, still oldest first.
+    const std::vector<bash_execution_repository::StoredExecution> two =
+        bash_execution_repository::recent(database, session_id, 2).value();
+    ASSERT_EQ(two.size(), 2U);
+    EXPECT_EQ(two[0].command, "cmd 4");
+    EXPECT_EQ(two[1].command, "cmd 5");
+    EXPECT_TRUE(bash_execution_repository::recent(database, insert_session(database)).value().empty());
+}
+
+TEST(BashExecutionRepository, RecentChangesNothingAndLeavesEvictedOutputOut)
+{
+    Database database = Database::open_in_memory().value();
+    const std::int64_t session_id = insert_session(database);
+    bash_execution_repository::NewExecution record = execution(session_id, "make");
+    const std::string text(100, 'x');
+    record.output = bash_execution_repository::Output{
+        .text = text, .is_truncated = false, .original_size = 100,
+        .attribution = OutputAttribution::Certain};
+    bash_execution_repository::create(database, record).value();
+    bash_execution_repository::create(database, record).value();
+    ASSERT_TRUE(bash_execution_repository::evict(database, session_id, {.max_executions = 100, .max_total_output = 150})
+                    .has_value());
+
+    const auto before = number_column(database, "SELECT COUNT(*) FROM bash_execution WHERE ?1 > 0", 1);
+    const std::vector<bash_execution_repository::StoredExecution> read =
+        bash_execution_repository::recent(database, session_id).value();
+    ASSERT_EQ(read.size(), 2U);
+    EXPECT_TRUE(read[0].output_evicted);
+    EXPECT_FALSE(read[0].output.has_value());
+    EXPECT_TRUE(read[1].output.has_value());
+    EXPECT_EQ(number_column(database, "SELECT COUNT(*) FROM bash_execution WHERE ?1 > 0", 1), before);
+}
+
 TEST(BashExecutionRepository, UnknownValuesStayNull)
 {
     Database database = Database::open_in_memory().value();
