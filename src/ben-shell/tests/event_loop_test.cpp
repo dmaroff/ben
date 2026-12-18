@@ -1277,6 +1277,18 @@ public:
         return requests_;
     }
 
+    // Waits until `count` troubleshooting requests have arrived.
+    bool wait_for_troubleshootings(std::size_t count) const
+    {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(
+            lock, support::kWaitLimit,
+            [&]
+            {
+                return troubleshootings_.size() >= count;
+            });
+    }
+
     // Waits until `count` classifications have arrived.
     bool wait_for_classifications(std::size_t count) const
     {
@@ -5732,6 +5744,9 @@ TEST(TroubleshootingInShelf, ACommandIsPlacedEvenWhenTheTerminalHasBecomeTooSmal
     const std::size_t asked = session.shown().size();
     submit(shelf, "writing fails");
     ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", asked));
+    // "Thinking" is drawn when the line is submitted. The terminal must shrink only once the held explanation
+    // request is out: a classification still pending would meet the small terminal first, and refuse.
+    ASSERT_TRUE(provider.wait_for_troubleshootings(1));
     session.resize_screen(WindowSize{.rows = 9, .columns = 80});
     shelf.screen.settle(700ms);
     provider.release();
