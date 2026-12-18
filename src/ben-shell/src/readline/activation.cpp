@@ -1,5 +1,7 @@
 #include "readline/activation.hpp"
 
+#include "readline/message.hpp"
+
 #include <charconv>
 #include <format>
 #include <utility>
@@ -33,18 +35,48 @@ std::optional<std::uint32_t> parse_id(std::string_view text)
     return id;
 }
 
+// The ask handler's confirmation after its number: `;line=<hex>;point=<n>`.
+std::optional<ActivationMessage> parse_ask_confirmation(std::uint32_t id, std::string_view rest)
+{
+    constexpr std::string_view kLine = ";line=";
+    constexpr std::string_view kPoint = ";point=";
+    if (!rest.starts_with(kLine))
+    {
+        return std::nullopt;
+    }
+    rest.remove_prefix(kLine.size());
+    const std::size_t point_start = rest.find(kPoint);
+    if (point_start == std::string_view::npos)
+    {
+        return std::nullopt;
+    }
+    std::optional<std::string> line = decode_hex_bytes(rest.substr(0, point_start));
+    const std::string_view point_text = rest.substr(point_start + kPoint.size());
+    // Digits only, so nothing can follow the number.
+    const std::optional<std::uint32_t> point = parse_id(point_text);
+    if (!line || !point || *point > line->size())
+    {
+        return std::nullopt;
+    }
+    return activation_message::Focused{.id = id, .at_line_end = false, .line = std::move(line), .point = *point};
+}
+
 } // namespace
 
 std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPayload& payload)
 {
     const std::string_view fields = payload.fields();
-    if (fields == "activation-available")
-    {
-        return activation_message::Available{};
-    }
     if (fields == "model-activation-available")
     {
         return activation_message::ModelAvailable{};
+    }
+    if (fields == "ask-available")
+    {
+        return activation_message::AskAvailable{};
+    }
+    if (fields == "ask-conflict")
+    {
+        return activation_message::AskConflict{};
     }
     constexpr std::string_view kSeparator = ";id=";
     constexpr std::string_view kAtEnd = ";at-end";
@@ -54,24 +86,42 @@ std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPay
         return std::nullopt;
     }
     const std::string_view kind = fields.substr(0, separator);
-    std::string_view number = fields.substr(separator + kSeparator.size());
-    const bool at_end = kind == "focused" && number.ends_with(kAtEnd);
-    if (at_end)
-    {
-        number.remove_suffix(kAtEnd.size());
-    }
-    const std::optional<std::uint32_t> id = parse_id(number);
+    const std::string_view after_id = fields.substr(separator + kSeparator.size());
+    const std::size_t number_end = after_id.find(';');
+    const std::optional<std::uint32_t> id = parse_id(after_id.substr(0, number_end));
+    const std::string_view rest =
+        number_end == std::string_view::npos ? std::string_view() : after_id.substr(number_end);
     if (!id)
+    {
+        return std::nullopt;
+    }
+    if (kind == "focused")
+    {
+        if (rest.empty() || rest == kAtEnd)
+        {
+            return activation_message::Focused{.id = *id, .at_line_end = !rest.empty()};
+        }
+        return parse_ask_confirmation(*id, rest);
+    }
+    if (kind == "toggled")
+    {
+        if (rest == ";shown=question")
+        {
+            return activation_message::Toggled{.id = *id, .shown = Shown::Question};
+        }
+        if (rest == ";shown=command")
+        {
+            return activation_message::Toggled{.id = *id, .shown = Shown::Command};
+        }
+        return std::nullopt;
+    }
+    if (!rest.empty())
     {
         return std::nullopt;
     }
     if (kind == "activate")
     {
         return activation_message::Activate{.id = *id};
-    }
-    if (kind == "focused")
-    {
-        return activation_message::Focused{.id = *id, .at_line_end = at_end};
     }
     if (kind == "declined")
     {
@@ -82,7 +132,8 @@ std::optional<ActivationMessage> parse_activation_message(const AuthenticatedPay
 
 std::string Answer::command() const
 {
-    return std::format("{} {}", kind == Kind::Focus ? "focus" : "decline", id);
+    const std::string_view name = kind == Kind::Focus ? "focus" : "decline";
+    return std::format("{} {}", name, id);
 }
 
 InputDecision Handoff::input(std::string_view bytes, PasteTracker& paste, bool at_prompt, Clock::time_point now)
@@ -94,7 +145,37 @@ InputDecision Handoff::input(std::string_view bytes, PasteTracker& paste, bool a
         paste.observe(std::string_view(&byte, 1));
         if (std::holds_alternative<Idle>(state_))
         {
+            if (at_prompt && ask_available_ && !after_enter_ && !paste.in_paste())
+            {
+                // The whole key in this read. A key that starts with `ESC` must not follow
+                // another `ESC`, which readline would take as Alt with the key.
+                const std::string_view key = ai_shortcut_key(ai_shortcut_).bytes;
+                const bool shortcut = bytes.substr(index).starts_with(key) &&
+                                      (!key.starts_with('\x1b') || index == 0 || bytes[index - 1] != '\x1b');
+                if (shortcut)
+                {
+                    for (std::size_t rest = 1; rest < key.size(); ++rest)
+                    {
+                        ++index;
+                        paste.observe(bytes.substr(index, 1));
+                    }
+                    // The shortcut itself never reaches bash (D-37).
+                    decision.forward += kAskSequence;
+                    state_ = Holding{
+                        .held = {},
+                        .deadline = now + kActivationTimeout,
+                        .target = Target::Ask,
+                        .answered = std::nullopt,
+                        .paste = paste,
+                    };
+                    continue;
+                }
+            }
             decision.forward.push_back(byte);
+            if ((byte == '\r' || byte == '\n') && !paste.in_paste())
+            {
+                after_enter_ = true;
+            }
             if (!at_prompt || paste.in_paste())
             {
                 continue;
@@ -102,13 +183,14 @@ InputDecision Handoff::input(std::string_view bytes, PasteTracker& paste, bool a
             // `ESC m` in this read, and not `ESC ESC m`, which readline reads differently.
             const bool model_key = byte == kModelKey && index > 0 && bytes[index - 1] == '\x1b' &&
                                    (index < 2 || bytes[index - 2] != '\x1b');
-            if ((byte == kActivationKey && available_) || (model_key && model_available_))
+            if (model_key && model_available_)
             {
                 state_ = Holding{
                     .held = {},
                     .deadline = now + kActivationTimeout,
-                    .target = model_key ? Target::ModelDialog : Target::Chat,
+                    .target = Target::ModelDialog,
                     .answered = std::nullopt,
+                    .paste = paste,
                 };
             }
         }
@@ -132,13 +214,13 @@ InputDecision Handoff::input(std::string_view bytes, PasteTracker& paste, bool a
 MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_point now)
 {
     MessageDecision decision;
-    if (std::holds_alternative<activation_message::Available>(message))
-    {
-        available_ = true;
-    }
-    else if (std::holds_alternative<activation_message::ModelAvailable>(message))
+    if (std::holds_alternative<activation_message::ModelAvailable>(message))
     {
         model_available_ = true;
+    }
+    else if (std::holds_alternative<activation_message::AskAvailable>(message))
+    {
+        ask_available_ = true;
     }
     else if (const auto* activate = std::get_if<activation_message::Activate>(&message))
     {
@@ -164,7 +246,8 @@ MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_p
     {
         if (Holding* holding = std::get_if<Holding>(&state_))
         {
-            if (holding->answered != focused->id)
+            // Only the ask handler reports the line, and it always does.
+            if (holding->answered != focused->id || (holding->target == Target::Ask) != focused->line.has_value())
             {
                 decision.resolution = discard(DiscardReason::Ambiguous);
             }
@@ -177,9 +260,26 @@ MessageDecision Handoff::message(const ActivationMessage& message, Clock::time_p
                 const Target target = holding->target;
                 std::string held = std::move(holding->held);
                 state_ = Idle{};
-                decision.resolution =
-                    resolution::Granted{.target = target, .held = std::move(held), .at_line_end = focused->at_line_end};
+                decision.resolution = resolution::Granted{
+                    .target = target,
+                    .held = std::move(held),
+                    .at_line_end = focused->at_line_end,
+                    .line = focused->line,
+                };
             }
+        }
+    }
+    else if (const auto* toggled_message = std::get_if<activation_message::Toggled>(&message))
+    {
+        // Only for the AI shortcut's hold, before any activation: the handler that toggles
+        // sends nothing else. A toggle from a key Ben did not hold changes nothing here.
+        if (Holding* holding = std::get_if<Holding>(&state_);
+            holding != nullptr && holding->target == Target::Ask && !holding->answered)
+        {
+            resolution::Toggled toggled{
+                .held = std::move(holding->held), .paste = holding->paste, .shown = toggled_message->shown};
+            state_ = Idle{};
+            decision.resolution = std::move(toggled);
         }
     }
     else if (const auto* declined = std::get_if<activation_message::Declined>(&message))

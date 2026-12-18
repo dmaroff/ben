@@ -126,7 +126,21 @@ public:
         {
             return std::unexpected(to_string(file.error()));
         }
+        // An existing file is never given a setting it lacks (D-39): the user adds it.
+        const std::optional<std::string_view> shortcut = file->get(Property::AiShortcut);
+        if (file->exists() && !shortcut)
+        {
+            return std::unexpected(missing_ai_shortcut(path_));
+        }
+        // A new file is created with the default when setup saves.
+        ai_shortcut_ = shortcut ? *ai_shortcut_from(*shortcut) : ben::shell::kDefaultAiShortcut;
         hint_color_ = file->hint_color().value_or(ben::shell::kDefaultHintColor);
+        shelf_focus_color_ = file->shelf_focus_color().value_or(ben::shell::kDefaultShelfFocusColor);
+        focus_shortcut_ = file->focus_shortcut().value_or(ben::shell::kDefaultFocusShortcut);
+        shelf_dismiss_key_ = file->shelf_dismiss_key().value_or(ben::shell::kDefaultShelfDismissKey);
+        shelf_height_ = file->shelf_height().value_or(ben::shell::kDefaultShelfRows);
+        conversation_limit_ = file->conversation_limit().value_or(ben::shell::kDefaultConversationLimit);
+        command_insert_delay_ = file->command_insert_delay().value_or(ben::shell::kDefaultCommandInsertDelay);
         if (const std::optional<std::string_view> provider = file->get(Property::Provider))
         {
             saved_provider_ = std::string(*provider);
@@ -387,6 +401,13 @@ private:
                     .model = *model_,
                     .api_key = *key_,
                     .hint_color = hint_color_,
+                    .ai_shortcut = ai_shortcut_,
+                    .shelf_focus_color = shelf_focus_color_,
+                    .focus_shortcut = focus_shortcut_,
+                    .shelf_dismiss_key = shelf_dismiss_key_,
+                    .shelf_height = shelf_height_,
+                    .conversation_limit = conversation_limit_,
+                    .command_insert_delay = command_insert_delay_,
                 }});
     }
 
@@ -436,6 +457,13 @@ private:
     std::optional<std::string> saved_model_;
     // From the file, which setup does not change.
     ben::shell::Rgb hint_color_ = ben::shell::kDefaultHintColor;
+    ben::shell::Rgb shelf_focus_color_ = ben::shell::kDefaultShelfFocusColor;
+    ben::shell::AiShortcut focus_shortcut_ = ben::shell::kDefaultFocusShortcut;
+    char shelf_dismiss_key_ = ben::shell::kDefaultShelfDismissKey;
+    std::uint16_t shelf_height_ = ben::shell::kDefaultShelfRows;
+    std::size_t conversation_limit_ = ben::shell::kDefaultConversationLimit;
+    std::chrono::milliseconds command_insert_delay_ = ben::shell::kDefaultCommandInsertDelay;
+    ben::shell::AiShortcut ai_shortcut_ = ben::shell::kDefaultAiShortcut;
 
     std::optional<ben::ai::ApiKey> key_;
     // Whether `key_` was typed in this run, rather than the saved key.
@@ -561,18 +589,12 @@ Verification verify_until_cancelled(const ben::ai::ApiKey& key, const std::strin
 
 Verification verify_until_cancelled(ben::ai::AnthropicProvider& provider)
 {
-    std::optional<ben::ai::ReplyResult> reply;
+    std::optional<ben::ai::ClassificationResult> reply;
     const std::expected<std::optional<Interrupted>, std::string> waited = run_until_cancelled(
         [&provider, &reply](std::stop_token stop)
         {
-            // Runs at once if the stop came first, so nothing is sent then.
-            const std::stop_callback stop_provider(
-                stop,
-                [&provider]
-                {
-                    provider.stop();
-                });
-            reply = provider.reply(ben::ai::ChatRequest(std::string(kTestQuestion)));
+            // Nothing is sent if the stop came first.
+            reply = ben::ai::RequestClassifier(provider).classify(std::string(kTestRequest), std::move(stop));
         });
     if (!waited)
     {
@@ -656,7 +678,12 @@ ben::shell::ModelEditing session_model_editing(std::filesystem::path path, const
 SetupIo terminal_setup_io()
 {
     return SetupIo{
-        .choose = choose,
+        // Esc in setup's menus goes back a step.
+        .choose =
+            [](std::string_view title, const std::vector<std::string>& labels, std::size_t selected)
+        {
+            return choose(title, labels, selected, EscapeLabel::Back);
+        },
         .read_key = read_hidden,
         // Lambdas pick the overload: a function's name alone would be ambiguous.
         .list_models =
@@ -690,21 +717,12 @@ int launch_or_set_up(
         return launch(path, store, start_shell, errors);
     }
     std::expected<ben::shell::ChatSettings, std::vector<std::string>> settings = launch_settings(path, store);
-    // On a terminal the provider must have been chosen: unset, it is not taken to mean
-    // Anthropic, and setup asks.
-    const bool provider_set = ConfigFile::load(*path)
-                                  .transform(
-                                      [](const ConfigFile& file)
-                                      {
-                                          return file.get(Property::Provider).has_value();
-                                      })
-                                  .value_or(false);
-    if (settings && provider_set)
+    if (settings)
     {
         return start_session(*settings, start_shell, errors);
     }
-    // A broken settings file or an unreachable store is reported by setup before it asks
-    // anything.
+    // A broken settings file, an existing one without `ai-shortcut`, or an unreachable store
+    // is reported by setup before it asks anything.
     std::expected<SetupResult, std::string> result = run_setup(*path, store, *setup, messages);
     if (!result)
     {

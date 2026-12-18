@@ -1,14 +1,24 @@
-// `AnthropicProvider`: answers a Chat question with Anthropic's Messages API
-// (ARCHITECTURE.md, "AI Integration").
+// `AnthropicProvider`: answers with Anthropic's Messages API (ARCHITECTURE.md, "AI
+// Integration"). It classifies the requests made with the AI shortcut, and generates
+// commands from the Bash line.
 //
-// One question is one streaming request. Its body holds the model, the reply limit, Ben's
-// fixed system prompt, the reply's JSON schema and the question, exactly as submitted: no
-// conversation history, no shell context and no tools (CHAT-2, CHAT-3, SEC-4). The schema
-// (structured outputs, `output_config.format`) makes the reply an `explanation` and a
-// separate, possibly empty, list of `choices`, each a `label` and a `command` (AIR-1,
-// AIR-3). The streamed events are read as they arrive. The answer's text is collected,
-// thinking and keep-alive events are skipped, and the whole reply is returned once the
-// stream ends (D-11). Nothing is retried.
+// Each request is one streaming request, with the same transport, key handling, limits,
+// errors and `stop`. Its body holds the model, the reply limit, Ben's fixed instructions for
+// that kind of request, the reply's JSON schema (structured outputs, `output_config.format`)
+// and one user message. Nothing else: no earlier request or reply, no shell context and no
+// tools (SEC-4). The streamed events are read as they arrive. The answer's text is
+// collected, thinking and keep-alive events are skipped, and the whole reply is checked once
+// the stream ends (D-11). A reply that breaks its schema, or was refused or cut off, is an
+// error. Nothing is retried.
+//
+// A classification request (D-50, D-55) holds only the submitted line, as one text block
+// (CLS-2), with at most `kClassificationMaxTokens` reply tokens. It asks for the least thinking
+// the configured model allows: none where thinking can be turned off, otherwise low effort.
+// A model Ben does not know gets no thinking setting. Its reply is exactly one of the three
+// classifications (CLS-4).
+//
+// A command request (D-35) holds two text blocks: the fingerprint's fixed block and the
+// submitted line (ASK-3). Its reply follows the command schema (D-34, AIR-5).
 //
 // The API key is sent only in the `x-api-key` header, and it is replaced by `[API key]` in
 // every error message, so it never reaches the screen.
@@ -24,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stop_token>
@@ -36,10 +47,18 @@ namespace ben::ai
 // The HTTP seam, private to this library (src/transport.hpp).
 class Transport;
 
-// The most tokens a reply may use.
+// The most tokens a command-generation reply may use.
 inline constexpr std::uint32_t kDefaultMaxTokens = 2048;
 
-// Sends each question to Anthropic and returns the model's answer. `reply` blocks for up to
+// The most tokens a classification reply may use (D-55). The reply is a few tokens of JSON.
+// The model's thinking, where it still thinks, counts toward this limit too.
+inline constexpr std::uint32_t kClassificationMaxTokens = 512;
+
+// The reply limit of a troubleshooting request: room for the longest explanation and for the
+// model's thinking, which counts against it.
+inline constexpr std::uint32_t kTroubleshootingMaxTokens = 8192;
+
+// Sends each request to Anthropic and returns the model's answer. A request blocks for up to
 // two minutes, so callers run it on a worker thread. It is safe to call from several
 // threads at once: each call has its own connection. `stop` ends that wait early, so a
 // program can shut down without waiting for the model.
@@ -64,15 +83,40 @@ public:
     AnthropicProvider& operator=(const AnthropicProvider&) = delete;
 
     [[nodiscard]] ReplySource source() const override;
-    [[nodiscard]] ReplyResult reply(ChatRequest request) const override;
+    [[nodiscard]] ClassificationResult classify(ClassificationRequest request, std::stop_token stop) const override;
+    [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const override;
+    [[nodiscard]] CommandReplyResult refine_command(RefinementRequest request, std::stop_token stop) const override;
+    [[nodiscard]] TroubleshootingReplyResult troubleshoot(TroubleshootingRequest request, std::stop_token stop)
+        const override;
 
     // Stops every request, for good: one in progress ends soon after, usually within a
     // second, while connecting or waiting for data, and any later one sends nothing. Each
-    // such `reply` returns an error. Safe to call from any thread, more than once, and with
+    // such request returns an error. Safe to call from any thread, more than once, and with
     // no request in progress.
     void stop();
 
 private:
+    // Sends the request `body` builds from `instructions`, and reads a command reply, with the
+    // one correction attempt of AIR-9.
+    [[nodiscard]] CommandReplyResult command_exchange(
+        std::string_view instructions,
+        const std::function<std::string(std::string_view)>& body,
+        std::stop_token stop) const;
+    // The request of AIR-9: sends what `body` builds, offers the reply to `accept`, and on a
+    // refusal sends it once more with what `correction` makes of the instructions.
+    [[nodiscard]] std::expected<void, ProviderError> corrected_exchange(
+        std::string_view instructions,
+        const std::function<std::string(std::string_view)>& body,
+        const std::function<std::string(std::string_view, std::string_view)>& correction,
+        const std::function<std::expected<void, std::string>(std::string_view)>& accept,
+        std::stop_token stop) const;
+    // Sends one Messages request with `body` and returns the reply's text, once the stream
+    // has ended normally, or why there is none. The transfer stops when `stop` does, or the
+    // provider's `stop`.
+    [[nodiscard]] std::expected<std::string, ProviderError> exchange(std::string body, std::stop_token stop = {}) const;
+    // `message` with the key replaced by `[API key]`.
+    [[nodiscard]] std::string hide_key(std::string message) const;
+
     std::optional<ApiKey> api_key_;
     std::string model_;
     std::uint32_t max_tokens_;

@@ -145,7 +145,6 @@ void deliver_token(const SessionToken& token, const SessionDir& dir, ChildComman
 IntegratedBash::IntegratedBash(
     const std::optional<std::string>& bashrc,
     const Delivery& delivery,
-    Activation activation,
     const std::optional<std::string>& hint_style)
     : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(make_home(dir_, bashrc)),
       token_(SessionToken::generate().value()), token_hex_(token_.as_hex()), line_access_(fifo_)
@@ -156,11 +155,10 @@ IntegratedBash::IntegratedBash(
     command.arguments = {"--init-file", script.string()};
     command.environment.insert_or_assign("BEN_COMMAND_FIFO", fifo_.string());
     command.environment.insert_or_assign("BEN_TEST_SESSION_DIR", dir_.path().string());
-    if (activation == Activation::Requested)
-    {
-        command.environment.insert_or_assign("BEN_ACTIVATION", "1");
-    }
     command.environment.erase("BEN_HINT_SGR");
+    // The AI shortcut is bound only by the tests that ask for it, through the core.
+    command.environment.erase("BEN_AI_SHORTCUT");
+    command.environment.erase("BEN_AI_SHORTCUT_NAME");
     if (hint_style)
     {
         command.environment.insert_or_assign("BEN_HINT_SGR", *hint_style);
@@ -281,6 +279,53 @@ std::optional<readline::BashLineMessage> IntegratedBash::wait_for_reply()
     return std::nullopt;
 }
 
+std::optional<readline::PlacementMessage> IntegratedBash::wait_for_placement()
+{
+    while (const std::optional<readline::Clock::time_point> deadline = line_access_.deadline())
+    {
+        if (!payloads_.empty())
+        {
+            const std::string payload = std::move(payloads_.front());
+            payloads_.pop_front();
+            const std::optional<AuthenticatedPayload> authenticated = token_.authenticate(payload);
+            if (authenticated)
+            {
+                std::optional<readline::PlacementMessage> reply =
+                    line_access_.handle_placement(*authenticated, readline::Clock::now());
+                if (reply)
+                {
+                    return reply;
+                }
+            }
+            continue;
+        }
+        if (readline::Clock::now() >= *deadline || !pump(until(*deadline)))
+        {
+            line_access_.check_timeout(*deadline);
+        }
+    }
+    return std::nullopt;
+}
+
+std::expected<std::optional<readline::PlacementMessage>, readline::LineError> IntegratedBash::place_line(
+    std::string_view expected,
+    const CommandLine& command,
+    std::chrono::milliseconds timeout)
+{
+    const readline::KeySender keys = [this](std::string_view bytes)
+    {
+        type(bytes);
+        return true;
+    };
+    std::expected<void, readline::LineError> started =
+        line_access_.start_place(token_, expected, command, keys, readline::Clock::now(), timeout);
+    if (!started)
+    {
+        return std::unexpected(started.error());
+    }
+    return wait_for_placement();
+}
+
 std::expected<std::optional<readline::BashLineMessage>, readline::LineError> IntegratedBash::read_line(
     std::chrono::milliseconds timeout)
 {
@@ -332,6 +377,10 @@ Collected IntegratedBash::collect(std::chrono::milliseconds duration)
         else if (const std::optional<readline::ShellMessage> message = readline::parse_shell_message(*authenticated))
         {
             collected.messages.push_back(*message);
+        }
+        else if (authenticated->fields().starts_with("submitted;"))
+        {
+            collected.lines.emplace_back(authenticated->fields());
         }
         else
         {

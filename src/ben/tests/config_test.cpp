@@ -1,5 +1,6 @@
 #include "config.hpp"
 
+#include <chrono>
 #include <gtest/gtest.h>
 
 #include <pwd.h>
@@ -131,12 +132,15 @@ TEST(ConfigFile, SetChangesOneKeyAndKeepsTheRestOfTheFile)
     const TestDir dir("set");
     const fs::path path = dir.path() / kConfigFileName;
 
-    // No file: nothing is set.
+    // No file: nothing is set. The new file also names the AI shortcut (D-39).
     auto file = ConfigFile::load(path);
     ASSERT_TRUE(file.has_value());
+    EXPECT_FALSE(file->exists());
     EXPECT_EQ(file->get(Property::Provider), std::nullopt);
     ASSERT_TRUE(file->set(Property::Provider, "local").has_value());
-    EXPECT_EQ(read(path), "provider = \"local\"\n");
+    EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"Ctrl+]\"\n");
+    EXPECT_TRUE(file->exists());
+    EXPECT_EQ(file->get(Property::AiShortcut), "Ctrl+]");
 
     // The user's own comment and layout survive a later change.
     write(path, "# Chosen for testing.\nprovider = \"local\"\n");
@@ -287,7 +291,8 @@ TEST(ConfigFile, ABadAppearanceTableIsReported)
     const fs::path path = dir.path() / kConfigFileName;
     const std::pair<std::string_view, std::string_view> cases[] = {
         {"appearance = \"dark\"", "`appearance` must be a table"},
-        {"[appearance]\ntheme = \"dark\"", "unknown setting `appearance.theme`. Settings in [appearance]: hint_color"},
+        {"[appearance]\ntheme = \"dark\"",
+         "unknown setting `appearance.theme`. Settings in [appearance]: hint_color, shelf_focus_color"},
         {"[appearance]\nhint_color = 0x788A9B", "`appearance.hint_color` must be a quoted colour such as \"#788A9B\""},
         {"[appearance]\nhint_color = \"788A9B\"", "`appearance.hint_color` must be a quoted colour"},
         {"[appearance]\nhint_color = \"#788A9\"", "`appearance.hint_color` must be a quoted colour"},
@@ -413,7 +418,7 @@ TEST(ConfigFile, SavesAFileInTheCurrentDirectory)
     const auto saved = file->set(Property::Provider, "local");
     fs::current_path(previous);
     ASSERT_TRUE(saved.has_value()) << to_string(saved.error());
-    EXPECT_EQ(read(dir.path() / kConfigFileName), "provider = \"local\"\n");
+    EXPECT_EQ(read(dir.path() / kConfigFileName), "provider = \"local\"\nai-shortcut = \"Ctrl+]\"\n");
 }
 
 TEST(ConfigFile, RefusesToSaveThroughALink)
@@ -478,12 +483,211 @@ TEST(Property, NamesAndChecks)
     EXPECT_EQ(name(Property::DefaultModel), "default-model");
     EXPECT_EQ(property_from_name("default-model"), Property::DefaultModel);
     EXPECT_EQ(property_from_name("api-key"), std::nullopt);
-    EXPECT_EQ(property_names(), "provider, default-model");
+    EXPECT_EQ(name(Property::AiShortcut), "ai-shortcut");
+    EXPECT_EQ(property_from_name("ai-shortcut"), Property::AiShortcut);
+    EXPECT_EQ(property_names(), "provider, default-model, ai-shortcut");
     EXPECT_TRUE(check(Property::Provider, "local").has_value());
     EXPECT_EQ(check(Property::Provider, "Local").error(), "`provider` must be `anthropic` or `local`");
     EXPECT_EQ(
         check(Property::DefaultModel, "a b").error(),
         "`default-model` may hold only letters, digits, `-`, `.` and `_`");
+}
+
+// What an unsupported AI shortcut is refused with: the supported ones, in the list's order.
+const std::string kShortcutError =
+    "`ai-shortcut` must be one of: Ctrl+], Ctrl+Space, Ctrl+^, F2, F3, F4, F5, F6, F7, F8, F9";
+
+TEST(Property, TheAiShortcutIsOneOfTheListInAnyCaseWithSpacesAroundThePlus)
+{
+    const std::pair<std::string_view, std::string_view> accepted[] = {
+        {"Ctrl+]", "Ctrl+]"},
+        {"ctrl+]", "Ctrl+]"},
+        {"CTRL + ]", "Ctrl+]"},
+        {"Ctrl+Space", "Ctrl+Space"},
+        {"ctrl+space", "Ctrl+Space"},
+        {"Ctrl +Space", "Ctrl+Space"},
+        {"ctrl+^", "Ctrl+^"},
+        {"F2", "F2"},
+        {"f5", "F5"},
+        {"F9", "F9"},
+    };
+    for (const auto& [value, expected] : accepted)
+    {
+        EXPECT_TRUE(check(Property::AiShortcut, value).has_value()) << value;
+        EXPECT_EQ(normalized(Property::AiShortcut, value), expected) << value;
+    }
+    EXPECT_EQ(ai_shortcut_from("ctrl+]"), ben::shell::AiShortcut::CtrlBracket);
+    EXPECT_EQ(ai_shortcut_from("ctrl + space"), ben::shell::AiShortcut::CtrlSpace);
+    EXPECT_EQ(ai_shortcut_from("f7"), ben::shell::AiShortcut::F7);
+
+    // Only the keys in the list, with nothing around them. Alt+Enter is no longer one.
+    for (const std::string_view value :
+         {"",
+          "Ctrl",
+          "Space",
+          "Ctrl+",
+          "+Space",
+          " Ctrl+Space",
+          "Ctrl+Space ",
+          "Ctrl+Space+Alt",
+          "Ctrl-Space",
+          "Ctrl+Enter",
+          "Alt+Space",
+          "Control+Space",
+          "Ctrl+\tSpace",
+          "Alt+Enter",
+          "Alt+M",
+          "F1",
+          "F10",
+          "F12",
+          "F 5",
+          "Ctrl+\\",
+          "Ctrl+_",
+          "Ctrl+[",
+          "Ctrl+]]"})
+    {
+        EXPECT_EQ(check(Property::AiShortcut, value).error(), kShortcutError) << value;
+        EXPECT_EQ(normalized(Property::AiShortcut, value), std::nullopt) << value;
+        EXPECT_EQ(ai_shortcut_from(value), std::nullopt) << value;
+    }
+    // The other properties are saved as given.
+    EXPECT_EQ(normalized(Property::Provider, "local"), "local");
+    EXPECT_EQ(normalized(Property::Provider, "Local"), std::nullopt);
+}
+
+TEST(ConfigFile, TheAiShortcutIsReadAndSavedNormalized)
+{
+    const TestDir dir("shortcut");
+    const fs::path path = dir.path() / kConfigFileName;
+    write(path, "ai-shortcut = \"ctrl + ^\" # mine\n");
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    EXPECT_TRUE(file->exists());
+    EXPECT_EQ(file->get(Property::AiShortcut), "Ctrl+^");
+
+    ASSERT_TRUE(file->set(Property::AiShortcut, "CTRL+space").has_value());
+    EXPECT_EQ(read(path), "ai-shortcut = \"Ctrl+Space\" # mine\n");
+    EXPECT_EQ(file->get(Property::AiShortcut), "Ctrl+Space");
+
+    // An invalid value in the file is an error that names the supported keys, and `set`
+    // refuses one before anything is written.
+    write(path, "ai-shortcut = \"Alt+Enter\"\n");
+    const std::string message = load_error(path);
+    EXPECT_EQ(message, path.string() + ": " + kShortcutError + ". Run `ben set ai-shortcut` to replace it");
+    write(path, "provider = \"local\"\n");
+    file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    const auto refused = file->set(Property::AiShortcut, "F1");
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(to_string(refused.error()), kShortcutError);
+    EXPECT_EQ(read(path), "provider = \"local\"\n");
+}
+
+// CFG-8: a value that is no longer valid, such as a shortcut removed from the list, can be
+// replaced with `set` without editing the file first. Nothing else is overlooked.
+TEST(ConfigFile, TheValueBeingReplacedMayBeInvalidButNothingElse)
+{
+    const TestDir dir("replace-invalid");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::string obsolete = "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n"
+                                 "ai-shortcut = \"Alt+Enter\" # was the default\n";
+    write(path, obsolete);
+
+    // A launch, or `get`, still refuses the file.
+    EXPECT_FALSE(ConfigFile::load(path).has_value());
+
+    // Replacing the shortcut: the old value is kept as written, not taken as a setting.
+    auto file = ConfigFile::load_to_replace(path, Property::AiShortcut);
+    ASSERT_TRUE(file.has_value()) << to_string(file.error());
+    EXPECT_EQ(file->get(Property::AiShortcut), std::nullopt);
+    EXPECT_EQ(file->invalid_value(Property::AiShortcut), "\"Alt+Enter\"");
+    EXPECT_EQ(file->get(Property::Provider), "anthropic");
+    EXPECT_EQ(file->invalid_value(Property::Provider), std::nullopt);
+    // A value that is not supported either is still refused, and nothing is written.
+    ASSERT_FALSE(file->set(Property::AiShortcut, "F1").has_value());
+    EXPECT_EQ(read(path), obsolete);
+    // A supported one goes where the old one was, and the file loads again.
+    ASSERT_TRUE(file->set(Property::AiShortcut, "ctrl+]").has_value());
+    EXPECT_EQ(
+        read(path), "provider = \"anthropic\"\ndefault-model = \"claude-haiku-5-5\"\n"
+                    "ai-shortcut = \"Ctrl+]\" # was the default\n");
+    EXPECT_EQ(file->get(Property::AiShortcut), "Ctrl+]");
+    EXPECT_EQ(file->invalid_value(Property::AiShortcut), std::nullopt);
+    EXPECT_EQ(ConfigFile::load(path)->get(Property::AiShortcut), "Ctrl+]");
+
+    // The same for each setting, and for a single value of the wrong type.
+    const std::pair<Property, std::string_view> repairable[] = {
+        {Property::Provider, "provider = \"openai\"\n"},
+        {Property::DefaultModel, "default-model = \"x y\"\n"},
+        {Property::DefaultModel, "default-model = 5\n"},
+        {Property::AiShortcut, "ai-shortcut = true\n"},
+    };
+    for (const auto& [property, contents] : repairable)
+    {
+        write(path, contents);
+        file = ConfigFile::load_to_replace(path, property);
+        ASSERT_TRUE(file.has_value()) << contents;
+        const std::string_view value = property == Property::Provider     ? "local"
+                                       : property == Property::AiShortcut ? "F5"
+                                                                          : "claude-haiku-5-5";
+        ASSERT_TRUE(file->set(property, value).has_value()) << contents;
+        EXPECT_EQ(read(path), std::format("{} = \"{}\"\n", name(property), value));
+    }
+
+    // Any other problem is still reported, and the file is left as it was: another setting's
+    // invalid value, an unknown key, a table or an array, broken TOML.
+    const std::pair<Property, std::string_view> unrelated[] = {
+        {Property::Provider, "provider = \"local\"\nai-shortcut = \"Alt+Enter\"\n"},
+        {Property::AiShortcut, "provider = \"openai\"\nai-shortcut = \"Alt+Enter\"\n"},
+        {Property::AiShortcut, "editor = \"vi\"\nai-shortcut = \"Alt+Enter\"\n"},
+        {Property::AiShortcut, "ai-shortcut = [\"Alt+Enter\"]\n"},
+        {Property::AiShortcut, "[ai-shortcut]\nkey = \"Alt+Enter\"\n"},
+        {Property::AiShortcut, "ai-shortcut = \"Alt+Enter\n"},
+        {Property::AiShortcut, "api-key = \"sk-ant-x\"\nai-shortcut = \"Alt+Enter\"\n"},
+        {Property::AiShortcut, "[appearance]\nhint_color = \"red\"\n"},
+    };
+    for (const auto& [property, contents] : unrelated)
+    {
+        write(path, contents);
+        EXPECT_FALSE(ConfigFile::load_to_replace(path, property).has_value()) << contents;
+        EXPECT_EQ(read(path), contents);
+    }
+}
+
+TEST(ConfigFile, OnlyANewFileGainsTheDefaultAiShortcut)
+{
+    const TestDir dir("new-file");
+    const fs::path path = dir.path() / kConfigFileName;
+
+    // An existing file without it is never given one: the user adds it (D-39).
+    write(path, "provider = \"local\"\n");
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_TRUE(file->set(Property::DefaultModel, "claude-haiku-5-5").has_value());
+    EXPECT_EQ(read(path), "provider = \"local\"\ndefault-model = \"claude-haiku-5-5\"\n");
+
+    // An existing empty file is still an existing file.
+    write(path, "");
+    file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    EXPECT_TRUE(file->exists());
+    ASSERT_TRUE(file->set(Property::Provider, "local").has_value());
+    EXPECT_EQ(read(path), "provider = \"local\"\n");
+
+    // A new file whose first setting is the shortcut holds just that, as chosen.
+    fs::remove(path);
+    file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_TRUE(file->set(Property::AiShortcut, "f5").has_value());
+    EXPECT_EQ(read(path), "ai-shortcut = \"F5\"\n");
+
+    // The default is written once: a later save leaves it as it is.
+    fs::remove(path);
+    file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_TRUE(file->set(Property::Provider, "anthropic").has_value());
+    ASSERT_TRUE(file->set(Property::DefaultModel, "claude-haiku-5-5").has_value());
+    EXPECT_EQ(read(path), "provider = \"anthropic\"\nai-shortcut = \"Ctrl+]\"\ndefault-model = \"claude-haiku-5-5\"\n");
 }
 
 TEST(ConfigFile, ASaveCreatesMissingDirectoriesOnlyTheUserCanUse)
@@ -500,7 +704,7 @@ TEST(ConfigFile, ASaveCreatesMissingDirectoriesOnlyTheUserCanUse)
     const auto saved = file->set(Property::Provider, "local");
     ::umask(previous);
     ASSERT_TRUE(saved.has_value()) << to_string(saved.error());
-    EXPECT_EQ(read(path), "provider = \"local\"\n");
+    EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"Ctrl+]\"\n");
     EXPECT_EQ(mode_of(dir.path() / ".config"), 0700);
     EXPECT_EQ(mode_of(path.parent_path()), 0700);
     EXPECT_EQ(mode_of(path), 0600);
@@ -604,6 +808,139 @@ TEST(DefaultConfigPath, IsInTheXdgConfigDirectoryOrUnderTheHomeDirectory)
     home.set("");
     config_home.set("/elsewhere/config");
     EXPECT_EQ(default_config_path(), fs::path("/elsewhere/config/ben/settings.toml"));
+}
+
+TEST(ConfigFile, ReadsTheShelfFocusColorBesideTheHintColor)
+{
+    const TestDir dir("shelf-color");
+    const auto path = dir.path() / "settings.toml";
+    write(path, "[appearance]\nshelf_focus_color = \"#112233\"\n");
+    EXPECT_EQ(ConfigFile::load(path)->shelf_focus_color(), (ben::shell::Rgb{.red = 0x11, .green = 0x22, .blue = 0x33}));
+    EXPECT_EQ(ConfigFile::load(path)->hint_color(), std::nullopt);
+    write(path, "[appearance]\nhint_color = \"#112233\"\n");
+    EXPECT_EQ(ConfigFile::load(path)->shelf_focus_color(), std::nullopt);
+    write(path, "[appearance]\nshelf_focus_color = \"amber\"\n");
+    EXPECT_NE(load_error(path).find("`appearance.shelf_focus_color` must be a quoted colour"), std::string::npos);
+}
+
+TEST(ConfigFile, ReadsTheShelfSettings)
+{
+    const TestDir dir("shelf-settings");
+    const auto path = dir.path() / "settings.toml";
+    write(path, "focus-shortcut = \"ctrl+^\"\nshelf-dismiss-key = \"x\"\nshelf-height = 12\n");
+    const auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value()) << to_string(file.error());
+    EXPECT_EQ(file->focus_shortcut(), ben::shell::AiShortcut::CtrlCaret);
+    EXPECT_EQ(file->shelf_dismiss_key(), 'x');
+    EXPECT_EQ(file->shelf_height(), 12);
+    write(path, "");
+    EXPECT_EQ(ConfigFile::load(path)->focus_shortcut(), std::nullopt);
+    EXPECT_EQ(ConfigFile::load(path)->shelf_dismiss_key(), std::nullopt);
+    EXPECT_EQ(ConfigFile::load(path)->shelf_height(), std::nullopt);
+}
+
+TEST(ConfigFile, RefusesInvalidShelfSettings)
+{
+    const TestDir dir("shelf-settings-invalid");
+    const auto path = dir.path() / "settings.toml";
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        {"focus-shortcut = \"F5\"", "`focus-shortcut` must be one of"},
+        {"focus-shortcut = \"F6\"", "`focus-shortcut` must be one of"},
+        {"focus-shortcut = \"Ctrl+]\"", "`focus-shortcut` must be one of"},
+        {"focus-shortcut = 7", "`focus-shortcut` must be one of"},
+        {"shelf-dismiss-key = \"Q\"", "`shelf-dismiss-key` must be one lowercase letter"},
+        {"shelf-dismiss-key = \"qq\"", "`shelf-dismiss-key` must be one lowercase letter"},
+        {"shelf-dismiss-key = \"\"", "`shelf-dismiss-key` must be one lowercase letter"},
+        {"shelf-dismiss-key = \"Esc\"", "`shelf-dismiss-key` must be one lowercase letter"},
+        {"shelf-height = 2", "`shelf-height` must be a whole number of rows, at least 3"},
+        {"shelf-height = -9", "`shelf-height` must be"},
+        {"shelf-height = 70000", "`shelf-height` must be"},
+        {"shelf-height = 9.5", "`shelf-height` must be"},
+        {"shelf-height = \"9\"", "`shelf-height` must be"},
+        {"ai-shortcut = \"F8\"\nfocus-shortcut = \"F8\"", "are both F8, and must differ"},
+    };
+    for (const auto& [contents, expected] : cases)
+    {
+        write(path, contents);
+        const std::string message = load_error(path);
+        EXPECT_NE(message.find(expected), std::string::npos) << contents << ": " << message;
+    }
+}
+
+TEST(ConfigFile, ReadsAndRangeChecksTheConversationLimit)
+{
+    const TestDir dir("conversation-limit");
+    const auto path = dir.path() / "settings.toml";
+    write(path, "conversation-limit = 25\n");
+    EXPECT_EQ(ConfigFile::load(path)->conversation_limit(), 25U);
+    write(path, "");
+    EXPECT_EQ(ConfigFile::load(path)->conversation_limit(), std::nullopt);
+    for (const std::string_view contents :
+         {"conversation-limit = 0", "conversation-limit = 1001", "conversation-limit = 2.5",
+          "conversation-limit = \"10\""})
+    {
+        write(path, contents);
+        EXPECT_NE(load_error(path).find("`conversation-limit` must be"), std::string::npos) << contents;
+    }
+}
+
+TEST(ConfigFile, ReadsAndRangeChecksTheCommandInsertDelay)
+{
+    const TestDir dir("insert-delay");
+    const auto path = dir.path() / "settings.toml";
+    write(path, "");
+    EXPECT_EQ(ConfigFile::load(path)->command_insert_delay(), std::nullopt);
+    for (const int delay : {0, 15, 1000})
+    {
+        write(path, std::format("command-insert-delay-ms = {}\n", delay));
+        const auto file = ConfigFile::load(path);
+        ASSERT_TRUE(file.has_value()) << to_string(file.error());
+        EXPECT_EQ(file->command_insert_delay(), std::chrono::milliseconds(delay));
+    }
+    for (const std::string_view value : {"-1", "1001", "1.5", "\"15\"", "true", "9223372036854775807"})
+    {
+        write(path, std::format("command-insert-delay-ms = {}\n", value));
+        EXPECT_NE(
+            load_error(path).find("`command-insert-delay-ms` must be a whole number of milliseconds from 0 to 1000"),
+            std::string::npos)
+            << value;
+    }
+}
+
+TEST(ConfigFile, TheDefaultFocusShortcutMayMeetTheAiShortcutButAWrittenOneMayNot)
+{
+    const TestDir dir("shelf-conflict");
+    const auto path = dir.path() / "settings.toml";
+    // The shelf is then unavailable, which Bash's setup says.
+    write(path, "ai-shortcut = \"F7\"\n");
+    EXPECT_TRUE(ConfigFile::load(path).has_value());
+
+    const std::string written = "ai-shortcut = \"Ctrl+]\"\nfocus-shortcut = \"F8\"\n";
+    write(path, written);
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    EXPECT_FALSE(file->set(Property::AiShortcut, "F8").has_value());
+    EXPECT_EQ(read(path), written);
+
+    // `ben set ai-shortcut` repairs a file that has the conflict.
+    write(path, "ai-shortcut = \"F8\"\nfocus-shortcut = \"F8\"\n");
+    EXPECT_FALSE(ConfigFile::load(path).has_value());
+    auto repaired = ConfigFile::load_to_replace(path, Property::AiShortcut);
+    ASSERT_TRUE(repaired.has_value());
+    EXPECT_TRUE(repaired->set(Property::AiShortcut, "F2").has_value());
+    EXPECT_TRUE(ConfigFile::load(path).has_value());
+}
+
+TEST(ConfigFile, ANewSettingGoesAfterTheShelfSettings)
+{
+    const TestDir dir("shelf-order");
+    const auto path = dir.path() / "settings.toml";
+    write(path, "provider = \"local\"\nshelf-height = 6\n\n[appearance]\nhint_color = \"#112233\"\n");
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file->set(Property::DefaultModel, "claude-haiku-5-5").has_value());
+    EXPECT_EQ(
+        read(path), "provider = \"local\"\nshelf-height = 6\ndefault-model = \"claude-haiku-5-5\"\n\n[appearance]\n"
+                    "hint_color = \"#112233\"\n");
 }
 
 } // namespace

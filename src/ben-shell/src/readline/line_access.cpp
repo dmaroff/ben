@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 
 namespace ben::shell::readline
 {
@@ -78,10 +79,75 @@ std::expected<void, LineError> LineAccess::start_replace(
         kReplaceTrigger, keys, now, timeout);
 }
 
+std::expected<void, LineError> LineAccess::start_place(
+    const SessionToken& token,
+    std::string_view expected,
+    const CommandLine& command,
+    const KeySender& keys,
+    Clock::time_point now,
+    Clock::duration timeout,
+    bool refinement)
+{
+    // Bash has no steady clock, so the expiry is on the system clock. Both are read now.
+    const auto expiry = std::chrono::duration_cast<std::chrono::microseconds>(
+        (std::chrono::system_clock::now() + timeout).time_since_epoch());
+    const std::string fields =
+        std::to_string(expiry.count()) + " " + encode_hex(expected) + " " + encode_hex(command.text());
+    return start(
+        token,
+        [&fields, refinement](std::uint64_t request)
+        {
+            return std::string(refinement ? "refine " : "place ") + std::to_string(request) + " " + fields;
+        },
+        kReplaceTrigger, keys, now, timeout, true);
+}
+
+std::expected<void, LineError> LineAccess::start_recall(
+    const SessionToken& token,
+    std::string_view expected,
+    const std::optional<CommandLine>& request,
+    const KeySender& keys,
+    Clock::time_point now,
+    Clock::duration timeout)
+{
+    // An empty field would vanish between spaces, so `-` stands for it.
+    const auto field = [](std::string_view text)
+    {
+        return text.empty() ? std::string("-") : encode_hex(text);
+    };
+    const auto expiry = std::chrono::duration_cast<std::chrono::microseconds>(
+        (std::chrono::system_clock::now() + timeout).time_since_epoch());
+    const std::string fields = std::to_string(expiry.count()) + " " + field(expected) + " " +
+                               field(request ? request->text() : std::string_view{});
+    return start(
+        token,
+        [&fields](std::uint64_t number)
+        {
+            return "recall " + std::to_string(number) + " " + fields;
+        },
+        kReplaceTrigger, keys, now, timeout, true);
+}
+
+std::optional<PlacementMessage> LineAccess::handle_placement(const AuthenticatedPayload& payload, Clock::time_point now)
+{
+    check_timeout(now);
+    if (!pending_ || !pending_->placement)
+    {
+        return std::nullopt;
+    }
+    std::optional<PlacementMessage> message = parse_placement_message(payload);
+    if (!message || message->request != pending_->request)
+    {
+        return std::nullopt;
+    }
+    pending_.reset();
+    return message;
+}
+
 std::optional<BashLineMessage> LineAccess::handle_reply(const AuthenticatedPayload& payload, Clock::time_point now)
 {
     check_timeout(now);
-    if (!pending_)
+    if (!pending_ || pending_->placement)
     {
         return std::nullopt;
     }
@@ -120,7 +186,8 @@ std::expected<void, LineError> LineAccess::start(
     std::string_view trigger,
     const KeySender& keys,
     Clock::time_point now,
-    Clock::duration timeout)
+    Clock::duration timeout,
+    bool placement)
 {
     if (suspended_)
     {
@@ -142,7 +209,7 @@ std::expected<void, LineError> LineAccess::start(
         suspended_ = true;
         return std::unexpected(line_error::KeyNotSent{});
     }
-    pending_ = Pending{.request = request, .deadline = now + timeout};
+    pending_ = Pending{.request = request, .deadline = now + timeout, .placement = placement};
     return {};
 }
 
@@ -161,7 +228,8 @@ std::expected<void, IoError> LineAccess::send_command(const SessionToken& token,
         return std::unexpected(last_os_error());
     }
     // One write, so the line reaches the pipe whole: a pipe write of up to 4096 bytes is
-    // never split or interleaved.
+    // never split or interleaved. A placement can be longer, up to about 24 KiB, but the core
+    // is the pipe's only writer, and writes the whole line before it sends the key.
     const std::string line = std::string(token.as_hex()) + " " + std::string(command) + "\n";
     std::string_view rest = line;
     while (!rest.empty())

@@ -1,0 +1,31 @@
+# ThreadSanitizer suppressions for ben-embeddings-tests only. CMake passes this file to that
+# suite's tests in a build compiled with -fsanitize=thread, and to nothing else.
+#
+# Why. ONNX Runtime 1.31.0 is Microsoft's release build: it is not built with ThreadSanitizer
+# and its symbols are stripped. Its worker threads synchronize in code TSan cannot see, so the
+# memory they pass between them through operator new, operator delete and memcpy, the only
+# calls TSan does see, is reported as data races. Examined 2026-12-14: 19 distinct reports in
+# the EmbedderTest tests, every racing access made by ONNX Runtime's own code, every thread
+# involved started by it, and Ben's code only further down the stacks, as the caller.
+#
+# Why this form. The stripped library has no function names to match, so the library is named.
+# `called_from_lib:` does not work: it ignores ONNX Runtime's mutex locks but not its waits on
+# condition variables, which go through libstdc++, and TSan then reports false unlocks.
+#
+# What it can hide. TSan drops any race report in which this library appears in any stack: an
+# access, the creation of a thread, or the allocation of the memory. So it can also hide a race
+# in Ben's own use of the library: Ben changing a buffer that ONNX Runtime reads during Run, or
+# two of Ben's threads racing on memory that ONNX Runtime allocated, such as an output tensor.
+# Neither can happen today: Ben calls Run from one thread, synchronously, and owns its input
+# buffers for the whole call. Races between Ben's own threads on Ben's own memory are reported
+# as before.
+#
+# Revisit this suppression when any of these changes:
+# - the embedder is used from more than one thread, or calls ONNX Runtime asynchronously;
+# - buffer ownership changes: Ben shares memory with ONNX Runtime beyond one Run call, or uses
+#   tensors that ONNX Runtime allocated outside it;
+# - the ONNX Runtime version changes: run the tests under TSan without this file, and check
+#   that every report is still inside the library;
+# - an ONNX Runtime with symbols, or one built with TSan, becomes available: name its functions
+#   instead, or remove this file.
+race:libonnxruntime.so

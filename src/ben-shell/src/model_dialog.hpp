@@ -8,7 +8,7 @@
 // cannot read the list or save the choice, the dialog shows why and stays open; the current
 // model is unchanged.
 //
-// Keys come from the core's raw keyboard input, decoded here as in Chat: an ESC at the end
+// Keys come from the core's raw keyboard input, decoded here: an ESC at the end
 // of a read is Esc only if nothing follows within `kEscapeTimeout`, other escape sequences
 // are skipped, and nothing typed inside a bracketed paste is a key. Model names and errors
 // come from elsewhere, so only characters safe to display are shown (`is_prohibited`), and
@@ -28,6 +28,7 @@
 #include "readline/activation.hpp"
 #include "readline/prompt.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -38,6 +39,11 @@
 
 namespace ben::shell
 {
+
+// How long after an ESC the rest of a terminal sequence may arrive. A terminal sends a
+// sequence in one write, so a split one completes within a few milliseconds; a person takes
+// far longer to press another key.
+inline constexpr std::chrono::milliseconds kEscapeTimeout{100};
 
 // The alternatives of `ModelAction`.
 namespace model_action

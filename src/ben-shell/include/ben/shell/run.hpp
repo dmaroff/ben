@@ -11,10 +11,19 @@
 #include <functional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ben::shell
 {
+
+// The environment variable that marks a shell Ben started (SH-12). Ben sets it to
+// `kActiveSessionValue` in bash's environment only, never in its own, so programs run in that
+// shell inherit it and a `ben` started there can refuse to start another session. Only that
+// exact value counts. It guards against starting Ben by accident inside Ben; it is not a
+// security boundary, and it is unrelated to the session token.
+inline constexpr std::string_view kActiveSessionEnvVar = "__BEN_SHELL_ACTIVE_SESSION__";
+inline constexpr std::string_view kActiveSessionValue = "1";
 
 // A model the model dialog offers: its ID and the line shown for it.
 struct ModelOption
@@ -55,7 +64,7 @@ struct ModelEditing
 // path.
 //
 // `settings` are checked before bash starts (CFG-1). They decide what bash inherits, who
-// answers the Chat preview, and what the model dialog shows; `editing` lets the dialog
+// answers the AI shortcut, and what the model dialog shows; `editing` lets the dialog
 // change the model.
 [[nodiscard]] std::expected<void, std::string> run(const ChatSettings& settings, const ModelEditing& editing = {});
 

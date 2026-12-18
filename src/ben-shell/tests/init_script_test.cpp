@@ -8,9 +8,13 @@
 
 #include <chrono>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <memory>
+#include <string>
 #include <thread>
 
+#include "ben/shell/chat_settings.hpp"
 #include "readline/line_access.hpp"
 #include "shell_test_support.hpp"
 
@@ -93,6 +97,83 @@ TEST(InitScript, BindingsWorkInEveryKeymap)
     bash.type("ls -a");
     ASSERT_TRUE(bash.wait_for("ls -a")) << "typed text should be echoed";
     EXPECT_EQ(read(), (std::pair<std::string, std::size_t>{"ls -a", 5})) << "emacs";
+}
+
+// Bash given `shortcut` in `BEN_AI_SHORTCUT` and `name` in `BEN_AI_SHORTCUT_NAME`, as Ben
+// gives them, with `bashrc`.
+std::unique_ptr<IntegratedBash> bash_with_shortcut(
+    std::string shortcut,
+    const std::optional<std::string>& bashrc,
+    std::string name = "Ctrl+]")
+{
+    return std::make_unique<IntegratedBash>(
+        bashrc,
+        [shortcut = std::move(shortcut),
+         name = std::move(name)](const SessionToken& token, const SessionDir& dir, ChildCommand& command)
+        {
+            command.environment.insert_or_assign("BEN_AI_SHORTCUT", shortcut);
+            command.environment.insert_or_assign("BEN_AI_SHORTCUT_NAME", name);
+            ben::shell::testing::deliver_token(token, dir, command);
+        });
+}
+
+TEST(InitScript, OnlyTheFormsOfTheSupportedShortcutsAreBound)
+{
+    // Old names, Enter and Alt+Enter, keys Ben does not offer, and text that would change the
+    // `bind` command: none is bound. Nor is a supported key with a name that is not a name.
+    const std::pair<std::string, std::string> refused[] = {
+        {"", "Ctrl+]"},
+        {"ctrl-space", "Ctrl+Space"},
+        {"Ctrl+]", "Ctrl+]"},
+        {"\\C-m", "Enter"},
+        {"\\C-j", "Ctrl+J"},
+        {"\\e\\C-m", "Alt+Enter"},
+        {"\\eOP", "F1"},
+        {"\\e[21~", "F10"},
+        {"\\C-]\": \"x", "Ctrl+]"},
+        {"\\C-]", "Ctrl+] $(touch x)"},
+        {"\\C-]", ""},
+    };
+    for (const auto& [shortcut, name] : refused)
+    {
+        const auto bash = bash_with_shortcut(shortcut, std::nullopt, name);
+        bash->type("bind -m emacs -X; bind -m vi-insert -X; bind -m vi-command -X; echo listed-$((40+2))\n");
+        ASSERT_TRUE(bash->wait_for("listed-42")) << shortcut;
+        EXPECT_EQ(bash->shown().find("__ben_ask"), std::string::npos) << shortcut << ": " << bash->shown();
+        EXPECT_EQ(bash->shown().find("unavailable"), std::string::npos) << shortcut;
+    }
+}
+
+TEST(InitScript, EverySupportedShortcutIsBoundInEveryKeymap)
+{
+    for (const ben::shell::AiShortcutKey& key : ben::shell::kAiShortcuts)
+    {
+        const auto bash = bash_with_shortcut(std::string(key.readline), std::nullopt, std::string(key.name));
+        bash->type("bind -m emacs -X; bind -m vi-insert -X; bind -m vi-command -X; echo listed-$((40+2))\n");
+        ASSERT_TRUE(bash->wait_for("listed-42")) << key.name;
+        const std::string binding = std::format("\"{}\" \"__ben_ask \\\"$_\\\"\"", key.readline);
+        std::size_t count = 0;
+        for (std::size_t at = bash->shown().find(binding); at != std::string::npos;
+             at = bash->shown().find(binding, at + 1))
+        {
+            ++count;
+        }
+        EXPECT_EQ(count, 3U) << key.name << ": " << bash->shown();
+        EXPECT_EQ(bash->shown().find("unavailable"), std::string::npos) << key.name;
+    }
+}
+
+TEST(InitScript, NothingOfTheAiShortcutIsExportedUnderAutomaticExport)
+{
+    for (const ben::shell::AiShortcutKey& key : ben::shell::kAiShortcuts)
+    {
+        const auto bash = bash_with_shortcut(std::string(key.readline), "set -a\n", std::string(key.name));
+        bash->type(
+            "[[ $- == *a* ]] && env | grep -c -e '^BASH_FUNC___ben' -e '^__ben' -e '^BEN_AI_SHORTCUT'; echo "
+            "counted-$((40+2))\n");
+        ASSERT_TRUE(bash->wait_for("counted-42")) << key.name;
+        EXPECT_NE(bash->shown().find("\r0\r\ncounted-42"), std::string::npos) << key.name << ": " << bash->shown();
+    }
 }
 
 // Defines `dump_environment <name>`, which records what a child process inherits: the output

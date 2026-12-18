@@ -1,5 +1,9 @@
 #include "cli.hpp"
 
+#include "ben/fingerprint.hpp"
+#include "ben/shell/fingerprint.hpp"
+#include "ben/shell/run.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <format>
@@ -21,7 +25,7 @@ template <class... Lambdas> struct Overloaded : Lambdas...
 
 // The property names, for messages. Unlike `property_names()`, it includes `api-key`,
 // which is not kept in the settings file.
-constexpr std::string_view kPropertyNames = "provider, default-model, api-key";
+constexpr std::string_view kPropertyNames = "provider, default-model, ai-shortcut, api-key";
 
 constexpr std::string_view kNotSet = "<Not Set>";
 constexpr std::string_view kCancelled = "cancelled; nothing was saved.";
@@ -69,7 +73,8 @@ std::string describe_key(const ben::ai::ApiKey& key)
 }
 
 // Saves `value`, or the value the user types. The file is checked before asking, so a
-// broken file is reported before anything is typed.
+// broken file is reported before anything is typed; an invalid saved value of `property`
+// is not a broken file here, as this replaces it.
 std::expected<void, ConfigError> set(
     Property property,
     const std::optional<std::string>& value,
@@ -77,7 +82,7 @@ std::expected<void, ConfigError> set(
     std::istream& input,
     std::ostream& output)
 {
-    std::expected<ConfigFile, ConfigError> file = ConfigFile::load(path);
+    std::expected<ConfigFile, ConfigError> file = ConfigFile::load_to_replace(path, property);
     if (!file)
     {
         return std::unexpected(file.error());
@@ -104,6 +109,30 @@ std::expected<void, ConfigError> set(
     return {};
 }
 
+// A value from the settings file, as TOML text, for a menu's title: control characters,
+// which a multi-line string may hold, become `?`, and a long value is cut short.
+std::string shown_value(std::string_view text)
+{
+    constexpr std::size_t kMaxShown = 40;
+    std::size_t length = std::min(text.size(), kMaxShown);
+    // Not inside a UTF-8 character.
+    while (length < text.size() && length > 0 && (static_cast<unsigned char>(text[length]) & 0xC0) == 0x80)
+    {
+        --length;
+    }
+    std::string shown;
+    for (const char character : text.substr(0, length))
+    {
+        const auto byte = static_cast<unsigned char>(character);
+        shown.push_back(byte < 0x20 || byte == 0x7f ? '?' : character);
+    }
+    if (length < text.size())
+    {
+        shown += "...";
+    }
+    return shown;
+}
+
 } // namespace
 
 std::expected<Command, std::string> parse(const std::vector<std::string>& arguments)
@@ -128,6 +157,10 @@ std::expected<Command, std::string> parse(const std::vector<std::string>& argume
     if (count == 1 && (first == "--help" || first == "-h"))
     {
         return command::Help{};
+    }
+    if (count == 1 && first == "fingerprint")
+    {
+        return command::Fingerprint{};
     }
     if (count == 1 && get_or_set)
     {
@@ -185,10 +218,15 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
     }
 
     std::vector<std::string> problems;
+    const std::optional<std::string_view> provider = file->get(Property::Provider);
+    if (!provider)
+    {
+        problems.emplace_back(kProviderNotSet);
+    }
     // The local stand-in sends nothing, so it needs no key, and the store is not read.
-    const bool local = file->get(Property::Provider) == "local";
+    const bool local = provider == "local";
     std::optional<ben::ai::ApiKey> key;
-    if (!local)
+    if (provider == "anthropic")
     {
         std::expected<std::optional<ben::ai::ApiKey>, StoreError> api_key = store.get();
         if (!api_key)
@@ -210,6 +248,11 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
     {
         problems.emplace_back(kModelNotSet);
     }
+    const std::optional<std::string_view> shortcut = file->get(Property::AiShortcut);
+    if (!shortcut)
+    {
+        problems.push_back(missing_ai_shortcut(*path));
+    }
     if (!problems.empty())
     {
         return std::unexpected(std::move(problems));
@@ -220,7 +263,27 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
         .model = std::string(*model),
         .api_key = std::move(key),
         .hint_color = file->hint_color().value_or(ben::shell::kDefaultHintColor),
+        // Checked when the file was read.
+        .ai_shortcut = *ai_shortcut_from(*shortcut),
+        .shelf_focus_color = file->shelf_focus_color().value_or(ben::shell::kDefaultShelfFocusColor),
+        .focus_shortcut = file->focus_shortcut().value_or(ben::shell::kDefaultFocusShortcut),
+        .shelf_dismiss_key = file->shelf_dismiss_key().value_or(ben::shell::kDefaultShelfDismissKey),
+        .shelf_height = file->shelf_height().value_or(ben::shell::kDefaultShelfRows),
+        .conversation_limit = file->conversation_limit().value_or(ben::shell::kDefaultConversationLimit),
+        .command_insert_delay = file->command_insert_delay().value_or(ben::shell::kDefaultCommandInsertDelay),
     };
+}
+
+bool inside_ben_session(std::optional<std::string_view> marker)
+{
+    return marker == ben::shell::kActiveSessionValue;
+}
+
+std::string missing_ai_shortcut(const std::filesystem::path& path)
+{
+    return std::format(
+        "{}: the required setting `{}` is missing.\nRun `ben set {} {}` to add it.", path.string(),
+        name(Property::AiShortcut), name(Property::AiShortcut), kDefaultAiShortcut);
 }
 
 int launch(
@@ -250,6 +313,14 @@ int start_session(const ben::shell::ChatSettings& settings, const ShellStarter& 
         return kExitError;
     }
     return 0;
+}
+
+int show_fingerprint(std::ostream& output)
+{
+    // The same formatter a request uses, so what is shown is what would be sent.
+    output << ben::ai::format_fingerprint(ben::ai::MachineFingerprint(ben::shell::collect_platform_facts()));
+    output.flush();
+    return output ? 0 : kExitError;
 }
 
 int get_api_key(const KeyStore& store, std::ostream& output, std::ostream& errors)
@@ -308,6 +379,110 @@ int set_api_key(KeyStore& store, const KeyReader& read_key, std::ostream& output
     return 0;
 }
 
+std::string use_default_shortcut_label()
+{
+    return std::format("Use default ({})", ben::shell::ai_shortcut_key(ben::shell::kDefaultAiShortcut).name);
+}
+
+int choose_ai_shortcut(
+    const std::filesystem::path& path,
+    const MenuChooser& choose,
+    std::ostream& output,
+    std::ostream& errors)
+{
+    // A saved shortcut that is no longer supported is what this repairs, so it is no error.
+    std::expected<ConfigFile, ConfigError> file = ConfigFile::load_to_replace(path, Property::AiShortcut);
+    if (!file)
+    {
+        errors << "ben: " << to_string(file.error()) << '\n';
+        return kExitError;
+    }
+    const std::optional<ben::shell::AiShortcut> current = file->get(Property::AiShortcut).and_then(ai_shortcut_from);
+    std::string current_name = current ? std::string(ben::shell::ai_shortcut_key(*current).name) : std::string(kNotSet);
+    if (const std::optional<std::string_view> unsupported = file->invalid_value(Property::AiShortcut))
+    {
+        current_name = std::format("{}, not supported", shown_value(*unsupported));
+    }
+    const std::string title = std::format("AI shortcut (currently {})", current_name);
+
+    std::vector<std::string> names;
+    std::size_t highlighted = 0;
+    for (const ben::shell::AiShortcutKey& key : ben::shell::kAiShortcuts)
+    {
+        if (current == key.shortcut)
+        {
+            highlighted = names.size();
+            names.push_back(std::format("{} (current)", key.name));
+        }
+        else
+        {
+            names.emplace_back(key.name);
+        }
+    }
+
+    // The menu's outcome other than a choice: nothing is saved.
+    auto stopped = [&errors](const MenuResult& result)
+    {
+        errors << "ben: " << kCancelled << '\n';
+        const auto* signalled = std::get_if<menu_result::Signalled>(&result);
+        return signalled != nullptr ? 128 + signalled->signal : kExitError;
+    };
+
+    std::size_t first_choice = 0;
+    std::optional<ben::shell::AiShortcut> chosen;
+    while (!chosen)
+    {
+        std::expected<MenuResult, std::string> first = choose(
+            title, {use_default_shortcut_label(), std::string(kChooseAnotherShortcut)}, first_choice,
+            EscapeLabel::Cancel);
+        if (!first)
+        {
+            errors << "ben: " << first.error() << '\n';
+            return kExitError;
+        }
+        const auto* first_chosen = std::get_if<menu_result::Chosen>(&*first);
+        if (first_chosen == nullptr)
+        {
+            return stopped(*first);
+        }
+        if (first_chosen->index == 0)
+        {
+            chosen = ben::shell::kDefaultAiShortcut;
+            break;
+        }
+        std::expected<MenuResult, std::string> second = choose(title, names, highlighted, EscapeLabel::Back);
+        if (!second)
+        {
+            errors << "ben: " << second.error() << '\n';
+            return kExitError;
+        }
+        if (const auto* second_chosen = std::get_if<menu_result::Chosen>(&*second))
+        {
+            chosen = ben::shell::kAiShortcuts.at(second_chosen->index).shortcut;
+        }
+        else if (std::holds_alternative<menu_result::Back>(*second))
+        {
+            // Esc: back to the first menu, at the choice that led here.
+            first_choice = 1;
+        }
+        else
+        {
+            return stopped(*second);
+        }
+    }
+
+    if (std::expected<void, ConfigError> saved =
+            file->set(Property::AiShortcut, ben::shell::ai_shortcut_key(*chosen).name);
+        !saved)
+    {
+        errors << "ben: " << to_string(saved.error()) << '\n';
+        return kExitError;
+    }
+    output << "Saved " << name(Property::AiShortcut) << " in " << path.string()
+           << ". It applies to Ben sessions started from now on.\n";
+    return 0;
+}
+
 int configure(
     const Command& command,
     const std::filesystem::path& path,
@@ -337,6 +512,10 @@ int configure(
                 return {};
             },
             [](const command::Help&) -> Result
+            {
+                return {};
+            },
+            [](const command::Fingerprint&) -> Result
             {
                 return {};
             },

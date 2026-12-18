@@ -319,4 +319,258 @@ TEST(Toast, AppearsBelowThePromptAndLeavesTheScreenAndCursorAsTheyWere)
     }
 }
 
+TEST(LineBelow, IsDrawnSteadilyBelowTheCursorAndRemovedOnlyWhenDrawn)
+{
+    LineBelow line;
+    EXPECT_FALSE(line.visible());
+    EXPECT_EQ(line.hide(), "") << "nothing to remove";
+    EXPECT_EQ(line.show(kThinkingText, kSize), drawn(250, "  Thinking, please wait..."));
+    EXPECT_TRUE(line.visible());
+    EXPECT_EQ(line.size(), kSize);
+    // Drawn again, as after output or a resize: removed first, so it is never drawn twice.
+    EXPECT_EQ(line.show(kThinkingText, kSize), std::string(kRemoved) + drawn(250, "  Thinking, please wait..."));
+    EXPECT_EQ(line.hide(), kRemoved);
+    EXPECT_FALSE(line.visible());
+    EXPECT_EQ(line.size(), std::nullopt);
+    EXPECT_EQ(line.hide(), "");
+}
+
+TEST(LineBelow, ADrawnPartIsInverseAndOnlyAsFarAsTheTextIsNotCut)
+{
+    LineBelow line;
+    EXPECT_EQ(
+        line.show("ab [cd] ef", kSize, Highlight{.begin = 3, .end = 7}), drawn(250, "  ab \x1b[7m[cd]\x1b[27m ef"));
+    // Cut inside it: still closed. Beyond the cut or empty: not drawn at all.
+    EXPECT_EQ(
+        line.show("ab [cd] ef", WindowSize{.rows = 10, .columns = 8}, Highlight{.begin = 3, .end = 7}),
+        std::string(kRemoved) + drawn(250, "  ab \x1b[7m[c\x1b[27m"));
+    EXPECT_EQ(
+        line.show("ab [cd] ef", kSize, Highlight{.begin = 20, .end = 30}),
+        std::string(kRemoved) + drawn(250, "  ab [cd] ef"));
+    EXPECT_EQ(line.show("ab", kSize, Highlight{.begin = 1, .end = 1}), std::string(kRemoved) + drawn(250, "  ab"));
+}
+
+TEST(LineBelow, IsCutToTheWidthAndNotDrawnWithoutARowForIt)
+{
+    LineBelow line;
+    EXPECT_EQ(line.show(kThinkingText, WindowSize{.rows = 10, .columns = 12}), drawn(250, "  Thinking,"))
+        << "before the last column";
+    EXPECT_EQ(line.show(kThinkingText, WindowSize{.rows = 1, .columns = 80}), kRemoved)
+        << "removed, and not drawn on one row";
+    EXPECT_FALSE(line.visible());
+    EXPECT_EQ(line.size(), (WindowSize{.rows = 1, .columns = 80})) << "the size asked for, drawn or not";
+    EXPECT_EQ(line.show(kThinkingText, WindowSize{.rows = 10, .columns = 3}), "") << "no room for any of it";
+    EXPECT_EQ(line.show(kThinkingText, kSize), drawn(250, "  Thinking, please wait..."));
+}
+
+TEST(LineBelow, AppearsBelowTheLineAndLeavesTheScreenAndCursorAsTheyWere)
+{
+    // In the middle of the screen, and on its last row, where the screen scrolls up a row.
+    for (const std::size_t prompt_row : {std::size_t{2}, std::size_t{4}})
+    {
+        Screen screen(5, 30);
+        screen.put(0, "earlier output");
+        screen.put(prompt_row, "β ~ $ largest files");
+        const std::size_t column = screen.cursor_column();
+        const std::size_t row = prompt_row == 4 ? 3 : prompt_row;
+
+        LineBelow line;
+        screen.write(line.show(kThinkingText, WindowSize{.rows = 5, .columns = 30}));
+        EXPECT_EQ(screen.row(row), "β ~ $ largest files") << prompt_row;
+        EXPECT_EQ(screen.row(row + 1), "  Thinking, please wait...");
+        EXPECT_EQ(screen.cursor_row(), row);
+        EXPECT_EQ(screen.cursor_column(), column);
+
+        // After a resize to a narrower terminal, drawn again at the new width.
+        screen.write(line.show(kThinkingText, WindowSize{.rows = 5, .columns = 12}));
+        EXPECT_EQ(screen.row(row + 1), "  Thinking,");
+        EXPECT_EQ(screen.cursor_row(), row);
+
+        screen.write(line.hide());
+        EXPECT_EQ(screen.row(row), "β ~ $ largest files");
+        EXPECT_EQ(screen.row(row + 1), "") << "nothing is left behind";
+        EXPECT_EQ(screen.cursor_row(), row);
+        EXPECT_EQ(screen.cursor_column(), column);
+    }
+}
+
+TEST(LineBelow, DrawsAnyTextMadeSafe)
+{
+    LineBelow line;
+    EXPECT_EQ(line.show("Suggestion 2 of 3", kSize), drawn(250, "  Suggestion 2 of 3"));
+    EXPECT_EQ(line.show("a\x1b[2Jb\rc", kSize), std::string(kRemoved) + drawn(250, "  a[2Jbc"))
+        << "nothing that moves the cursor or clears the screen";
+}
+
+// The typing effect (SUG-12).
+
+namespace
+{
+
+constexpr auto kPace = kDefaultCommandInsertDelay;
+
+} // namespace
+
+TEST(TypingEffect, WritesTheStartAtOnceThenTheCommandOverTimeThenTheRest)
+{
+    TypingEffect typing;
+    const Clock::time_point start = Clock::now();
+    const std::string command = "find . -size +100M -type f";
+    const std::optional<std::string> now = typing.start("\r\x1b[K\r$ " + command + "\x1b[K", command, start, kPace);
+    ASSERT_EQ(now, "\r\x1b[K\r$ ");
+    ASSERT_TRUE(typing.active());
+    EXPECT_EQ(typing.deadline(), start + kTypingFrame);
+    const auto whole = static_cast<int>(command.size()) * kPace;
+    // Nothing before the first frame.
+    EXPECT_EQ(typing.update(start + kTypingFrame - 1ms), "");
+    std::string written;
+    Clock::time_point at = start;
+    std::size_t frames = 0;
+    while (typing.active())
+    {
+        at = *typing.deadline();
+        const std::string part = typing.update(at);
+        written += part;
+        frames += part.empty() ? 0 : 1;
+        ASSERT_LT(at - start, whole + kTypingFrame) << "ends on time";
+    }
+    EXPECT_EQ(written, command + "\x1b[K") << "the command, then the rest, in order";
+    EXPECT_GE(at - start, whole) << command.size() << " characters, each at its pace";
+    EXPECT_GT(frames, 10U) << "a little at a time";
+    EXPECT_EQ(typing.deadline(), std::nullopt);
+}
+
+TEST(TypingEffect, AShortCommandIsTypedAtThePaceOfACharacter)
+{
+    TypingEffect typing;
+    const Clock::time_point start = Clock::now();
+    ASSERT_TRUE(typing.start("$ ls", "ls", start, kPace));
+    std::string written;
+    Clock::time_point at = start;
+    while (typing.active())
+    {
+        at = *typing.deadline();
+        written += typing.update(at);
+    }
+    EXPECT_EQ(written, "ls");
+    EXPECT_LT(at - start, 2 * kPace + kTypingFrame);
+}
+
+TEST(TypingEffect, ADelayOfZeroShowsTheCommandAtOnce)
+{
+    TypingEffect typing;
+    EXPECT_EQ(typing.start("$ echo one", "echo one", Clock::now(), 0ms), std::nullopt);
+    EXPECT_FALSE(typing.active());
+    EXPECT_EQ(typing.deadline(), std::nullopt);
+}
+
+TEST(TypingEffect, ASlowPaceWritesOneCharacterAtATime)
+{
+    TypingEffect typing;
+    const Clock::time_point start = Clock::now();
+    ASSERT_TRUE(typing.start("$ ls -l", "ls -l", start, kMaxCommandInsertDelay));
+    EXPECT_EQ(typing.deadline(), start + kMaxCommandInsertDelay);
+    EXPECT_EQ(typing.update(start + kMaxCommandInsertDelay - 1ms), "");
+    EXPECT_EQ(typing.update(start + kMaxCommandInsertDelay), "l");
+    EXPECT_EQ(typing.deadline(), start + 2 * kMaxCommandInsertDelay);
+    EXPECT_EQ(typing.waiting_bytes(), 0U);
+    typing.append("more");
+    EXPECT_EQ(typing.waiting_bytes(), 4U);
+    EXPECT_EQ(typing.finish(), "s -lmore");
+}
+
+TEST(TypingEffect, FinishWritesAllThatIsLeftAtOnce)
+{
+    TypingEffect typing;
+    const Clock::time_point start = Clock::now();
+    ASSERT_TRUE(typing.start("$ echo one two", "echo one two", start, kPace));
+    const std::string first = typing.update(start + 4 * kPace);
+    EXPECT_FALSE(first.empty());
+    typing.append("\r\n[1]+ Done");
+    EXPECT_EQ(first + typing.finish(), "echo one two\r\n[1]+ Done");
+    EXPECT_FALSE(typing.active());
+    EXPECT_EQ(typing.finish(), "");
+    EXPECT_EQ(typing.update(start + 100 * kPace), "");
+    // Appending while inactive keeps nothing.
+    typing.append("x");
+    EXPECT_EQ(typing.finish(), "");
+}
+
+TEST(TypingEffect, CharactersAreNeverSplit)
+{
+    TypingEffect typing;
+    const Clock::time_point start = Clock::now();
+    // Two-, three- and four-byte characters.
+    const std::string command = "echo \xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80 done";
+    ASSERT_TRUE(typing.start("$ " + command, command, start, kPace));
+    while (typing.active())
+    {
+        const std::string part = typing.update(*typing.deadline());
+        if (!part.empty())
+        {
+            EXPECT_NE(static_cast<unsigned char>(part.front()) & 0xC0, 0x80) << "starts a character";
+        }
+    }
+}
+
+TEST(TypingEffect, TheLastCopyOfTheCommandIsTyped)
+{
+    TypingEffect typing;
+    // The command may also be in the prompt, or in the question.
+    EXPECT_EQ(typing.start("ls> \r\x1b[Kls> ls", "ls", Clock::now(), kPace), "ls> \r\x1b[Kls> ");
+}
+
+TEST(TypingEffect, ThereIsNoEffectWhenTheCommandIsNotThereWholeOrIsTooLong)
+{
+    TypingEffect typing;
+    const Clock::time_point start = Clock::now();
+    EXPECT_EQ(typing.start("\r$ ls -l\r\n--color", "ls -l --color", start, kPace), std::nullopt) << "wrapped";
+    EXPECT_EQ(typing.start("$ ls", "", start, kPace), std::nullopt);
+    const std::string long_command(kMaxTypedCharacters + 1, 'x');
+    EXPECT_EQ(typing.start("$ " + long_command, long_command, start, kPace), std::nullopt);
+    EXPECT_FALSE(typing.active());
+    const std::string longest(kMaxTypedCharacters, 'x');
+    EXPECT_TRUE(typing.start("$ " + longest, longest, start, kPace));
+}
+
+TEST(Toast, WithMoreLinesAllowedWrapsBetweenWordsAndRemovesEveryRow)
+{
+    constexpr WindowSize size{.rows = 6, .columns = 20};
+    Screen screen(size.rows, size.columns);
+    // The prompt on the last row but one: the screen scrolls to make room.
+    screen.put(4, "$ list files");
+    Toast toast;
+    screen.write(toast.show("one two three four five six seven eight nine ten eleven", size, {}, kToastLifetime, 3));
+    EXPECT_EQ(screen.row(2), "$ list files");
+    EXPECT_EQ(screen.row(3), "  one two three");
+    EXPECT_EQ(screen.row(4), "  four five six");
+    EXPECT_EQ(screen.row(5), "  seven eight nine") << "what is beyond three rows is not shown";
+    EXPECT_EQ(screen.cursor_row(), 2U);
+    EXPECT_EQ(screen.cursor_column(), 12U);
+    screen.write(toast.dismiss());
+    for (std::size_t row = 3; row < size.rows; ++row)
+    {
+        EXPECT_EQ(screen.row(row), "") << row;
+    }
+    EXPECT_EQ(screen.row(2), "$ list files");
+}
+
+// With rows below that are not the toast's, such as the shelf's, only its own are cleared.
+TEST(Toast, DismissingSeveralRowsLeavesTheReservedRowsBelow)
+{
+    constexpr WindowSize size{.rows = 6, .columns = 20};
+    Screen screen(size.rows, size.columns);
+    screen.put(3, "shelf");
+    screen.put(0, "$ x");
+    Toast toast;
+    toast.set_rows_below_reserved(true);
+    screen.write(toast.show("one two three four five", size, {}, kToastLifetime, 2));
+    EXPECT_EQ(screen.row(1), "  one two three");
+    EXPECT_EQ(screen.row(2), "  four five");
+    screen.write(toast.dismiss());
+    EXPECT_EQ(screen.row(1), "");
+    EXPECT_EQ(screen.row(2), "");
+    EXPECT_EQ(screen.row(3), "shelf");
+}
+
 } // namespace

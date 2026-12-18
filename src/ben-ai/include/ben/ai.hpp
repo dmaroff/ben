@@ -1,21 +1,25 @@
-// Ben's side of the AI conversation (ARCHITECTURE.md, "AI Integration").
+// Ben's side of its AI requests (ARCHITECTURE.md, "AI Integration").
 //
-// For now this holds what the Chat preview needs: the request and reply types, the
-// `Provider` interface and `LocalStandIn`, a provider that answers locally.
-// `AnthropicProvider`, which sends the question to Anthropic's Messages API, is in
-// anthropic.hpp.
+// This holds the `Provider` interface and `LocalStandIn`, a provider that answers locally,
+// with the types of its two kinds of request: the classification of a request made with the
+// AI shortcut (`ClassificationRequest`, D-50), and command generation from the Bash line
+// (`CommandRequest`, D-35). `RequestClassifier` asks for the first. `AnthropicProvider`,
+// which sends both to Anthropic's Messages API, is in anthropic.hpp.
 //
 // This library must not depend on `ben-shell` or `ben-data`, so it cannot reach captured
 // shell context except through what its callers pass in. The build enforces this: the
-// `ben-ai` target links neither (AUTH-8).
+// `ben-ai` target links neither (TRB-5).
 
 #pragma once
+
+#include "ben/fingerprint.hpp"
 
 #include <chrono>
 #include <cstddef>
 #include <expected>
 #include <iosfwd>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -77,27 +81,6 @@ private:
 // Writes `ApiKey(hidden)`, never the key.
 std::ostream& operator<<(std::ostream& stream, const ApiKey& key);
 
-// A question for the provider: exactly the text the user submitted in Chat, and nothing
-// else (CHAT-2, CHAT-3). There is no field for shell history, the working directory, the
-// command line or the environment, so a request cannot carry any of them.
-class ChatRequest
-{
-public:
-    explicit ChatRequest(std::string message) : message_(std::move(message))
-    {
-    }
-
-    [[nodiscard]] const std::string& message() const noexcept
-    {
-        return message_;
-    }
-
-    bool operator==(const ChatRequest&) const = default;
-
-private:
-    std::string message_;
-};
-
 // The alternatives of `ReplySource`.
 namespace reply_source
 {
@@ -124,31 +107,264 @@ struct Anthropic
 // alternative.
 using ReplySource = std::variant<reply_source::LocalStandIn, reply_source::Anthropic>;
 
-// One command the reply offers, with a short label saying what it does.
-struct CommandChoice
+// What a request made with the AI shortcut asks for (CLS-1).
+enum class RequestKind
 {
-    std::string label;
-    std::string command;
-
-    bool operator==(const CommandChoice&) const = default;
+    // A command for a task, or a command fixed or completed.
+    CommandAssistance,
+    // Help with a problem, answerable without the session's history.
+    SessionTroubleshooting,
+    // Help with something that happened in this session, which needs its history.
+    SessionTroubleshootingWithHistory,
 };
 
-// The provider's answer: an explanation, and the commands it offers, kept apart (AIR-1,
-// AIR-3). A command written in the explanation is only text; only `choices` can ever be
-// placed. All of it is untrusted: callers validate the commands and sanitize everything
-// before showing it.
-struct Reply
+// The name the classification reply uses for `kind`: `command_assistance`,
+// `session_troubleshooting` or `session_troubleshooting_with_history`.
+[[nodiscard]] std::string_view to_string(RequestKind kind);
+
+// A request to classify, made with the AI shortcut: the Bash line exactly as the user
+// submitted it, and whether a troubleshooting conversation is active (CLS-2). It has no field
+// for the fingerprint, history, output, working directory, environment or an earlier request,
+// so none can travel with it. The provider adds only its fixed classification instructions,
+// which are a second fixed set while a conversation is active.
+class ClassificationRequest
+{
+public:
+    explicit ClassificationRequest(std::string line, bool conversation_active = false)
+        : line_(std::move(line)), conversation_active_(conversation_active)
+    {
+    }
+
+    // The submitted line, as typed.
+    [[nodiscard]] const std::string& line() const noexcept
+    {
+        return line_;
+    }
+
+    [[nodiscard]] bool conversation_active() const noexcept
+    {
+        return conversation_active_;
+    }
+
+    bool operator==(const ClassificationRequest&) const = default;
+
+private:
+    std::string line_;
+    bool conversation_active_;
+};
+
+// A request for commands, made with the AI shortcut: the Bash line exactly as the user
+// submitted it, and the machine fingerprint (ASK-3, FP-1). It has no field for anything
+// else, so no history, output, working directory, environment, earlier request or reply can
+// travel with it. Each request stands alone: nothing of an earlier one is kept or sent.
+// The provider adds only its fixed instructions.
+class CommandRequest
+{
+public:
+    CommandRequest(std::string line, MachineFingerprint fingerprint)
+        : line_(std::move(line)), fingerprint_(std::move(fingerprint))
+    {
+    }
+
+    // The submitted line, as typed.
+    [[nodiscard]] const std::string& line() const noexcept
+    {
+        return line_;
+    }
+
+    [[nodiscard]] const MachineFingerprint& fingerprint() const noexcept
+    {
+        return fingerprint_;
+    }
+
+    bool operator==(const CommandRequest&) const = default;
+
+private:
+    std::string line_;
+    MachineFingerprint fingerprint_;
+};
+
+// How many corrections made before the current one a refinement sends (D-66c).
+inline constexpr std::size_t kMaxEarlierCorrections = 5;
+
+// A request to improve the command Ben placed on the line (SUG-14). It holds exactly what is
+// sent: the original request, the earlier corrections, the current command, the new
+// correction and the fingerprint. It has no field for output, history or a working directory,
+// so none can be sent by mistake; a test fixes its size, so adding one stops the build.
+class RefinementRequest
+{
+public:
+    // Of `earlier`, oldest first, only the newest `kMaxEarlierCorrections` are kept.
+    RefinementRequest(
+        std::string original,
+        std::vector<std::string> earlier,
+        std::string command,
+        std::string correction,
+        MachineFingerprint fingerprint)
+        : original_(std::move(original)), earlier_(std::move(earlier)), command_(std::move(command)),
+          correction_(std::move(correction)), fingerprint_(std::move(fingerprint))
+    {
+        if (earlier_.size() > kMaxEarlierCorrections)
+        {
+            earlier_.erase(earlier_.begin(), earlier_.end() - static_cast<std::ptrdiff_t>(kMaxEarlierCorrections));
+        }
+    }
+
+    [[nodiscard]] const std::string& original() const noexcept
+    {
+        return original_;
+    }
+
+    [[nodiscard]] const std::vector<std::string>& earlier() const noexcept
+    {
+        return earlier_;
+    }
+
+    [[nodiscard]] const std::string& command() const noexcept
+    {
+        return command_;
+    }
+
+    [[nodiscard]] const std::string& correction() const noexcept
+    {
+        return correction_;
+    }
+
+    [[nodiscard]] const MachineFingerprint& fingerprint() const noexcept
+    {
+        return fingerprint_;
+    }
+
+    bool operator==(const RefinementRequest&) const = default;
+
+private:
+    std::string original_;
+    std::vector<std::string> earlier_;
+    std::string command_;
+    std::string correction_;
+    MachineFingerprint fingerprint_;
+};
+
+// The most characters (Unicode code points) a command's description may hold. A reply with a
+// longer one is rejected whole, not cut, as the schema cannot enforce the limit.
+inline constexpr std::size_t kMaxCommandDescriptionCharacters = 256;
+
+// One recommended command and a short description of what it does. Both are untrusted
+// text: the command must still pass `CommandLine` before it may be placed (AIR-6), and the
+// description must be sanitized before it is shown.
+struct CommandSuggestion
+{
+    std::string command;
+    std::string description;
+
+    bool operator==(const CommandSuggestion&) const = default;
+};
+
+// The alternatives of `CommandOutcome` (AIR-1, AIR-2).
+namespace command_reply
+{
+
+// The one best command (D-64).
+struct Success
+{
+    CommandSuggestion suggestion{};
+
+    bool operator==(const Success&) const = default;
+};
+
+// No command can be given, and why.
+struct Unable
+{
+    std::string reason;
+
+    bool operator==(const Unable&) const = default;
+};
+
+} // namespace command_reply
+
+// What a command-generation reply says: commands, or why there are none. The variant holds
+// exactly one, so a reply cannot carry both.
+using CommandOutcome = std::variant<command_reply::Success, command_reply::Unable>;
+
+// A command-generation reply that has passed the schema checks (AIR-5), and who gave it.
+struct CommandReply
 {
     ReplySource source;
-    std::string text;
-    std::vector<CommandChoice> choices;
+    CommandOutcome outcome;
 
-    bool operator==(const Reply&) const = default;
+    bool operator==(const CommandReply&) const = default;
 };
 
-// The most choices a reply may offer, each with a number key from 1. Further choices are
-// dropped, whatever the model returns.
-inline constexpr std::size_t kMaxChoices = 3;
+// The most characters (code points) a troubleshooting explanation may hold (TRB-19). A longer
+// one makes the reply malformed.
+inline constexpr std::size_t kMaxExplanationCharacters = 4096;
+
+// The most bytes of earlier turns one troubleshooting request sends (TRB-19).
+inline constexpr std::size_t kMaxTurnBytes = 64 * 1024;
+
+// One answered exchange of the troubleshooting conversation, as it is sent again (TRB-14): the
+// request as typed, the explanation and the offered command. It has no field for output,
+// history or a working directory; a test fixes its size, so adding one stops the build.
+struct TroubleshootingTurn
+{
+    std::string request{};
+    std::string explanation{};
+    std::optional<CommandSuggestion> step{};
+
+    bool operator==(const TroubleshootingTurn&) const = default;
+};
+
+// The bytes of `turn` that count against `kMaxTurnBytes`.
+[[nodiscard]] std::size_t turn_bytes(const TroubleshootingTurn& turn);
+
+// A troubleshooting request (TRB-14): the line as typed, the earlier turns of the
+// conversation, oldest first, and the machine fingerprint. Nothing else can travel with it.
+class TroubleshootingRequest
+{
+public:
+    // Of `earlier`, the newest whole turns that fit in `kMaxTurnBytes` are kept, with no gap.
+    TroubleshootingRequest(std::string line, std::vector<TroubleshootingTurn> earlier, MachineFingerprint fingerprint);
+
+    [[nodiscard]] const std::string& line() const noexcept
+    {
+        return line_;
+    }
+
+    [[nodiscard]] const std::vector<TroubleshootingTurn>& earlier() const noexcept
+    {
+        return earlier_;
+    }
+
+    // How many of the oldest turns were left out, which the shelf says (TRB-19).
+    [[nodiscard]] std::size_t left_out() const noexcept
+    {
+        return left_out_;
+    }
+
+    [[nodiscard]] const MachineFingerprint& fingerprint() const noexcept
+    {
+        return fingerprint_;
+    }
+
+    bool operator==(const TroubleshootingRequest&) const = default;
+
+private:
+    std::string line_;
+    std::vector<TroubleshootingTurn> earlier_;
+    std::size_t left_out_ = 0;
+    MachineFingerprint fingerprint_;
+};
+
+// A troubleshooting reply that has passed the schema checks (AIR-8): an explanation and at
+// most one proposed step. Both are untrusted text, as in `CommandSuggestion`.
+struct TroubleshootingReply
+{
+    ReplySource source{};
+    std::string explanation{};
+    std::optional<CommandSuggestion> step{};
+
+    bool operator==(const TroubleshootingReply&) const = default;
+};
 
 // Why no reply came.
 struct ProviderError
@@ -158,12 +374,20 @@ struct ProviderError
     bool operator==(const ProviderError&) const = default;
 };
 
-// A reply, or why there is none.
-using ReplyResult = std::expected<Reply, ProviderError>;
+// The request's classification, or why there is none. A reply that is not exactly one of the
+// three classifications, or was refused or cut off, is an error (CLS-4).
+using ClassificationResult = std::expected<RequestKind, ProviderError>;
 
-// Answers one request. `reply` may block, so callers run it on a worker thread, never on
-// the thread that owns the terminal. Implementations must be safe to call from several
-// threads at once.
+// A command-generation reply, or why there is none. A reply that breaks the schema, was
+// refused or was cut off is an error: it offers nothing.
+using CommandReplyResult = std::expected<CommandReply, ProviderError>;
+
+// A troubleshooting reply, or why there is none, as `CommandReplyResult`.
+using TroubleshootingReplyResult = std::expected<TroubleshootingReply, ProviderError>;
+
+// Answers one request. `classify` and `generate_commands` may block, so callers run them on a
+// worker thread, never on the thread that owns the terminal. Implementations must be safe
+// to call from several threads at once.
 class Provider
 {
 public:
@@ -172,7 +396,25 @@ public:
     // Who answers this provider's requests, and so where a question goes.
     [[nodiscard]] virtual ReplySource source() const = 0;
 
-    [[nodiscard]] virtual ReplyResult reply(ChatRequest request) const = 0;
+    // Classifies the request on the Bash line (D-50). Stateless: the request is all that is
+    // sent, with the provider's fixed instructions. `stop` cancels it as it does
+    // `generate_commands`.
+    [[nodiscard]] virtual ClassificationResult classify(ClassificationRequest request, std::stop_token stop) const = 0;
+
+    // Recommends commands for the request on the Bash line (D-35). Stateless: the request is
+    // all that is sent, with the provider's fixed instructions. Nothing is run or placed here.
+    // `stop` cancels this request alone: once it is requested, nothing more is sent, a wait in
+    // progress ends as soon as the implementation can end it, and an error is returned.
+    [[nodiscard]] virtual CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const = 0;
+
+    // Recommends an improved command for a refinement (SUG-14), with a reply of the same form
+    // as `generate_commands` gives, and `stop` as there. It is not classified first.
+    [[nodiscard]] virtual CommandReplyResult refine_command(RefinementRequest request, std::stop_token stop) const = 0;
+
+    // Explains a problem and proposes at most one step (TRB-9), with `stop` as
+    // `generate_commands`. Nothing is run or placed here.
+    [[nodiscard]] virtual TroubleshootingReplyResult troubleshoot(TroubleshootingRequest request, std::stop_token stop)
+        const = 0;
 
 protected:
     Provider() = default;
@@ -180,8 +422,9 @@ protected:
     Provider& operator=(const Provider&) = default;
 };
 
-// Answers locally, after a short pause so the wait is visible: it repeats the question.
-// It stands in for the real provider while the Chat preview is built.
+// Answers locally: every request is `command_assistance` (D-55), at once, and a command
+// request gets two fixed commands after a short pause, so the wait is visible. It stands in
+// for the real provider for testing, and sends nothing.
 class LocalStandIn final : public Provider
 {
 public:
@@ -191,9 +434,39 @@ public:
     }
 
     [[nodiscard]] ReplySource source() const override;
-    [[nodiscard]] ReplyResult reply(ChatRequest request) const override;
+    // `command_assistance`, unless `stop` was already requested.
+    [[nodiscard]] ClassificationResult classify(ClassificationRequest request, std::stop_token stop) const override;
+    // Waits for `delay`, or until `stop`, before answering.
+    [[nodiscard]] CommandReplyResult generate_commands(CommandRequest request, std::stop_token stop) const override;
+    // As `generate_commands`, with another fixed command.
+    [[nodiscard]] CommandReplyResult refine_command(RefinementRequest request, std::stop_token stop) const override;
+    // A fixed explanation, saying how many earlier turns came, and one fixed step.
+    [[nodiscard]] TroubleshootingReplyResult troubleshoot(TroubleshootingRequest request, std::stop_token stop)
+        const override;
 
     std::chrono::milliseconds delay{std::chrono::seconds{1}};
+};
+
+// Classifies the requests made with the AI shortcut (CLS, D-50), through the session's
+// provider, so its key, model, transport and `stop` are the ones command generation uses
+// (CLS-3). It has no access to either history or the shell (CLS-7): only the line it is
+// given is sent. The provider is borrowed, and must outlive the classifier.
+class RequestClassifier
+{
+public:
+    explicit RequestClassifier(const Provider& provider) : provider_(&provider)
+    {
+    }
+
+    // The classification of `line`, sent as typed. A blank line is refused, with nothing
+    // sent. Blocks like the provider's `classify`; nothing is retried.
+    [[nodiscard]] ClassificationResult classify(
+        std::string line,
+        std::stop_token stop,
+        bool conversation_active = false) const;
+
+private:
+    const Provider* provider_;
 };
 
 } // namespace ben::ai

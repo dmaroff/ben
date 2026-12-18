@@ -3,7 +3,7 @@
 //
 // The list is drawn below the cursor, not on a screen of its own: a title line, the
 // choices, and a line naming the keys. Up and Down move the highlight, Enter chooses, Esc
-// goes back and `Ctrl+C` cancels. A list taller than the terminal scrolls so the
+// goes back, or cancels where the caller says so, and `Ctrl+C` cancels. A list taller than the terminal scrolls so the
 // highlighted choice stays in view, and every line is cut to fit the terminal's width, so
 // nothing wraps. When the menu ends, the list is erased; a choice leaves one line behind,
 // the title and the choice.
@@ -122,14 +122,24 @@ struct MenuLine
     bool operator==(const MenuLine&) const = default;
 };
 
+// How the line of keys names Esc. Esc always ends the menu with `menu_result::Back`; the
+// caller decides what that does, and says so: back to an earlier step, or cancelling.
+enum class EscapeLabel
+{
+    Back,
+    Cancel,
+};
+
 // The lines to draw for the choices in view: the title, one line for each choice, the
-// highlighted one marked, and the keys, with the position when the list does not fit.
-// Every line fits in `size.columns`. Scrolls `selection` to keep its choice in view.
+// highlighted one marked, and the keys, Esc named by `escape`, with the position when the
+// list does not fit. Every line fits in `size.columns`. Scrolls `selection` to keep its
+// choice in view.
 [[nodiscard]] std::vector<MenuLine> menu_lines(
     std::string_view title,
     const std::vector<std::string>& labels,
     MenuSelection& selection,
-    TerminalSize size);
+    TerminalSize size,
+    EscapeLabel escape);
 
 // The alternatives of `MenuResult`: how the menu ended.
 namespace menu_result
@@ -169,10 +179,11 @@ using MenuResult = std::variant<menu_result::Chosen, menu_result::Back, menu_res
 [[nodiscard]] std::optional<MenuResult> apply(MenuKey key, MenuSelection& selection);
 
 // Shows the menu on the terminal with `labels` (at least one) and `selected` highlighted,
-// and waits for a choice. The error is a message to show.
+// Esc named by `escape`, and waits for a choice. The error is a message to show.
 [[nodiscard]] std::expected<MenuResult, std::string> choose(
     std::string_view title,
     const std::vector<std::string>& labels,
-    std::size_t selected);
+    std::size_t selected,
+    EscapeLabel escape);
 
 } // namespace ben::app

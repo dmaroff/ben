@@ -1,6 +1,5 @@
 #include "model_dialog.hpp"
 
-#include "chat_preview.hpp"
 #include "prohibited_characters.hpp"
 #include "utf8.hpp"
 
@@ -8,7 +7,10 @@
 #include <array>
 #include <cctype>
 #include <format>
+#include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace ben::shell
 {
@@ -17,6 +19,54 @@ namespace
 {
 
 constexpr char kEsc = '\x1b';
+
+// The byte offset of character `index` (from 0), if `text` has that many characters. Text
+// here is valid UTF-8; a byte that is not counts as one character, so this always moves
+// forward.
+std::optional<std::size_t> char_offset(std::string_view text, std::size_t index)
+{
+    std::size_t offset = 0;
+    for (std::size_t count = 0; offset < text.size(); ++count)
+    {
+        if (count == index)
+        {
+            return offset;
+        }
+        const std::optional<DecodedCharacter> decoded = decode_utf8(text, offset);
+        offset += decoded ? decoded->size : 1;
+    }
+    return std::nullopt;
+}
+
+// `text`, valid UTF-8, split into lines of at most `width` characters, at the last space that
+// fits when there is one. `width` must not be zero.
+std::vector<std::string> wrap(std::string_view text, std::size_t width)
+{
+    std::vector<std::string> lines;
+    std::string_view rest = text;
+    // The byte offset of the first character that does not fit, while one does not.
+    while (const std::optional<std::size_t> end = char_offset(rest, width))
+    {
+        // A word that ends exactly at the edge fits: break at the space after it.
+        std::size_t cut = *end;
+        if (rest[*end] != ' ')
+        {
+            const std::size_t space = rest.substr(0, *end).rfind(' ');
+            if (space != std::string_view::npos && space > 0)
+            {
+                cut = space;
+            }
+        }
+        lines.emplace_back(rest.substr(0, cut));
+        rest.remove_prefix(cut);
+        if (rest.starts_with(' '))
+        {
+            rest.remove_prefix(1);
+        }
+    }
+    lines.emplace_back(rest);
+    return lines;
+}
 
 // Reverse video, for the highlighted model, and back.
 constexpr std::string_view kHighlightOn = "\x1b[7m";

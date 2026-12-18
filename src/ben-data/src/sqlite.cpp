@@ -73,6 +73,46 @@ std::expected<Statement, DataError> Connection::prepare(std::string_view sql)
     return statement;
 }
 
+std::expected<Savepoint, DataError> Savepoint::begin(Connection& connection)
+{
+    if (auto begun = connection.execute_batch("SAVEPOINT ben"); !begun)
+    {
+        return std::unexpected(std::move(begun.error()));
+    }
+    return Savepoint{connection};
+}
+
+Savepoint::Savepoint(Savepoint&& other) noexcept : connection_(std::exchange(other.connection_, nullptr))
+{
+}
+
+Savepoint::~Savepoint()
+{
+    if (connection_ != nullptr)
+    {
+        // RELEASE after ROLLBACK TO removes the savepoint itself. A failure here cannot be
+        // reported from a destructor; the connection then keeps the savepoint open, and the
+        // next statement reports the problem.
+        (void)connection_->execute_batch("ROLLBACK TO ben; RELEASE ben");
+    }
+}
+
+std::expected<void, DataError> Savepoint::commit()
+{
+    if (connection_ == nullptr)
+    {
+        return {};
+    }
+    Connection* connection = std::exchange(connection_, nullptr);
+    if (auto released = connection->execute_batch("RELEASE ben"); !released)
+    {
+        // Still open: undo it, as the destructor would have.
+        (void)connection->execute_batch("ROLLBACK TO ben; RELEASE ben");
+        return released;
+    }
+    return {};
+}
+
 std::int64_t Connection::last_insert_rowid() const
 {
     return sqlite3_last_insert_rowid(handle_.get());

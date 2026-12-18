@@ -34,6 +34,9 @@ struct FilterOutput
     std::string display;
     // The payload of each complete message, without its prefix or terminator.
     std::vector<std::string> payloads;
+    // For each payload, where its message was: the number of bytes of `display` before it.
+    // Output before a message was written before it, so this keeps their order.
+    std::vector<std::size_t> payload_offsets{};
 
     bool operator==(const FilterOutput&) const = default;
 };

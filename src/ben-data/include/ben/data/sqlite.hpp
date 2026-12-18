@@ -78,6 +78,33 @@ private:
     std::unique_ptr<sqlite3, Closer> handle_;
 };
 
+// A savepoint: the changes made on its connection while it is open are kept by `commit`,
+// and undone when it is destroyed without one, on every path, including an early return.
+// Savepoints nest, so a function that uses one also works inside a caller's. Move-only; the
+// connection is borrowed and must outlive it. A moved-from savepoint does nothing.
+class Savepoint
+{
+public:
+    [[nodiscard]] static std::expected<Savepoint, DataError> begin(Connection& connection);
+
+    Savepoint(Savepoint&& other) noexcept;
+    Savepoint& operator=(Savepoint&&) = delete;
+    Savepoint(const Savepoint&) = delete;
+    Savepoint& operator=(const Savepoint&) = delete;
+    ~Savepoint();
+
+    // Keeps the changes. A second call does nothing.
+    std::expected<void, DataError> commit();
+
+private:
+    explicit Savepoint(Connection& connection) : connection_(&connection)
+    {
+    }
+
+    // Not owned. Null once committed, rolled back or moved from.
+    Connection* connection_;
+};
+
 // One compiled SQL statement. Parameter indexes start at 1, column indexes at 0, as in
 // SQLite.
 class Statement

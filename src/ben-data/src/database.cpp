@@ -32,7 +32,7 @@ std::expected<Database, DataError> Database::open_in_memory()
     {
         return std::unexpected(std::move(connection.error()));
     }
-    if (auto enabled = connection->execute_batch("PRAGMA foreign_keys = ON"); !enabled)
+    if (auto enabled = connection->execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON"); !enabled)
     {
         return std::unexpected(std::move(enabled.error()));
     }

@@ -706,11 +706,11 @@ TEST(CurlTransport, StoppingTheProviderEndsARequestToAServerThatNeverAnswers)
     ben::ai::AnthropicProvider provider(
         ben::ai::ApiKey::create("sk-ant-test-key-not-real").value(), "claude-test", ben::ai::kDefaultMaxTokens,
         std::make_unique<const LoopbackTransport>(server.url()), 120s);
-    std::optional<ben::ai::ReplyResult> result;
+    std::optional<ben::ai::ClassificationResult> result;
     std::jthread worker(
         [&]
         {
-            result = provider.reply(ben::ai::ChatRequest("never answered"));
+            result = provider.classify(ben::ai::ClassificationRequest("never answered"), {});
         });
     ASSERT_FALSE(server.request().empty()) << "the request should arrive";
     std::this_thread::sleep_for(200ms);
@@ -725,9 +725,9 @@ TEST(CurlTransport, StoppingTheProviderEndsARequestToAServerThatNeverAnswers)
     ASSERT_TRUE(result.has_value());
     ASSERT_FALSE(result->has_value());
     EXPECT_EQ(result->error().message, "could not reach Anthropic: the request was stopped");
-    // A later question sends nothing.
+    // A later request sends nothing.
     provider.stop();
-    const ben::ai::ReplyResult later = provider.reply(ben::ai::ChatRequest("after the stop"));
+    const ben::ai::ClassificationResult later = provider.classify(ben::ai::ClassificationRequest("after the stop"), {});
     ASSERT_FALSE(later.has_value());
     EXPECT_EQ(later.error().message, "could not reach Anthropic: the request was stopped");
 }
