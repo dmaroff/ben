@@ -335,6 +335,21 @@ TEST(LineBelow, IsDrawnSteadilyBelowTheCursorAndRemovedOnlyWhenDrawn)
     EXPECT_EQ(line.hide(), "");
 }
 
+TEST(LineBelow, ADrawnPartIsInverseAndOnlyAsFarAsTheTextIsNotCut)
+{
+    LineBelow line;
+    EXPECT_EQ(
+        line.show("ab [cd] ef", kSize, Highlight{.begin = 3, .end = 7}), drawn(250, "  ab \x1b[7m[cd]\x1b[27m ef"));
+    // Cut inside it: still closed. Beyond the cut or empty: not drawn at all.
+    EXPECT_EQ(
+        line.show("ab [cd] ef", WindowSize{.rows = 10, .columns = 8}, Highlight{.begin = 3, .end = 7}),
+        std::string(kRemoved) + drawn(250, "  ab \x1b[7m[c\x1b[27m"));
+    EXPECT_EQ(
+        line.show("ab [cd] ef", kSize, Highlight{.begin = 20, .end = 30}),
+        std::string(kRemoved) + drawn(250, "  ab [cd] ef"));
+    EXPECT_EQ(line.show("ab", kSize, Highlight{.begin = 1, .end = 1}), std::string(kRemoved) + drawn(250, "  ab"));
+}
+
 TEST(LineBelow, IsCutToTheWidthAndNotDrawnWithoutARowForIt)
 {
     LineBelow line;

@@ -120,13 +120,25 @@ private:
 // What the thinking line says.
 inline constexpr std::string_view kThinkingText = "Thinking, please wait...";
 
+// A part of a line, in bytes of the text given, drawn with the foreground and background
+// exchanged: the option selected in the conversation choice (D-71).
+struct Highlight
+{
+    std::size_t begin = 0;
+    std::size_t end = 0;
+};
+
 class LineBelow
 {
 public:
     // Draws `text` below the cursor, for a terminal of `size`, made safe and cut to its width,
     // replacing the line if it is drawn. On a terminal with fewer than two rows nothing is
-    // drawn. Returns what to write.
-    [[nodiscard]] std::string show(std::string_view text, WindowSize size);
+    // drawn. A `highlight` is drawn in inverse video, as far as the text is not cut; `text`
+    // then holds only characters that are the same made safe. Returns what to write.
+    [[nodiscard]] std::string show(
+        std::string_view text,
+        WindowSize size,
+        std::optional<Highlight> highlight = std::nullopt);
 
     // Whether it is drawn.
     [[nodiscard]] bool visible() const

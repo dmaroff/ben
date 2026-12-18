@@ -676,7 +676,7 @@ TEST(ShelfKeys, KeysWithNoMeaningAreOneIgnoredKeyThatTheCoreSaysSomethingAbout)
     // function keys: a run of them is one.
     EXPECT_EQ(keys_of("abc Q\x03\x04\x15\x7f\x1bq\x1bz"), std::vector{ShelfKey::Ignored});
     EXPECT_EQ(keys_of("\x1b\x1b[A\x1b[1;5A\x1b[1;2H\x1b[24~\x1bOP\x1b[15~\x1b[?1;2R"), std::vector{ShelfKey::Ignored});
-    EXPECT_EQ(keys_of("\x15/goodbye"), std::vector{ShelfKey::Ignored});
+    EXPECT_EQ(keys_of("\x15/typed"), std::vector{ShelfKey::Ignored});
     // Between keys that mean something, each run is noted.
     EXPECT_EQ(
         keys_of("x\x1b[Ay\x1b[By"),

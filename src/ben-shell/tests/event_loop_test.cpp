@@ -5761,6 +5761,8 @@ TEST(TroubleshootingInShelf, FollowUpsCarryTheTurnsAndACommandRequestStaysInline
     // Classified as troubleshooting while a conversation is active.
     from = session.shown().size();
     submit(shelf, "no space left");
+    ASSERT_TRUE(shelf.screen.shows("Tab switches", from));
+    shelf.screen.press("\r");
     ASSERT_TRUE(shelf.screen.shows(kExplanationHint, from));
     shelf.screen.settle(700ms);
     expect_line(session, "df -h", std::nullopt);
@@ -5810,10 +5812,16 @@ TEST(TroubleshootingInShelf, AFailedOrMalformedReplyKeepsTheConversationAndTheLi
         failed, explanation_of("What does it say?"), failed, malformed, explanation_of("Check the space.")};
     AiShelf shelf(provider);
     AskSession& session = shelf.session;
-    const auto ask_and_wait = [&shelf, &session](std::string_view shown)
+    const auto ask_and_wait = [&shelf, &session](std::string_view shown, bool active = false)
     {
         const std::size_t from = session.shown().size();
         session.type(kAsk);
+        if (active)
+        {
+            // A conversation is active: the request is classified, and the user continues it.
+            ASSERT_TRUE(shelf.screen.shows("Tab switches", from));
+            shelf.screen.press("\r");
+        }
         ASSERT_TRUE(shelf.screen.shows(shown, from)) << ::testing::PrintToString(session.shown().substr(from));
         shelf.screen.settle(700ms);
     };
@@ -5827,11 +5835,11 @@ TEST(TroubleshootingInShelf, AFailedOrMalformedReplyKeepsTheConversationAndTheLi
 
     session.type("no space left");
     ASSERT_TRUE(session.wait_for("no space left"));
-    ask_and_wait("the network is down");
+    ask_and_wait("the network is down", true);
     expect_line(session, "no space left", std::nullopt);
-    ask_and_wait("correction attempt");
+    ask_and_wait("correction attempt", true);
     expect_line(session, "no space left", std::nullopt);
-    ask_and_wait("Check the space.");
+    ask_and_wait("Check the space.", true);
     expect_line(session, "", std::nullopt);
 
     const std::vector<ai::TroubleshootingRequest> sent = provider.troubleshootings();
@@ -5883,13 +5891,27 @@ TEST(TroubleshootingInShelf, ACancelledRequestsLateReplyChangesNothing)
     EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }
 
-// Waits for the reply to `line`, and past the guard on a reply just arrived.
-void converse(AiShelf& shelf, std::string_view line, std::string_view reply)
+// Waits for the reply to `line`, and past the guard on a reply just arrived. Where a conversation
+// is active, `line` is answered in it: Enter confirms the default choice, Continue (TRB-26).
+void converse(AiShelf& shelf, std::string_view line, std::string_view reply, bool active = false)
 {
     const std::size_t from = shelf.session.shown().size();
     submit(shelf, line);
+    if (active)
+    {
+        ASSERT_TRUE(shelf.screen.shows("Tab switches", from));
+        shelf.screen.press("\r");
+    }
     ASSERT_TRUE(shelf.screen.shows(reply, from)) << ::testing::PrintToString(shelf.session.shown().substr(from));
     shelf.screen.settle(700ms);
+}
+
+// Presses Enter at the conversation choice, which shows after `from`: Continue is the default.
+void confirm_continue(AiShelf& shelf, std::size_t from)
+{
+    ASSERT_TRUE(shelf.screen.shows("Tab switches", from))
+        << ::testing::PrintToString(shelf.session.shown().substr(from));
+    shelf.screen.press("\r");
 }
 
 TEST(TroubleshootingInShelf, AStepWithACorrectionIsAFollowUpAndAModifiedStepIsClassified)
@@ -5937,6 +5959,7 @@ TEST(TroubleshootingInShelf, AStepWithACorrectionIsAFollowUpAndAModifiedStepIsCl
         ASSERT_TRUE(session.wait_for("and more"));
         from = session.shown().size();
         session.type(kAsk);
+        confirm_continue(shelf, from);
         ASSERT_TRUE(shelf.screen.shows("Third reply.", from));
         shelf.screen.settle(700ms);
         EXPECT_EQ(provider.classifications().size(), 2U);
@@ -5964,84 +5987,215 @@ TEST(TroubleshootingInShelf, ClosingKeepsTheConversation)
     EXPECT_NE(drawn.find("First reply."), std::string::npos);
     shelf.screen.press("q");
 
-    converse(shelf, "no space left", "Second reply.");
+    converse(shelf, "no space left", "Second reply.", true);
     EXPECT_TRUE(provider.classifications().at(1).conversation_active());
     EXPECT_EQ(provider.troubleshootings().at(1).earlier().size(), 1U);
     session.finish();
     EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }
 
-TEST(TroubleshootingInShelf, EveryEndWordEndsTheConversationLocallyAndANewOneCanStart)
+// Sets up an active conversation, then submits a troubleshooting question, which shows the choice.
+struct ChoiceFixture
 {
-    for (const std::string_view word : {"goodbye", "exit", "end", "/goodbye", "/exit", "/end", "  /ExIt ", "END"})
+    explicit ChoiceFixture(std::vector<ai::TroubleshootingReplyResult> replies)
+        : provider(listing_command()),
+          shelf(
+              [&]() -> CommandProvider&
+              {
+                  provider.classification = ai::RequestKind::SessionTroubleshooting;
+                  provider.explained.assign(
+                      std::make_move_iterator(replies.begin()), std::make_move_iterator(replies.end()));
+                  return provider;
+              }())
     {
-        SCOPED_TRACE(word);
-        CommandProvider provider(listing_command());
-        provider.classification = ai::RequestKind::SessionTroubleshooting;
-        provider.explained = {explanation_of("First reply."), explanation_of("Fresh reply.")};
-        AiShelf shelf(provider);
+    }
+
+    // Types `line`, presses the shortcut and waits for the choice.
+    void ask(std::string_view line)
+    {
+        from = shelf.session.shown().size();
+        submit(shelf, line);
+        ASSERT_TRUE(shelf.screen.shows("Tab switches", from))
+            << ::testing::PrintToString(shelf.session.shown().substr(from));
+    }
+
+    CommandProvider provider;
+    AiShelf shelf;
+    std::size_t from = 0;
+};
+
+TEST(ConversationChoice, WithoutAConversationATroubleshootingRequestStartsOneWithoutAChoice)
+{
+    ChoiceFixture fixture({explanation_of("First reply.")});
+    AiShelf& shelf = fixture.shelf;
+    const std::size_t from = shelf.session.shown().size();
+    submit(shelf, "writing fails");
+    ASSERT_TRUE(shelf.screen.shows("First reply.", from));
+    shelf.screen.settle(700ms);
+    EXPECT_EQ(shelf.session.shown().find("Tab switches", from), std::string::npos);
+    EXPECT_EQ(fixture.provider.troubleshootings().size(), 1U);
+    shelf.session.finish();
+    EXPECT_TRUE(shelf.session.executions_after().empty());
+}
+
+TEST(ConversationChoice, CommandAssistanceAndRefinementsInAnActiveConversationNeverShowIt)
+{
+    ChoiceFixture fixture({explanation_of("First reply.")});
+    AiShelf& shelf = fixture.shelf;
+    AskSession& session = shelf.session;
+    converse(shelf, "writing fails", "First reply.");
+
+    fixture.provider.classification = ai::RequestKind::CommandAssistance;
+    const std::size_t from = session.shown().size();
+    submit(shelf, "list files");
+    ASSERT_TRUE(shelf.screen.shows("shows your request", from));
+    shelf.screen.settle(700ms);
+    expect_line(session, "ls -la", std::nullopt);
+    // A refinement is not classified either.
+    session.type(" by size");
+    ASSERT_TRUE(session.wait_for("by size"));
+    const std::size_t refined = session.shown().size();
+    session.type(kAsk);
+    session.watch(700ms);
+    EXPECT_EQ(session.shown().find("Tab switches", from), std::string::npos);
+    EXPECT_EQ(session.shown().find("Tab switches", refined), std::string::npos);
+    EXPECT_EQ(fixture.provider.troubleshootings().size(), 1U);
+    clear_line(session);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(ConversationChoice, ContinueIsSelectedAndNothingIsSentUntilEnterConfirms)
+{
+    ChoiceFixture fixture({explanation_of("First reply."), explanation_of("Second reply.")});
+    AiShelf& shelf = fixture.shelf;
+    AskSession& session = shelf.session;
+    converse(shelf, "writing fails", "First reply.");
+
+    fixture.ask("no space left");
+    // The selected option is in inverse video, below the line, which is as typed.
+    EXPECT_NE(session.shown().find("\x1b[7m[Continue]\x1b[27m", fixture.from), std::string::npos);
+    session.watch(300ms);
+    EXPECT_EQ(fixture.provider.classifications().size(), 2U);
+    EXPECT_EQ(fixture.provider.troubleshootings().size(), 1U);
+
+    // Keys that mean nothing here are discarded: not forwarded to bash, so not even echoed.
+    const std::size_t typed = session.shown().size();
+    session.type("xyz");
+    session.watch(300ms);
+    EXPECT_EQ(session.shown().find("xyz", typed), std::string::npos);
+    EXPECT_EQ(fixture.provider.troubleshootings().size(), 1U);
+
+    const std::size_t confirmed = session.shown().size();
+    shelf.screen.press("\r");
+    ASSERT_TRUE(shelf.screen.shows("Second reply.", confirmed));
+    shelf.screen.settle(700ms);
+    // The follow-up carries the conversation's turn.
+    ASSERT_EQ(fixture.provider.troubleshootings().size(), 2U);
+    ASSERT_EQ(fixture.provider.troubleshootings()[1].earlier().size(), 1U);
+    EXPECT_EQ(fixture.provider.troubleshootings()[1].earlier()[0].request, "writing fails");
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(ConversationChoice, TabSelectsStartNewAndEnterBeginsAFreshConversation)
+{
+    ChoiceFixture fixture({explanation_of("First reply."), explanation_of("Fresh reply.", "df -h")});
+    AiShelf& shelf = fixture.shelf;
+    AskSession& session = shelf.session;
+    converse(shelf, "writing fails", "First reply.");
+
+    fixture.ask("another problem");
+    std::string drawn = shelf.screen.press("\t");
+    EXPECT_NE(drawn.find("\x1b[7m[Start new]\x1b[27m"), std::string::npos) << ::testing::PrintToString(drawn);
+    // Tab again goes back, and once more forward.
+    drawn = shelf.screen.press("\t");
+    EXPECT_NE(drawn.find("\x1b[7m[Continue]\x1b[27m"), std::string::npos);
+    shelf.screen.press("\t");
+    EXPECT_EQ(fixture.provider.troubleshootings().size(), 1U);
+
+    const std::size_t confirmed = session.shown().size();
+    shelf.screen.press("\r");
+    ASSERT_TRUE(shelf.screen.shows(kExplanationHint, confirmed))
+        << ::testing::PrintToString(session.shown().substr(confirmed));
+    shelf.screen.settle(700ms);
+    // Nothing of the previous conversation was sent, and the command is on the line only.
+    ASSERT_EQ(fixture.provider.troubleshootings().size(), 2U);
+    EXPECT_TRUE(fixture.provider.troubleshootings()[1].earlier().empty());
+    EXPECT_EQ(fixture.provider.troubleshootings()[1].line(), "another problem");
+    expect_line(session, "df -h", std::nullopt);
+    // The next question is asked in the new conversation, which has one turn.
+    clear_line(session);
+    fixture.provider.explained.push_back(explanation_of("Third reply."));
+    converse(shelf, "and then", "Third reply.", true);
+    ASSERT_EQ(fixture.provider.troubleshootings().size(), 3U);
+    ASSERT_EQ(fixture.provider.troubleshootings()[2].earlier().size(), 1U);
+    EXPECT_EQ(fixture.provider.troubleshootings()[2].earlier()[0].request, "another problem");
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(ConversationChoice, EscapeAndTheShortcutCancelWithoutSendingAndKeepTheConversation)
+{
+    for (const std::string_view key : std::array<std::string_view, 2>{"\x1b", kAsk})
+    {
+        ChoiceFixture fixture({explanation_of("First reply."), explanation_of("Second reply.")});
+        AiShelf& shelf = fixture.shelf;
         AskSession& session = shelf.session;
         converse(shelf, "writing fails", "First reply.");
-        ASSERT_EQ(provider.classifications().size(), 1U);
 
-        const std::size_t from = session.shown().size();
-        submit(shelf, word);
-        ASSERT_TRUE(shelf.screen.shows("Conversation ended", from))
-            << ::testing::PrintToString(session.shown().substr(from));
-        shelf.screen.settle(700ms);
+        fixture.ask("no space left");
+        shelf.screen.press(key);
+        session.watch(500ms);
+        // The line is exactly as typed, nothing was sent, and the choice is gone.
+        expect_line(session, "no space left", std::nullopt);
+        EXPECT_EQ(fixture.provider.troubleshootings().size(), 1U);
+        // Keys are Bash's again, and the conversation is still active.
+        session.type("!");
+        ASSERT_TRUE(session.wait_for("!"));
+        expect_line(session, "no space left!", std::nullopt);
+        session.type("\x15");
+        session.watch(300ms);
         expect_line(session, "", std::nullopt);
-        // Nothing was sent, and the viewer shows the end.
-        EXPECT_EQ(provider.classifications().size(), 1U);
-        EXPECT_EQ(provider.troubleshootings().size(), 1U);
-        EXPECT_NE(shelf.screen.press(kFocusKey).find("Conversation ended"), std::string::npos);
-        shelf.screen.press("q");
-        ASSERT_TRUE(wait_for_pty_rows(session, 24));
-
-        // A new conversation starts afresh.
-        converse(shelf, "another problem", "Fresh reply.");
-        EXPECT_FALSE(provider.classifications().at(1).conversation_active());
-        EXPECT_TRUE(provider.troubleshootings().at(1).earlier().empty());
+        converse(shelf, "no space left", "Second reply.", true);
+        EXPECT_TRUE(fixture.provider.classifications().back().conversation_active());
+        ASSERT_EQ(fixture.provider.troubleshootings().size(), 2U);
+        EXPECT_EQ(fixture.provider.troubleshootings()[1].earlier().size(), 1U);
         session.finish();
         EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
     }
 }
 
-TEST(TroubleshootingInShelf, SentencesWithAnEndWordAndEnterAreOrdinary)
+TEST(ConversationChoice, AFailedFirstRequestOfANewConversationLeavesNoActiveConversationAndTheLine)
 {
-    CommandProvider provider(listing_command());
-    provider.classification = ai::RequestKind::SessionTroubleshooting;
-    provider.explained = {explanation_of("First reply."), explanation_of("Second reply.")};
-    AiShelf shelf(provider);
+    const std::unexpected failed(ai::ProviderError{.message = "the network is down"});
+    ChoiceFixture fixture({explanation_of("First reply."), failed, explanation_of("Later reply.")});
+    AiShelf& shelf = fixture.shelf;
     AskSession& session = shelf.session;
     converse(shelf, "writing fails", "First reply.");
 
-    // Not the whole line: a request of the conversation.
-    converse(shelf, "how do I end it", "Second reply.");
-    EXPECT_TRUE(provider.classifications().at(1).conversation_active());
-
-    // Enter runs it in Bash as usual, and the conversation goes on.
-    session.type("end\r");
-    session.watch(700ms);
-    EXPECT_EQ(provider.classifications().size(), 2U);
-    EXPECT_EQ(provider.troubleshootings().size(), 2U);
-    session.finish();
-    EXPECT_EQ(recorded_commands(session), (std::vector<std::string>{"end"}));
-}
-
-TEST(TroubleshootingInShelf, WithoutAConversationAnEndWordIsAnOrdinaryRequest)
-{
-    CommandProvider provider(listing_command());
-    AiShelf shelf(provider);
-    AskSession& session = shelf.session;
-    const std::size_t from = session.shown().size();
-    submit(shelf, "end");
-    ASSERT_TRUE(shelf.screen.shows("shows your request", from));
-    EXPECT_EQ(provider.classifications().size(), 1U);
+    fixture.ask("another problem");
+    shelf.screen.press("\t");
+    const std::size_t confirmed = session.shown().size();
+    shelf.screen.press("\r");
+    ASSERT_TRUE(shelf.screen.shows("the network is down", confirmed));
+    shelf.screen.settle(700ms);
+    expect_line(session, "another problem", std::nullopt);
     clear_line(session);
+
+    // No empty conversation: the next question starts one without a choice.
+    const std::size_t again = session.shown().size();
+    submit(shelf, "another problem");
+    ASSERT_TRUE(shelf.screen.shows("Later reply.", again));
+    shelf.screen.settle(700ms);
+    EXPECT_EQ(session.shown().find("Tab switches", again), std::string::npos);
+    EXPECT_FALSE(fixture.provider.classifications().back().conversation_active());
+    EXPECT_TRUE(fixture.provider.troubleshootings().back().earlier().empty());
     session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }
 
-TEST(TroubleshootingInShelf, AReplyThatArrivesAfterTheConversationEndedChangesNothing)
+TEST(TroubleshootingInShelf, AReplyThatArrivesAfterTheConversationWasLeftChangesNothing)
 {
     // Held, and deaf to the stop: each reply comes when released.
     CommandProvider provider(listing_command(), true, Stops::Ignored);
@@ -6054,20 +6208,22 @@ TEST(TroubleshootingInShelf, AReplyThatArrivesAfterTheConversationEndedChangesNo
     provider.release();
     converse(shelf, "writing fails", "First reply.");
 
-    // A follow-up is cancelled by the shortcut, which leaves the line; then the conversation ends.
+    // A new conversation is chosen, and its request is cancelled by the shortcut, which leaves
+    // the line; the old conversation is gone.
     submit(shelf, "no space left");
+    ASSERT_TRUE(shelf.screen.shows("Tab switches", start));
+    shelf.screen.press("\t");
+    shelf.screen.press("\r");
     ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", start));
     shelf.screen.settle(700ms);
     session.type(kAsk);
     session.watch(500ms);
     expect_line(session, "no space left", std::nullopt);
     clear_line(session);
-    submit(shelf, "end");
-    ASSERT_TRUE(shelf.screen.shows("Conversation ended", start));
-    shelf.screen.settle(700ms);
 
-    // A new conversation, and only then the old request's reply.
+    // A conversation of its own, and only then the old request's reply.
     converse(shelf, "another problem", "Thinking, please wait");
+    EXPECT_FALSE(provider.classifications().back().conversation_active());
     provider.release();
     provider.release();
     ASSERT_TRUE(shelf.screen.shows("Fresh reply.", start));
@@ -6157,7 +6313,7 @@ TEST(TroubleshootingInShelf, TheHeaderNamesTheFocusAndIgnoredKeysSaySoWithoutRea
     EXPECT_NE(drawn.find("return to Bash"), std::string::npos) << ::testing::PrintToString(drawn);
     drawn = shelf.screen.press("\x15");
     EXPECT_NE(drawn.find("Typing needs Bash"), std::string::npos) << ::testing::PrintToString(drawn);
-    drawn = shelf.screen.press("/goodbye");
+    drawn = shelf.screen.press("typed");
     EXPECT_NE(drawn.find("Typing needs Bash"), std::string::npos);
     shelf.screen.press("\r");
     EXPECT_EQ(provider.classifications().size(), 1U);
@@ -6167,13 +6323,10 @@ TEST(TroubleshootingInShelf, TheHeaderNamesTheFocusAndIgnoredKeysSaySoWithoutRea
     ASSERT_TRUE(wait_for_pty_rows(session, 24));
     expect_line(session, "ls -l ~/.ssh", std::nullopt);
 
-    // At Bash, Ctrl+U clears the line, and an ending word ends the conversation.
+    // At Bash, Ctrl+U clears the line, and what is typed there is Bash's again.
     session.type("\x15");
     session.watch(300ms);
     expect_line(session, "", std::nullopt);
-    const std::size_t ended = session.shown().size();
-    submit(shelf, "/goodbye");
-    ASSERT_TRUE(shelf.screen.shows("Conversation ended", ended));
     EXPECT_EQ(provider.classifications().size(), 1U);
     EXPECT_EQ(provider.troubleshootings().size(), 1U);
     session.finish();
@@ -6195,7 +6348,7 @@ TEST(TroubleshootingInShelf, AViewerOpenedBySelfHasBashFocusAndSaysHowToEnterIt)
     EXPECT_NE(all.find("Bash focus"), std::string::npos);
     EXPECT_NE(all.find("F7 enters viewer"), std::string::npos) << ::testing::PrintToString(all);
     // At 80 columns "asks AI" is cut after the conversation state; the first hint stays.
-    // Bash has the keyboard: Ctrl+U and the ending word work at once.
+    // Bash has the keyboard: Ctrl+U works at once.
     session.type("typed");
     ASSERT_TRUE(session.wait_for("typed", from));
     session.type("\x15");
@@ -6241,6 +6394,7 @@ TEST(TroubleshootingInShelf, ANewReplyReplacesTheScrollPositionButReopeningKeeps
     // A new reply starts at its own first line, wherever the user had scrolled to.
     from = session.shown().size();
     submit(shelf, "second problem");
+    confirm_continue(shelf, from);
     ASSERT_TRUE(shelf.screen.shows("FIRST-B", from));
     shelf.screen.settle(700ms);
     EXPECT_EQ(session.shown().find("LAST-B", from), std::string::npos);
@@ -6284,12 +6438,24 @@ TEST(TroubleshootingInShelf, AtTheLimitAFollowUpIsRefusedAndTheLineKept)
     converse(shelf, "writing fails", "Check the disk.");
     std::size_t from = session.shown().size();
     submit(shelf, "still failing");
+    confirm_continue(shelf, from);
     ASSERT_TRUE(shelf.screen.shows("at its limit", from));
     shelf.screen.settle();
     EXPECT_NE(session.shown().find("Conversation limit reached", from), std::string::npos);
     expect_line(session, "still failing", std::nullopt);
-    clear_line(session);
     EXPECT_EQ(provider.troubleshootings().size(), 1U);
+
+    // Start new is the way on: a conversation of its own, without the earlier turns.
+    from = session.shown().size();
+    session.type(kAsk);
+    ASSERT_TRUE(shelf.screen.shows("Tab switches", from));
+    shelf.screen.press("\t");
+    shelf.screen.press("\r");
+    ASSERT_TRUE(shelf.screen.shows("Check the disk.", from));
+    shelf.screen.settle(700ms);
+    ASSERT_EQ(provider.troubleshootings().size(), 2U);
+    EXPECT_TRUE(provider.troubleshootings()[1].earlier().empty());
+    clear_line(session);
 
     // Command assistance is not affected.
     provider.classification = ai::RequestKind::CommandAssistance;
@@ -6333,7 +6499,7 @@ TEST(TroubleshootingInShelf, ATooSmallTerminalKeepsTheConversationAndRefusesFoll
     shelf.screen.settle();
     ASSERT_TRUE(wait_for_pty_rows(session, 14));
     provider.classification = ai::RequestKind::SessionTroubleshooting;
-    converse(shelf, "still failing", "Second reply.");
+    converse(shelf, "still failing", "Second reply.", true);
     ASSERT_EQ(provider.troubleshootings().size(), 2U);
     EXPECT_EQ(provider.troubleshootings()[1].earlier().size(), 1U);
     session.finish();
@@ -6356,11 +6522,12 @@ TEST(TroubleshootingInShelf, TheShelfSaysWhatWasLeftOutOrCouldNotBeOffered)
     EXPECT_EQ(session.shown().find("[2J'", start), std::string::npos) << "the rejected command is not shown";
     const std::size_t from = session.shown().size();
     submit(shelf, "and again");
+    confirm_continue(shelf, from);
     // A long reply is shown from its start.
     ASSERT_TRUE(shelf.screen.shows("eeeeeeee", from));
     shelf.screen.settle(700ms);
     EXPECT_EQ(session.shown().find("END-OF-LONG", from), std::string::npos);
-    converse(shelf, "once more", "Third reply.");
+    converse(shelf, "once more", "Third reply.", true);
     EXPECT_NE(session.shown().find("oldest messages were not sent", from), std::string::npos);
     EXPECT_TRUE(provider.troubleshootings().back().earlier().empty());
     EXPECT_FALSE(provider.troubleshootings().at(1).earlier().at(0).step.has_value());

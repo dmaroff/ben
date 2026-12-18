@@ -2,39 +2,10 @@
 
 #include "suggestions.hpp"
 
-#include <algorithm>
-#include <array>
 #include <utility>
 
 namespace ben::shell
 {
-
-bool is_end_word(std::string_view line)
-{
-    constexpr std::string_view kBlanks = " \t";
-    const std::size_t first = line.find_first_not_of(kBlanks);
-    if (first == std::string_view::npos)
-    {
-        return false;
-    }
-    line = line.substr(first, line.find_last_not_of(kBlanks) - first + 1);
-    if (line.starts_with('/'))
-    {
-        line.remove_prefix(1);
-    }
-    constexpr std::array<std::string_view, 3> kWords{"goodbye", "exit", "end"};
-    return std::ranges::any_of(
-        kWords,
-        [line](std::string_view word)
-        {
-            return std::ranges::equal(
-                line, word,
-                [](char left, char right)
-                {
-                    return (left >= 'A' && left <= 'Z' ? static_cast<char>(left - 'A' + 'a') : left) == right;
-                });
-        });
-}
 
 Route route_submission(const Submission& submission)
 {
@@ -44,10 +15,6 @@ Route route_submission(const Submission& submission)
     }
     if (submission.conversation_active)
     {
-        if (is_end_word(submission.line))
-        {
-            return route::EndConversation{};
-        }
         if (submission.from_shelf || (submission.step && correction_of(submission.line, *submission.step)))
         {
             return route::FollowUp{};
@@ -61,6 +28,24 @@ Route route_submission(const Submission& submission)
         }
     }
     return route::Classify{};
+}
+
+ChoiceLine choice_line(const ConversationChoice& choice)
+{
+    // The selected option has brackets, so that it shows without colour; the other has blanks
+    // in their place, so that nothing moves when Tab is pressed.
+    const std::string continuing = choice.start_new ? " Continue " : "[Continue]";
+    const std::string starting = choice.start_new ? "[Start new]" : " Start new ";
+    ChoiceLine line{.text = "Conversation: "};
+    const std::size_t continue_at = line.text.size();
+    line.text += continuing;
+    line.text += "  ";
+    const std::size_t start_at = line.text.size();
+    line.text += starting;
+    line.selected_begin = choice.start_new ? start_at : continue_at;
+    line.selected_end = line.selected_begin + (choice.start_new ? starting.size() : continuing.size());
+    line.text += "   Tab switches, Enter confirms, Esc cancels";
+    return line;
 }
 
 void TroubleshootingSession::answered(ai::TroubleshootingTurn turn)

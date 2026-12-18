@@ -536,7 +536,7 @@ std::expected<void, IoError> Core::apply(ShelfStep step)
         // The drawing may have cleared the thinking line, below the prompt.
         if (thinking())
         {
-            if (std::expected<void, IoError> shown = write_screen(thinking_.show(kThinkingText, screen_size())); !shown)
+            if (std::expected<void, IoError> shown = write_screen(draw_thinking(screen_size())); !shown)
             {
                 return shown;
             }
@@ -820,7 +820,7 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             // `display` follows with the thinking line again.
             if (const WindowSize size = screen_size(); thinking_.size() != size)
             {
-                if (std::expected<void, IoError> drawn = write_screen(thinking_.show(kThinkingText, size)); !drawn)
+                if (std::expected<void, IoError> drawn = write_screen(draw_thinking(size)); !drawn)
                 {
                     return drawn;
                 }
@@ -886,6 +886,10 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
         // The paste state still follows the input, so a paste that ends meanwhile is not
         // taken as one still going on.
         paste_.observe(bytes);
+        if (choice_)
+        {
+            return choice_input(bytes);
+        }
         // Escape or the AI shortcut cancels, in every editing mode, outside a paste once the
         // read is taken into account (ASK-8): Escape when it ends the read, so it starts no
         // key sequence such as an arrow's, and the shortcut anywhere in it. Once the
@@ -1086,12 +1090,6 @@ std::expected<void, IoError> Core::start_ask(const std::string& line, bool from_
     {
         return start_recall();
     }
-    // One of the words that end the conversation, with the shortcut: Ben's own, nothing is sent
-    // (TRB-18). Enter would have run it in Bash as usual.
-    if (troubleshooting_.active() && is_end_word(line))
-    {
-        return end_conversation(line);
-    }
     if (const std::expected<void, RequestLineError> checked = check_request_line(line); !checked)
     {
         ask_outcome_ = ask_outcome::Refused{.error = checked.error()};
@@ -1233,7 +1231,16 @@ std::expected<void, IoError> Core::handle_classified(event::Classified classifie
     if (*classified.result != ai::RequestKind::CommandAssistance)
     {
         asked_.reset();
-        return start_troubleshooting(*classified.result == ai::RequestKind::SessionTroubleshootingWithHistory);
+        const bool wants_history = *classified.result == ai::RequestKind::SessionTroubleshootingWithHistory;
+        // Not every troubleshooting question belongs to the conversation under way: the user
+        // says, before anything is sent (TRB-27, D-71). Where the shelf cannot be used the
+        // request is refused as before, so there is nothing to choose.
+        if (troubleshooting_.active() && !shelf_unavailable())
+        {
+            choice_ = ConversationChoice{.wants_history = wants_history};
+            return write_screen(draw_thinking(screen_size()));
+        }
+        return start_troubleshooting(wants_history);
     }
     return start_answer();
 }
@@ -1328,7 +1335,7 @@ std::expected<void, IoError> Core::start_troubleshooting(bool wants_history)
         {
             return refreshed;
         }
-        return refuse("The conversation is at its limit: end it in the AI shelf to continue.");
+        return refuse("The conversation is at its limit: ask again from Bash and choose Start new.");
     }
     const std::uint64_t id = *pending_ask_;
     const ai::Provider& provider = *assistant_->provider;
@@ -1523,10 +1530,10 @@ std::expected<void, IoError> Core::handle_troubleshooting_reply(event::Troublesh
     return clear_request_line();
 }
 
-std::expected<void, IoError> Core::end_conversation(const std::string& line)
+std::expected<void, IoError> Core::end_conversation()
 {
-    // Nothing is pending: the shortcut would have cancelled it. A reply for an earlier request
-    // finds no pending id, and is discarded.
+    // The request that follows is a new conversation's first. A reply for an earlier request
+    // finds no pending id, and is discarded. AI History and Bash's history are not touched.
     troubleshooting_.end();
     step_.reset();
     suggestions_.reset();
@@ -1534,17 +1541,67 @@ std::expected<void, IoError> Core::end_conversation(const std::string& line)
     asked_.reset();
     unseen_reply_.reset();
     transcript_.set_conversation(ConversationState::Ended);
-    if (std::expected<void, IoError> drawn = apply(shelf_ ? shelf_->refresh(shelf_context()) : ShelfStep{}); !drawn)
+    return apply(shelf_ ? shelf_->refresh(shelf_context()) : ShelfStep{});
+}
+
+std::string Core::draw_thinking(WindowSize size)
+{
+    if (!choice_)
     {
-        return drawn;
+        return thinking_.show(kThinkingText, size);
     }
-    ask_line_ = line;
-    ask_shell_messages_ = shell_messages_;
-    if (std::expected<void, IoError> cleared = clear_request_line(); !cleared)
+    const ChoiceLine line = choice_line(*choice_);
+    return thinking_.show(line.text, size, Highlight{.begin = line.selected_begin, .end = line.selected_end});
+}
+
+std::expected<void, IoError> Core::choice_input(std::string_view bytes)
+{
+    // Escape or the AI shortcut cancels, as for any pending request (ASK-8); Tab switches and
+    // Enter confirms. Nothing else is taken, and nothing is forwarded to bash or replayed.
+    if (paste_.in_paste())
     {
-        return cleared;
+        return {};
     }
-    return show_status("Conversation ended");
+    if (bytes.ends_with('\x1b') || has_ai_shortcut(bytes))
+    {
+        return cancel_choice();
+    }
+    if (bytes == "\t")
+    {
+        choice_->toggle();
+        return write_screen(draw_thinking(screen_size()));
+    }
+    if (bytes == "\r" || bytes == "\n")
+    {
+        return confirm_choice();
+    }
+    return {};
+}
+
+std::expected<void, IoError> Core::confirm_choice()
+{
+    const ConversationChoice choice = *std::exchange(choice_, std::nullopt);
+    // Where the request is to be refused anyway, the conversation is left as it is.
+    if (choice.start_new && !shelf_unavailable())
+    {
+        if (std::expected<void, IoError> ended = end_conversation(); !ended)
+        {
+            return ended;
+        }
+    }
+    return start_troubleshooting(choice.wants_history);
+}
+
+std::expected<void, IoError> Core::cancel_choice()
+{
+    // Nothing was sent after the classification, whose worker sent its result last: joining it
+    // waits only for it to return. The conversation, the line and everything else stay.
+    choice_.reset();
+    ask_worker_ = std::jthread{};
+    pending_ask_.reset();
+    ask_outcome_ = ask_outcome::Cancelled{};
+    record_request_end({.status = RequestEnd::Status::Cancelled});
+    return write_screen(thinking_.hide());
 }
 
 std::expected<void, IoError> Core::clear_request_line()
@@ -2183,7 +2240,7 @@ std::expected<void, IoError> Core::present(std::string_view output)
     if (thinking())
     {
         // Below where the output leaves the cursor: after readline's redraw, below the line.
-        return write_screen(thinking_.show(kThinkingText, screen_size()));
+        return write_screen(draw_thinking(screen_size()));
     }
     if (status_shown && prompt_state_ == readline::PromptState::AtPrompt)
     {

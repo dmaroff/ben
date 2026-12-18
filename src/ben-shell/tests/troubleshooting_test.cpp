@@ -67,27 +67,36 @@ TEST(Routing, AnythingElseIsClassified)
     EXPECT_EQ(route_submission({.line = "list files"}), kClassify);
 }
 
-TEST(Routing, OnlyTheExactEndWordsEndAnActiveConversation)
+TEST(Routing, FormerEndWordsHaveNoMeaning)
 {
-    using ben::shell::is_end_word;
-    const ben::shell::Route ended = ben::shell::route::EndConversation{};
-    for (const std::string_view word :
-         {"goodbye", "exit", "end", "/goodbye", "/exit", "/end", "GoodBye", "/EXIT", "  End\t", " /eNd  "})
+    // They are ordinary lines, with or without a conversation (D-71).
+    for (const std::string_view word : {"goodbye", "exit", "end", "/goodbye", "/exit", "/end"})
     {
-        EXPECT_TRUE(is_end_word(word)) << word;
-        EXPECT_EQ(route_submission({.line = word, .conversation_active = true}), ended) << word;
-        // Without a conversation they are ordinary lines.
         EXPECT_EQ(route_submission({.line = word}), kClassify) << word;
-        // Also from the shelf, and over a step.
-        EXPECT_EQ(route_submission({.line = word, .from_shelf = true, .conversation_active = true}), ended) << word;
+        EXPECT_EQ(route_submission({.line = word, .conversation_active = true}), kClassify) << word;
+        EXPECT_EQ(route_submission({.line = word, .from_shelf = true, .conversation_active = true}), kFollowUp) << word;
     }
-    for (const std::string_view line :
-         {"", " ", "ends", "end it", "please exit", "exit now", "//exit", "/ end", "e nd", "goodbye!", "good bye",
-          "/exit/", "exit;"})
-    {
-        EXPECT_FALSE(is_end_word(line)) << line;
-        EXPECT_NE(route_submission({.line = line, .conversation_active = true}), ended) << line;
-    }
+}
+
+TEST(ConversationChoiceLine, ContinueIsTheDefaultAndTheSelectedOptionIsMarked)
+{
+    ben::shell::ConversationChoice choice;
+    EXPECT_FALSE(choice.start_new);
+    ben::shell::ChoiceLine line = ben::shell::choice_line(choice);
+    EXPECT_EQ(line.text.substr(0, 36), "Conversation: [Continue]   Start new");
+    EXPECT_EQ(line.text.substr(line.selected_begin, line.selected_end - line.selected_begin), "[Continue]");
+
+    choice.toggle();
+    EXPECT_TRUE(choice.start_new);
+    const ben::shell::ChoiceLine switched = ben::shell::choice_line(choice);
+    EXPECT_EQ(
+        switched.text.substr(switched.selected_begin, switched.selected_end - switched.selected_begin), "[Start new]");
+    // Nothing moves when Tab is pressed, apart from the brackets.
+    EXPECT_EQ(switched.text.size(), line.text.size());
+    EXPECT_NE(switched.text.find("Tab switches, Enter confirms, Esc cancels"), std::string::npos);
+
+    choice.toggle();
+    EXPECT_FALSE(choice.start_new);
 }
 
 TEST(TroubleshootingSession, StartsWithAnAnswerAndEndsOnlyWhenEnded)

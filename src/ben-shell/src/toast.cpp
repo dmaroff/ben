@@ -205,7 +205,7 @@ std::optional<std::size_t> Toast::shade_at(readline::Clock::duration elapsed, re
     return shade;
 }
 
-std::string LineBelow::show(std::string_view text, WindowSize size)
+std::string LineBelow::show(std::string_view text, WindowSize size, std::optional<Highlight> highlight)
 {
     std::string bytes = hide();
     size_ = size;
@@ -217,8 +217,15 @@ std::string LineBelow::show(std::string_view text, WindowSize size)
         return bytes;
     }
     drawn_ = true;
+    std::string drawn = safe;
+    if (highlight && highlight->begin < highlight->end && highlight->begin < safe.size())
+    {
+        const std::size_t end = std::min(highlight->end, safe.size());
+        drawn = safe.substr(0, highlight->begin) + "\x1b[7m" + safe.substr(highlight->begin, end - highlight->begin) +
+                "\x1b[27m" + safe.substr(end);
+    }
     bytes += std::format(
-        "{}{}{}\x1b[38;5;{}m{}{}{}{}", kMakeRoom, kToRowBelow, kClearRow, kShades.front(), kIndent, safe,
+        "{}{}{}\x1b[38;5;{}m{}{}{}{}", kMakeRoom, kToRowBelow, kClearRow, kShades.front(), kIndent, drawn,
         kDefaultForeground, kRestoreCursor);
     return bytes;
 }

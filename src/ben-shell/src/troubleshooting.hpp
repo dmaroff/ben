@@ -28,12 +28,6 @@ struct Recall
     bool operator==(const Recall&) const = default;
 };
 
-// One of the words that end the active conversation (TRB-18): handled by Ben, nothing sent.
-struct EndConversation
-{
-    bool operator==(const EndConversation&) const = default;
-};
-
 // A follow-up of the active conversation, sent without being classified.
 struct FollowUp
 {
@@ -56,11 +50,7 @@ struct Classify
 
 } // namespace route
 
-using Route = std::variant<route::Recall, route::EndConversation, route::FollowUp, route::Refinement, route::Classify>;
-
-// Whether the whole line is `goodbye`, `exit` or `end`, with or without a leading `/`, in any case
-// and with blanks around it (TRB-18). Where a conversation is active, these end it.
-[[nodiscard]] bool is_end_word(std::string_view line);
+using Route = std::variant<route::Recall, route::FollowUp, route::Refinement, route::Classify>;
 
 // What is known when a line is submitted. The toggle of SUG-10 is not here: bash decides it,
 // and a line it toggles is never submitted.
@@ -80,9 +70,35 @@ struct Submission
 // The first rule of TRB-23 that applies.
 [[nodiscard]] Route route_submission(const Submission& submission);
 
+// The choice shown below the Bash line when a request is classified as troubleshooting while a
+// conversation is active (TRB-27, D-71). Nothing is sent until it is confirmed.
+struct ConversationChoice
+{
+    // Continue is the default.
+    bool start_new = false;
+    // The classification asked for session history, which is not sent yet.
+    bool wants_history = false;
+
+    void toggle() noexcept
+    {
+        start_new = !start_new;
+    }
+};
+
+// The one line that shows the choice, and the part of it that is selected. Plain ASCII.
+struct ChoiceLine
+{
+    std::string text{};
+    std::size_t selected_begin = 0;
+    std::size_t selected_end = 0;
+};
+
+[[nodiscard]] ChoiceLine choice_line(const ConversationChoice& choice);
+
 // The troubleshooting session: `none`, or `active` with the answered exchanges of its one
-// conversation (TRB-13, TRB-20). Only `answered` starts one and only `end` ends it, so nothing
-// about the screen, a failure or a cancellation can.
+// conversation (TRB-13, TRB-20). Only `answered` starts one and only `end` ends it, which the
+// core does when the user starts a new conversation (TRB-18, D-71), so nothing about the
+// screen, a failure or a cancellation can.
 class TroubleshootingSession
 {
 public:

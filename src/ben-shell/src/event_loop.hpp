@@ -596,8 +596,15 @@ private:
     // Shows `message` below the prompt without the bell.
     [[nodiscard]] std::expected<void, IoError> show_note(std::string_view message);
     // Places the empty line over the answered request, only while it is unchanged.
-    // Ends the conversation as the user asked, clears `line` and says so (TRB-18).
-    [[nodiscard]] std::expected<void, IoError> end_conversation(const std::string& line);
+    // Ends the conversation locally, as the user chose to start a new one (TRB-18, D-71).
+    [[nodiscard]] std::expected<void, IoError> end_conversation();
+    // The line below the prompt: `Thinking...`, or the conversation choice while it is shown.
+    [[nodiscard]] std::string draw_thinking(WindowSize size);
+    // A key read while the conversation choice is shown, and what it confirms or cancels
+    // (TRB-27).
+    [[nodiscard]] std::expected<void, IoError> choice_input(std::string_view bytes);
+    [[nodiscard]] std::expected<void, IoError> confirm_choice();
+    [[nodiscard]] std::expected<void, IoError> cancel_choice();
     [[nodiscard]] std::expected<void, IoError> clear_request_line();
     // Why the shelf cannot be drawn and used now, or nothing where it can.
     [[nodiscard]] std::optional<ShelfRefusal> shelf_unavailable() const;
@@ -866,6 +873,9 @@ private:
     std::optional<PendingTroubleshooting> troubleshoot_;
     // The pending request is still being classified.
     bool classifying_ = false;
+    // Shown while a troubleshooting request waits for the user to continue the conversation or
+    // start a new one. The request stays pending, and nothing has been sent (TRB-27).
+    std::optional<ConversationChoice> choice_;
     // A reply not yet brought into view.
     std::optional<std::uint64_t> unseen_reply_;
     // To show once the shelf has left the screen.
