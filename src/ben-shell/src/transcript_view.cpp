@@ -172,74 +172,166 @@ std::vector<std::string> wrap_words(std::string_view text, std::size_t width)
     return lines;
 }
 
-std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width)
+namespace
+{
+
+// Below this width a box has no room for a label and a word, so messages are drawn without one.
+constexpr std::size_t kMinBoxWidth = 12;
+
+struct BoxGlyphs
+{
+    std::string_view top_left;
+    std::string_view top_right;
+    std::string_view bottom_left;
+    std::string_view bottom_right;
+    std::string_view horizontal;
+    std::string_view vertical;
+};
+
+constexpr BoxGlyphs kRoundedBox{"╭", "╮", "╰", "╯", "─", "│"};
+constexpr BoxGlyphs kPlainBox{"+", "+", "+", "+", "-", "|"};
+
+std::string repeated(std::string_view unit, std::size_t count)
+{
+    std::string text;
+    for (std::size_t index = 0; index < count; ++index)
+    {
+        text += unit;
+    }
+    return text;
+}
+
+} // namespace
+
+std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width, bool utf8)
 {
     std::vector<TranscriptRow> rows;
     if (width == 0)
     {
         return rows;
     }
-    // Replies stand a column in from the left.
-    const std::size_t margin = width > 8 ? 1 : 0;
-    // A request keeps to the right three quarters, so the two sides are told apart.
-    const std::size_t request_width = std::max(width * 3 / 4, std::min<std::size_t>(width, 20));
+    const BoxGlyphs& glyphs = utf8 ? kRoundedBox : kPlainBox;
+    // Where there is no room for a box, the messages keep to a margin and a label stands above each.
+    const bool boxed = width >= kMinBoxWidth;
+    const std::size_t margin = !boxed && width > 8 ? 1 : 0;
+    // Inside a box: its border and one blank column on each side.
+    const std::size_t inner = boxed ? width - 4 : width - margin;
 
     std::uint64_t exchange = 0;
     std::size_t line = 0;
-    const auto add = [&](std::size_t indent, std::string text, RowStyle style)
+    bool by_ben = false;
+    std::size_t content_rows = 0;
+    const auto add =
+        [&](std::size_t indent, std::string text, RowStyle style, std::size_t begin = 0, std::size_t end = 0)
     {
         rows.push_back(
             TranscriptRow{
-                .indent = indent, .text = std::move(text), .style = style, .exchange = exchange, .line = line++});
+                .indent = indent,
+                .text = std::move(text),
+                .style = style,
+                .exchange = exchange,
+                .line = line++,
+                .by_ben = by_ben,
+                .content_begin = begin,
+                .content_end = end});
     };
-    const auto add_words = [&](std::string_view text, std::size_t indent, RowStyle style)
+    // The empty row that keeps the boxes apart. It ends what came before it.
+    const auto add_gap = [&]()
     {
-        for (std::string& wrapped : wrap_words(sanitized(text), width - indent))
+        add(0, "", RowStyle::Gap);
+    };
+    const auto begin_box = [&](std::string_view label, bool ben)
+    {
+        by_ben = ben;
+        content_rows = 0;
+        if (!boxed)
         {
-            add(indent, std::move(wrapped), style);
+            for (std::string& wrapped : wrap_words(label, width))
+            {
+                add(margin, std::move(wrapped), RowStyle::Border);
+            }
+            return;
         }
+        std::string top =
+            std::string(glyphs.top_left) + std::string(glyphs.horizontal) + " " + std::string(label) + " ";
+        const std::size_t fill = width - text_width(top) - 1;
+        top += repeated(glyphs.horizontal, fill) + std::string(glyphs.top_right);
+        add(0, std::move(top), RowStyle::Border);
+    };
+    const auto add_content = [&](std::string_view text, RowStyle style)
+    {
+        for (std::string& wrapped : wrap_words(sanitized(text), inner))
+        {
+            ++content_rows;
+            if (!boxed)
+            {
+                add(margin, std::move(wrapped), style);
+                continue;
+            }
+            const std::string left = std::string(glyphs.vertical) + " ";
+            const std::size_t pad = inner - std::min(text_width(wrapped), inner);
+            const std::size_t length = wrapped.size();
+            add(0, left + wrapped + std::string(pad, ' ') + " " + std::string(glyphs.vertical), style, left.size(),
+                left.size() + length);
+        }
+    };
+    const auto end_box = [&]()
+    {
+        if (!boxed)
+        {
+            return;
+        }
+        if (content_rows == 0)
+        {
+            add_content("", RowStyle::Reply);
+        }
+        add(0,
+            std::string(glyphs.bottom_left) + repeated(glyphs.horizontal, width - 2) + std::string(glyphs.bottom_right),
+            RowStyle::Border);
     };
 
     if (transcript.removed_earlier())
     {
-        add_words("Earlier messages were removed.", margin, RowStyle::Status);
+        for (std::string& wrapped : wrap_words("Earlier messages were removed.", width - margin))
+        {
+            add(margin, std::move(wrapped), RowStyle::Status);
+        }
+        add_gap();
     }
     for (const Exchange& entry : transcript.exchanges())
     {
-        // The turns are kept visibly apart. The empty row ends what came before, so a reply's
-        // first row is never it.
         if (exchange != 0)
         {
-            add(0, "", RowStyle::Reply);
+            add_gap();
         }
         exchange = entry.id;
         line = 0;
-        for (std::string& wrapped : wrap_words(sanitized(entry.request), request_width))
-        {
-            const std::size_t used = std::min(text_width(wrapped), width);
-            add(width - used, std::move(wrapped), RowStyle::Request);
-        }
+        begin_box("YOU", false);
+        add_content(entry.request, RowStyle::Request);
+        end_box();
+        add_gap();
+        begin_box("BEN AI", true);
         if (std::holds_alternative<Thinking>(entry.outcome))
         {
-            add_words("Thinking, please wait...", margin, RowStyle::Status);
+            add_content("Thinking, please wait...", RowStyle::Status);
         }
         else if (const auto* failed = std::get_if<Failed>(&entry.outcome))
         {
-            add_words("Error: " + failed->message, margin, RowStyle::Status);
+            add_content("Error: " + failed->message, RowStyle::Status);
             if (!failed->hint.empty())
             {
-                add_words(failed->hint, margin, RowStyle::Status);
+                add_content(failed->hint, RowStyle::Status);
             }
         }
         else if (std::holds_alternative<Cancelled>(entry.outcome))
         {
-            add_words("Cancelled", margin, RowStyle::Status);
+            add_content("Cancelled", RowStyle::Status);
         }
         else if (const auto* reply = std::get_if<AssistantReply>(&entry.outcome))
         {
             if (!reply->text.empty())
             {
-                add_words(reply->text, margin, RowStyle::Reply);
+                add_content(reply->text, RowStyle::Reply);
             }
             // A suggested command is placed on the Bash line and nowhere else; the shelf never draws it
             // (D-72). Only what the reply says about it is shown.
@@ -247,14 +339,15 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
             {
                 if (!suggestion.description.empty())
                 {
-                    add_words(suggestion.description, margin, RowStyle::Description);
+                    add_content(suggestion.description, RowStyle::Description);
                 }
             }
             for (const std::string& note : reply->notes)
             {
-                add_words(note, margin, RowStyle::Status);
+                add_content(note, RowStyle::Status);
             }
         }
+        end_box();
     }
     return rows;
 }
@@ -471,7 +564,7 @@ std::vector<std::string> render_shelf(
     // One column is left free on every row of the conversation, so the last character never waits
     // to wrap. The separator and the header may use it: they are drawn with autowrap off.
     const std::size_t width = columns > 1 ? columns - 1 : 0;
-    const std::vector<TranscriptRow> rows = layout_transcript(transcript, width);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, width, appearance.utf8);
     const std::size_t view = height - kShelfHeaderRows;
     scroll.settle(rows, view);
     const std::size_t first = scroll.first_row(rows, view);
@@ -486,15 +579,27 @@ std::vector<std::string> render_shelf(
     {
         const TranscriptRow& row = rows[index];
         std::string line(row.indent, ' ');
+        const auto dim = [](std::string_view text)
+        {
+            return text.empty() ? std::string{} : "\x1b[2m" + std::string(text) + "\x1b[0m";
+        };
         switch (row.style)
         {
+            case RowStyle::Border:
             case RowStyle::Description:
             case RowStyle::Status:
-                line += "\x1b[2m" + row.text + "\x1b[0m";
+                line += dim(row.text);
+                break;
+            case RowStyle::Gap:
                 break;
             case RowStyle::Request:
             case RowStyle::Reply:
-                line += row.text;
+                // The border, and the blanks inside it, are dim; the message is in the terminal's own colour.
+                line += row.content_begin > 0
+                            ? dim(std::string_view(row.text).substr(0, row.content_begin)) +
+                                  row.text.substr(row.content_begin, row.content_end - row.content_begin) +
+                                  dim(std::string_view(row.text).substr(row.content_end))
+                            : row.text;
                 break;
         }
         lines.push_back(std::move(line));

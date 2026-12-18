@@ -31,11 +31,17 @@ namespace ben::shell
 
 enum class RowStyle
 {
+    // A message's text, in the terminal's own colour.
     Request,
     Reply,
+    // What a reply says about its command, dim.
     Description,
-    // Thinking, an error, a cancellation or a notice.
+    // Thinking, an error, a cancellation or a notice, dim.
     Status,
+    // A box's top or bottom edge, or the label of a message drawn without one, dim.
+    Border,
+    // The empty row between messages.
+    Gap,
 };
 
 struct TranscriptRow
@@ -47,10 +53,19 @@ struct TranscriptRow
     // The exchange it belongs to, 0 for a notice before them, and which of its rows it is.
     std::uint64_t exchange = 0;
     std::size_t line = 0;
+    // Whether the row belongs to Ben's message, not the user's.
+    bool by_ben = false;
+    // The bytes of `text` that are the message, between a box's sides; empty where there is no box.
+    std::size_t content_begin = 0;
+    std::size_t content_end = 0;
 };
 
-// Every row of the transcript in `width` columns, oldest first, with an empty row between exchanges.
-[[nodiscard]] std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width);
+// Every row of the transcript in `width` columns, oldest first. Each request and each reply is a box
+// with a `YOU` or `BEN AI` label, rounded where `utf8`, and an empty row stands between boxes. Both are
+// left-aligned, and text is wrapped inside the box with a blank column before and after it. Below
+// kMinBoxWidth columns there are no boxes: a label row stands above the text. A box is exactly `width`
+// columns wide.
+[[nodiscard]] std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width, bool utf8);
 
 // Where the view is in the transcript. It follows the newest row until it is scrolled up, and
 // then stays on the same exchange and row, whatever is added, removed or rewrapped (SHF-8).

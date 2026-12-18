@@ -326,7 +326,7 @@ std::optional<Core::ShelfView> Core::shelf_view() const
         return std::nullopt;
     }
     return ShelfView{
-        .rows = layout_transcript(transcript_, size.columns - 1U),
+        .rows = layout_transcript(transcript_, size.columns - 1U, shelf_appearance_.utf8),
         .height = layout->shelf_rows - kShelfHeaderRows,
     };
 }
@@ -1408,12 +1408,12 @@ void Core::show_new_reply()
     {
         return;
     }
-    // The first row after the request's own.
+    // The first row of Ben's message: its box's top edge.
     const auto reply = std::ranges::find_if(
         view->rows,
         [this](const TranscriptRow& row)
         {
-            return row.exchange == *unseen_reply_ && row.style != RowStyle::Request;
+            return row.exchange == *unseen_reply_ && row.by_ben;
         });
     // A new reply replaces any earlier position, the user's scrolling included.
     if (reply != view->rows.end())

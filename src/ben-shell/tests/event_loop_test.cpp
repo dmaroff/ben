@@ -5763,6 +5763,9 @@ TEST(TroubleshootingInShelf, TheViewerDoesNotDrawTheDiagnosticStepAsASecondComma
     const std::string drawn = shelf.screen.press(kFocusKey);
     EXPECT_NE(drawn.find("The disk may be full."), std::string::npos) << ::testing::PrintToString(drawn);
     EXPECT_NE(drawn.find("Look first"), std::string::npos) << "the description is still shown";
+    // The reply is a labelled box (D-73), pinned at the top, above where its request's box is.
+    EXPECT_NE(drawn.find("\xe2\x95\xad\xe2\x94\x80 BEN AI "), std::string::npos);
+    EXPECT_NE(drawn.find("\xe2\x95\xb0"), std::string::npos) << "the boxes are closed";
     // Opening the viewer makes Bash redraw its own line once; the shelf adds no second one.
     const auto count = [&drawn](std::string_view text)
     {
