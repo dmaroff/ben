@@ -1,5 +1,6 @@
 #include "ben/ai.hpp"
 
+#include <algorithm>
 #include <array>
 #include <condition_variable>
 #include <cstddef>
@@ -214,6 +215,49 @@ TroubleshootingRequest::TroubleshootingRequest(
     }
     left_out_ = first;
     earlier_.erase(earlier_.begin(), earlier_.begin() + static_cast<std::ptrdiff_t>(first));
+}
+
+std::expected<AuthorizedContext, std::string> AuthorizedContext::from_approved_text(std::string text)
+{
+    // The messages say what is wrong and never quote the text.
+    if (trim(text).empty())
+    {
+        return std::unexpected("there is no shell context to send");
+    }
+    if (text.size() > kMaxContextBytes)
+    {
+        return std::unexpected(std::format("the shell context is over {} bytes", kMaxContextBytes));
+    }
+    if (!is_valid_utf8(text))
+    {
+        return std::unexpected("the shell context is not valid UTF-8");
+    }
+    // Only a line feed and a tab: any other control character, an escape sequence's first byte
+    // among them, is refused, since the text may not be changed to remove it.
+    const auto is_refused = [](char byte)
+    {
+        const auto value = static_cast<unsigned char>(byte);
+        return (value < 0x20 && byte != '\n' && byte != '\t') || value == 0x7F;
+    };
+    // The C1 controls (U+0080 to U+009F) are two bytes in UTF-8: C2 80 to C2 9F.
+    const bool has_c1 = std::ranges::adjacent_find(
+                            text,
+                            [](char first, char second)
+                            {
+                                return static_cast<unsigned char>(first) == 0xC2 &&
+                                       static_cast<unsigned char>(second) >= 0x80 &&
+                                       static_cast<unsigned char>(second) <= 0x9F;
+                            }) != text.end();
+    if (std::ranges::any_of(text, is_refused) || has_c1)
+    {
+        return std::unexpected("the shell context holds a control character");
+    }
+    return AuthorizedContext(std::move(text));
+}
+
+std::ostream& operator<<(std::ostream& stream, const AuthorizedContext& context)
+{
+    return stream << "AuthorizedContext(hidden, " << context.text().size() << " bytes)";
 }
 
 ClassificationResult LocalStandIn::classify(ClassificationRequest /*request*/, std::stop_token stop) const

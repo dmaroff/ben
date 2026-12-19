@@ -46,6 +46,31 @@ static_assert(sizeof(ClassificationRequest) == sizeof(ClassificationFields));
 static_assert(
     sizeof(ben::ai::TroubleshootingTurn) ==
     2 * sizeof(std::string) + sizeof(std::optional<ben::ai::CommandSuggestion>));
+// Shell context cannot be made from a string by accident (D-75): it is not implicitly
+// convertible, has no default value, and the one way to set it on a request is `with_context`.
+static_assert(!std::is_default_constructible_v<ben::ai::AuthorizedContext>);
+static_assert(!std::is_convertible_v<std::string, ben::ai::AuthorizedContext>);
+static_assert(!std::is_constructible_v<ben::ai::AuthorizedContext, std::string>);
+static_assert(!std::is_constructible_v<ben::ai::AuthorizedContext, std::string_view>);
+static_assert(!std::is_constructible_v<
+              ben::ai::TroubleshootingRequest,
+              std::string,
+              std::vector<ben::ai::TroubleshootingTurn>,
+              ben::ai::MachineFingerprint,
+              std::string>);
+static_assert(!std::is_constructible_v<
+              ben::ai::TroubleshootingRequest,
+              std::string,
+              std::vector<ben::ai::TroubleshootingTurn>,
+              ben::ai::MachineFingerprint,
+              ben::ai::AuthorizedContext>);
+// Only a troubleshooting request can hold context. The others hold what their requirements name
+// and nothing more, so a field added to one stops the build until it is reviewed.
+static_assert(sizeof(ben::ai::CommandRequest) == sizeof(std::string) + sizeof(ben::ai::MachineFingerprint));
+static_assert(
+    sizeof(ben::ai::TroubleshootingRequest) == sizeof(std::string) + sizeof(std::vector<ben::ai::TroubleshootingTurn>) +
+                                                   sizeof(std::size_t) + sizeof(ben::ai::MachineFingerprint) +
+                                                   sizeof(std::optional<ben::ai::AuthorizedContext>));
 // A refinement request holds what SUG-14 names and nothing more: the request, the earlier
 // corrections, the command, the correction and the fingerprint.
 static_assert(

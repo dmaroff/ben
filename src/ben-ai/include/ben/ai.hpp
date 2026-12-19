@@ -317,13 +317,73 @@ struct TroubleshootingTurn
 // The bytes of `turn` that count against `kMaxTurnBytes`.
 [[nodiscard]] std::size_t turn_bytes(const TroubleshootingTurn& turn);
 
+// The most bytes of shell context one request sends (D-75). Bytes, so no tokenizer is needed.
+inline constexpr std::size_t kMaxContextBytes = 64 * 1024;
+
+// Shell context (commands, output, directories) that the user has seen in full and sent (SEC-6,
+// TRB-4, D-75). It is the only way captured context can reach a request: a `std::string` does
+// not convert to it, it has no default value, and `TroubleshootingRequest` takes nothing else.
+// Prepared text that the user has not approved is therefore a `std::string` and cannot be sent
+// by mistake.
+//
+// C++ cannot stop a caller from making one: the compiler only checks types. What the type does
+// is make the step explicit and greppable: `from_approved_text` is meant to be called only from
+// the core's Send step (S6d), after the user has seen the text in full and chosen Send.
+//
+// The text is kept byte for byte, never changed (D-75: what is shown is what is sent). The
+// factory refuses what it would have to change: text that is empty or blank, over
+// `kMaxContextBytes`, not valid UTF-8, or holding a control character other than a line feed
+// or a tab.
+//
+// The text is untrusted shell output. Writing an `AuthorizedContext` to a stream, for example
+// a GoogleTest failure, gives only its size, never the text.
+class AuthorizedContext
+{
+public:
+    // The context for `text`, which the user approved, or why it cannot be sent.
+    [[nodiscard]] static std::expected<AuthorizedContext, std::string> from_approved_text(std::string text);
+
+    // The approved text, exactly as it was shown.
+    [[nodiscard]] const std::string& text() const noexcept
+    {
+        return text_;
+    }
+
+    bool operator==(const AuthorizedContext&) const = default;
+
+private:
+    explicit AuthorizedContext(std::string text) : text_(std::move(text))
+    {
+    }
+
+    std::string text_;
+};
+
+// Writes `AuthorizedContext(hidden, N bytes)`, never the text.
+std::ostream& operator<<(std::ostream& stream, const AuthorizedContext& context);
+
 // A troubleshooting request (TRB-14): the line as typed, the earlier turns of the
-// conversation, oldest first, and the machine fingerprint. Nothing else can travel with it.
+// conversation, oldest first, and the machine fingerprint. Nothing else can travel with it,
+// except the context the user approved with Send, set only through `with_context` (D-75). A
+// request is made without one, and an earlier turn never holds one (TRB-14, D-59).
 class TroubleshootingRequest
 {
 public:
     // Of `earlier`, the newest whole turns that fit in `kMaxTurnBytes` are kept, with no gap.
     TroubleshootingRequest(std::string line, std::vector<TroubleshootingTurn> earlier, MachineFingerprint fingerprint);
+
+    // This request with `context` attached. The only way a context is set.
+    [[nodiscard]] TroubleshootingRequest with_context(AuthorizedContext context) &&
+    {
+        context_ = std::move(context);
+        return std::move(*this);
+    }
+
+    // The approved context, if one was attached.
+    [[nodiscard]] const std::optional<AuthorizedContext>& context() const noexcept
+    {
+        return context_;
+    }
 
     [[nodiscard]] const std::string& line() const noexcept
     {
@@ -353,6 +413,7 @@ private:
     std::vector<TroubleshootingTurn> earlier_;
     std::size_t left_out_ = 0;
     MachineFingerprint fingerprint_;
+    std::optional<AuthorizedContext> context_{};
 };
 
 // A troubleshooting reply that has passed the schema checks (AIR-8): an explanation and at

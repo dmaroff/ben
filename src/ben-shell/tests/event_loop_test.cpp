@@ -5923,6 +5923,9 @@ TEST(TroubleshootingInShelf, ACancelledRequestsLateReplyChangesNothing)
     const std::size_t start = session.shown().size();
     submit(shelf, "writing fails");
     ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", start));
+    // "Thinking" is drawn at submit. Wait until the explanation request is out, so Esc cancels it and
+    // not the classification before it, which would leave no late reply to discard.
+    ASSERT_TRUE(provider.wait_for_troubleshootings(1));
     // Esc at Bash cancels.
     session.type("\x1b");
     shelf.screen.settle();
