@@ -203,7 +203,11 @@ std::string repeated(std::string_view unit, std::size_t count)
 
 } // namespace
 
-std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width, bool utf8)
+std::vector<TranscriptRow> layout_transcript(
+    const Transcript& transcript,
+    std::size_t width,
+    bool utf8,
+    std::string_view context_preview)
 {
     std::vector<TranscriptRow> rows;
     if (width == 0)
@@ -212,10 +216,10 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
     }
     const BoxGlyphs& glyphs = utf8 ? kRoundedBox : kPlainBox;
     // Where there is no room for a box, the messages keep to a margin and a label stands above each.
-    const bool boxed = width >= kMinBoxWidth;
+    bool boxed = width >= kMinBoxWidth;
     const std::size_t margin = !boxed && width > 8 ? 1 : 0;
     // Inside a box: its border and one blank column on each side.
-    const std::size_t inner = boxed ? width - 4 : width - margin;
+    std::size_t inner = boxed ? width - 4 : width - margin;
 
     std::uint64_t exchange = 0;
     std::size_t line = 0;
@@ -244,6 +248,10 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
     {
         by_ben = ben;
         content_rows = 0;
+        // A box needs room for its whole label: a long one has none on a narrow terminal, and is
+        // then drawn like the others where there is no box.
+        boxed = width >= kMinBoxWidth && width >= text_width(label) + 6;
+        inner = boxed ? width - 4 : width - margin;
         if (!boxed)
         {
             for (std::string& wrapped : wrap_words(label, width))
@@ -258,21 +266,43 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
         top += repeated(glyphs.horizontal, fill) + std::string(glyphs.top_right);
         add(0, std::move(top), RowStyle::Border);
     };
+    const auto add_row = [&](std::string wrapped, RowStyle style)
+    {
+        ++content_rows;
+        if (!boxed)
+        {
+            add(margin, std::move(wrapped), style);
+            return;
+        }
+        const std::string left = std::string(glyphs.vertical) + " ";
+        const std::size_t pad = inner - std::min(text_width(wrapped), inner);
+        const std::size_t length = wrapped.size();
+        add(0, left + wrapped + std::string(pad, ' ') + " " + std::string(glyphs.vertical), style, left.size(),
+            left.size() + length);
+    };
     const auto add_content = [&](std::string_view text, RowStyle style)
     {
         for (std::string& wrapped : wrap_words(sanitized(text), inner))
         {
-            ++content_rows;
-            if (!boxed)
+            add_row(std::move(wrapped), style);
+        }
+    };
+    // As `add_content`, but every character is kept where it is: lines are only broken where they
+    // are too wide, never between words and never with blanks dropped. For text the user is to
+    // read as it will be sent.
+    const auto add_exact = [&](std::string_view text, RowStyle style)
+    {
+        // Named, as `paragraphs` gives views into it.
+        const std::string clean = sanitized(text);
+        for (const std::string_view paragraph : paragraphs(clean))
+        {
+            std::vector<std::string> lines(1);
+            std::size_t used = 0;
+            append_characters(lines, used, paragraph, inner);
+            for (std::string& line : lines)
             {
-                add(margin, std::move(wrapped), style);
-                continue;
+                add_row(std::move(line), style);
             }
-            const std::string left = std::string(glyphs.vertical) + " ";
-            const std::size_t pad = inner - std::min(text_width(wrapped), inner);
-            const std::size_t length = wrapped.size();
-            add(0, left + wrapped + std::string(pad, ' ') + " " + std::string(glyphs.vertical), style, left.size(),
-                left.size() + length);
         }
     };
     const auto end_box = [&]()
@@ -347,6 +377,19 @@ std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::
                 add_content(note, RowStyle::Status);
             }
         }
+        end_box();
+    }
+    if (!context_preview.empty())
+    {
+        // Not an exchange: it is kept nowhere, and is gone once the Send step ends.
+        if (exchange != 0 || transcript.removed_earlier())
+        {
+            add_gap();
+        }
+        exchange = kContextPreviewExchange;
+        line = 0;
+        begin_box("CONTEXT TO SEND", false);
+        add_exact(context_preview, RowStyle::Request);
         end_box();
     }
     return rows;
@@ -556,7 +599,8 @@ std::vector<std::string> render_shelf(
     TranscriptScroll& scroll,
     const ShelfAppearance& appearance,
     std::size_t height,
-    std::size_t columns)
+    std::size_t columns,
+    std::string_view context_preview)
 {
     std::vector<std::string> lines;
     if (height < kShelfHeaderRows)
@@ -566,7 +610,7 @@ std::vector<std::string> render_shelf(
     // One column is left free on every row of the conversation, so the last character never waits
     // to wrap. The separator and the header may use it: they are drawn with autowrap off.
     const std::size_t width = columns > 1 ? columns - 1 : 0;
-    const std::vector<TranscriptRow> rows = layout_transcript(transcript, width, appearance.utf8);
+    const std::vector<TranscriptRow> rows = layout_transcript(transcript, width, appearance.utf8, context_preview);
     const std::size_t view = height - kShelfHeaderRows;
     scroll.settle(rows, view);
     const std::size_t first = scroll.first_row(rows, view);

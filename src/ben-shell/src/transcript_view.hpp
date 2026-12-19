@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,6 +29,9 @@ namespace ben::shell
 // `text`, already sanitized, in lines of at most `width` columns, broken between words where
 // it can be. A character wider than `width` has a line to itself.
 [[nodiscard]] std::vector<std::string> wrap_words(std::string_view text, std::size_t width);
+
+// The exchange the rows of the context preview carry. No exchange has it, as ids count from 1.
+inline constexpr std::uint64_t kContextPreviewExchange = std::numeric_limits<std::uint64_t>::max();
 
 enum class RowStyle
 {
@@ -65,7 +69,15 @@ struct TranscriptRow
 // left-aligned, and text is wrapped inside the box with a blank column before and after it. Below
 // kMinBoxWidth columns there are no boxes: a label row stands above the text. A box is exactly `width`
 // columns wide.
-[[nodiscard]] std::vector<TranscriptRow> layout_transcript(const Transcript& transcript, std::size_t width, bool utf8);
+//
+// With a `context_preview` the rows end with one more box, `CONTEXT TO SEND`, holding that text as it is,
+// every character kept and lines broken only where too wide (the Send step, S6d). It is not part of
+// the transcript, which never holds shell context; its rows belong to `kContextPreviewExchange`.
+[[nodiscard]] std::vector<TranscriptRow> layout_transcript(
+    const Transcript& transcript,
+    std::size_t width,
+    bool utf8,
+    std::string_view context_preview = {});
 
 // Where the view is in the transcript. It follows the newest row until it is scrolled up, and
 // then stays on the same exchange and row, whatever is added, removed or rewrapped (SHF-8).
@@ -168,6 +180,7 @@ struct ShelfAppearance
     TranscriptScroll& scroll,
     const ShelfAppearance& appearance,
     std::size_t height,
-    std::size_t columns);
+    std::size_t columns,
+    std::string_view context_preview = {});
 
 } // namespace ben::shell

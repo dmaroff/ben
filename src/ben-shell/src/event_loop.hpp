@@ -586,9 +586,28 @@ private:
     // Starts command generation for the pending request on the ask worker.
     [[nodiscard]] std::expected<void, IoError> start_answer();
     // Sends the pending request as a troubleshooting request and shows it in the shelf, or says
-    // why it cannot and leaves the line (D-63, TRB-19, TRB-26). `wants_history`: the request
-    // was classified as needing the session's history.
-    [[nodiscard]] std::expected<void, IoError> start_troubleshooting(bool wants_history);
+    // why it cannot and leaves the line (D-63, TRB-19, TRB-26). `context`: what the user approved with
+    // Send, which only `send_offer` supplies. `history_note`: what to say under the reply about
+    // the session history, empty where the request did not ask for it.
+    [[nodiscard]] std::expected<void, IoError> start_troubleshooting(
+        std::optional<ai::AuthorizedContext> context = std::nullopt,
+        std::string history_note = {});
+    // Refuses the pending request: nothing more is sent, the line stays as typed, and `message` is shown.
+    [[nodiscard]] std::expected<void, IoError> refuse_ask(std::string message);
+    // The step after the classifier asked for session history, and any Continue or Start new choice
+    // (S6d, D-75): prepares the context and offers it. With none to offer, the request goes on without
+    // it, and says so. `start_new` is carried out only when the request is sent.
+    [[nodiscard]] std::expected<void, IoError> offer_context(bool start_new);
+    // A key read while the Send step is shown, and what it confirms or cancels.
+    [[nodiscard]] std::expected<void, IoError> offer_input(std::string_view bytes);
+    [[nodiscard]] std::expected<void, IoError> confirm_offer();
+    // Sends the request with exactly the context that was shown: the only place that approves one.
+    [[nodiscard]] std::expected<void, IoError> send_offer();
+    [[nodiscard]] std::expected<void, IoError> cancel_offer();
+    // The viewer returns to Bash while the Send step is shown: the choice is back at Cancel.
+    [[nodiscard]] std::expected<void, IoError> close_viewer_of_offer();
+    // Returns the keyboard to Bash and the shelf to how it was before the Send step.
+    [[nodiscard]] std::expected<void, IoError> close_viewer_after_offer(bool opened_shelf);
     // Shows the reply in the shelf and, where it can be seen, clears the request from the line
     // (TRB-25); a failure leaves the conversation and the line (TRB-24). A reply for a
     // cancelled request only ends its worker: it changes nothing else.
@@ -876,6 +895,20 @@ private:
     // Shown while a troubleshooting request waits for the user to continue the conversation or
     // start a new one. The request stays pending, and nothing has been sent (TRB-27).
     std::optional<ConversationChoice> choice_;
+    // The Send step (S6d, D-75): the prepared context, held exactly as shown in the viewer and
+    // sent only if the user confirms Send. The request stays pending, nothing has been sent, and
+    // no key reaches bash. Never stored in the transcript, logged or changed.
+    struct ContextOffer
+    {
+        ContextChoice choice{};
+        // A new conversation was chosen: the old one ends when the request is sent, not before.
+        bool start_new = false;
+        // The viewer was closed when the step began, and is closed again if it is cancelled.
+        bool opened_shelf = false;
+        std::size_t executions = 0;
+        std::string text{};
+    };
+    std::optional<ContextOffer> offer_;
     // A reply not yet brought into view.
     std::optional<std::uint64_t> unseen_reply_;
     // To show once the shelf has left the screen.

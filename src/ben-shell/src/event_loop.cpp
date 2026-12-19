@@ -11,6 +11,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <format>
 #include <initializer_list>
 #include <system_error>
@@ -286,7 +287,9 @@ void Core::enable_shelf(ShelfAppearance appearance, ShelfOptions options, Transc
         {
             ShelfAppearance drawn = shelf_appearance_;
             drawn.keys = shelf_hint();
-            return render_shelf(transcript_, transcript_scroll_, drawn, layout.shelf_rows, columns);
+            return render_shelf(
+                transcript_, transcript_scroll_, drawn, layout.shelf_rows, columns,
+                offer_ ? std::string_view(offer_->text) : std::string_view());
         },
         options.rows);
 }
@@ -326,7 +329,9 @@ std::optional<Core::ShelfView> Core::shelf_view() const
         return std::nullopt;
     }
     return ShelfView{
-        .rows = layout_transcript(transcript_, size.columns - 1U, shelf_appearance_.utf8),
+        .rows = layout_transcript(
+            transcript_, size.columns - 1U, shelf_appearance_.utf8,
+            offer_ ? std::string_view(offer_->text) : std::string_view()),
         .height = layout->shelf_rows - kShelfHeaderRows,
     };
 }
@@ -416,6 +421,10 @@ std::expected<void, IoError> Core::shelf_key(ShelfKey key)
     }
     // Esc, the focus key and the dismiss key close it. The conversation and the scroll position
     // are kept for the next time.
+    if (offer_ && (key == ShelfKey::Escape || key == ShelfKey::Dismiss || key == ShelfKey::Focus))
+    {
+        return close_viewer_of_offer();
+    }
     if (key == ShelfKey::Escape || key == ShelfKey::Dismiss || key == ShelfKey::Focus)
     {
         shelf_appearance_.focus = ShelfFocus::Bash;
@@ -814,6 +823,21 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 return written;
             }
         }
+        if (offer_ && (shelf_unavailable() || screen_size().columns < kMinContextChoiceColumns))
+        {
+            // The context can no longer be drawn to be read, so it is not sent: fail closed. The
+            // request is cancelled, and the conversation and the line stay.
+            if (std::expected<void, IoError> cancelled = cancel_offer(); !cancelled)
+            {
+                return cancelled;
+            }
+            if (std::expected<void, IoError> said =
+                    show_status("The terminal became too small to show the session history: nothing was sent.");
+                !said)
+            {
+                return said;
+            }
+        }
         if (thinking())
         {
             // After a resize, at the new width. Readline redraws the line too, as output, which
@@ -889,6 +913,10 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
         if (choice_)
         {
             return choice_input(bytes);
+        }
+        if (offer_)
+        {
+            return offer_input(bytes);
         }
         // Escape or the AI shortcut cancels, in every editing mode, outside a paste once the
         // read is taken into account (ASK-8): Escape when it ends the read, so it starts no
@@ -1152,7 +1180,7 @@ std::expected<void, IoError> Core::start_ask(const std::string& line, bool from_
         pending_ask_ = id;
         ask_line_ = line;
         ask_shell_messages_ = shell_messages_;
-        return start_troubleshooting(false);
+        return start_troubleshooting();
     }
     try
     {
@@ -1240,7 +1268,7 @@ std::expected<void, IoError> Core::handle_classified(event::Classified classifie
             choice_ = ConversationChoice{.wants_history = wants_history};
             return write_screen(draw_thinking(screen_size()));
         }
-        return start_troubleshooting(wants_history);
+        return wants_history ? offer_context(false) : start_troubleshooting();
     }
     return start_answer();
 }
@@ -1300,19 +1328,26 @@ std::optional<ShelfRefusal> Core::shelf_unavailable() const
     return shelf_->unavailable(screen_size());
 }
 
-std::expected<void, IoError> Core::start_troubleshooting(bool wants_history)
+std::expected<void, IoError> Core::refuse_ask(std::string message)
 {
-    // Refused: the line stays as typed, and nothing more is sent.
+    // The line stays as typed, and nothing more is sent.
+    pending_ask_.reset();
+    ask_outcome_ = ask_outcome::Failed{.message = message};
+    record_request_end({.status = RequestEnd::Status::Failed, .error_message = message});
+    if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
+    {
+        return hidden;
+    }
+    return show_status(message, kUnableLines);
+}
+
+std::expected<void, IoError> Core::start_troubleshooting(
+    std::optional<ai::AuthorizedContext> context,
+    std::string history_note)
+{
     const auto refuse = [this](std::string message)
     {
-        pending_ask_.reset();
-        ask_outcome_ = ask_outcome::Failed{.message = message};
-        record_request_end({.status = RequestEnd::Status::Failed, .error_message = message});
-        if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
-        {
-            return hidden;
-        }
-        return show_status(message, kUnableLines);
+        return refuse_ask(std::move(message));
     };
     if (const std::optional<ShelfRefusal> refusal = shelf_unavailable())
     {
@@ -1341,16 +1376,20 @@ std::expected<void, IoError> Core::start_troubleshooting(bool wants_history)
     const ai::Provider& provider = *assistant_->provider;
     EventQueue& replies = assistant_->replies;
     ai::TroubleshootingRequest request(ask_line_, troubleshooting_.turns(), fingerprint_);
+    if (context)
+    {
+        // Only the Send step makes one (TRB-4), and a follow-up never has one (D-59).
+        request = std::move(request).with_context(std::move(*context));
+    }
     PendingTroubleshooting pending{};
     if (request.left_out() > 0)
     {
         pending.notes.emplace_back("The oldest messages were not sent, to keep the request small.");
     }
-    if (wants_history)
+    if (!history_note.empty())
     {
-        pending.notes.emplace_back(
-            history_ && !history_->stopped() ? "Session history cannot be sent yet: answered without it."
-                                             : "Session history is unavailable: answered without it.");
+        // Counts only: the transcript never holds the context (D-75).
+        pending.notes.push_back(std::move(history_note));
     }
     if (std::expected<void, IoError> hidden = write_screen(typing_.finish() + indicator_.hide()); !hidden)
     {
@@ -1403,7 +1442,8 @@ std::expected<void, IoError> Core::start_troubleshooting(bool wants_history)
 
 void Core::show_new_reply()
 {
-    const std::optional<ShelfView> view = unseen_reply_ ? shelf_view() : std::nullopt;
+    // While the Send step shows the context, the view stays where it was put: on the context.
+    const std::optional<ShelfView> view = unseen_reply_ && !offer_ ? shelf_view() : std::nullopt;
     if (!view)
     {
         return;
@@ -1546,6 +1586,16 @@ std::expected<void, IoError> Core::end_conversation()
 
 std::string Core::draw_thinking(WindowSize size)
 {
+    if (offer_)
+    {
+        const ChoiceLine line = context_choice_line(
+            offer_->choice, offer_->executions, offer_->text.size(), shelf_appearance_.focus == ShelfFocus::Shelf);
+        return thinking_.show(
+            line.text, size,
+            line.selected_end > line.selected_begin
+                ? std::optional(Highlight{.begin = line.selected_begin, .end = line.selected_end})
+                : std::nullopt);
+    }
     if (!choice_)
     {
         return thinking_.show(kThinkingText, size);
@@ -1581,6 +1631,12 @@ std::expected<void, IoError> Core::choice_input(std::string_view bytes)
 std::expected<void, IoError> Core::confirm_choice()
 {
     const ConversationChoice choice = *std::exchange(choice_, std::nullopt);
+    if (choice.wants_history)
+    {
+        // The conversation is not touched yet: Start new is carried out when the request is sent,
+        // so cancelling the context keeps it (D-75).
+        return offer_context(choice.start_new);
+    }
     // Where the request is to be refused anyway, the conversation is left as it is.
     if (choice.start_new && !shelf_unavailable())
     {
@@ -1589,7 +1645,7 @@ std::expected<void, IoError> Core::confirm_choice()
             return ended;
         }
     }
-    return start_troubleshooting(choice.wants_history);
+    return start_troubleshooting();
 }
 
 std::expected<void, IoError> Core::cancel_choice()
@@ -1602,6 +1658,213 @@ std::expected<void, IoError> Core::cancel_choice()
     ask_outcome_ = ask_outcome::Cancelled{};
     record_request_end({.status = RequestEnd::Status::Cancelled});
     return write_screen(thinking_.hide());
+}
+
+namespace
+{
+
+// The user's home directory, which the context shows as `~`. Empty where it is not set.
+std::string home_directory()
+{
+    const char* home = std::getenv("HOME");
+    return home != nullptr ? std::string(home) : std::string();
+}
+
+} // namespace
+
+std::expected<void, IoError> Core::offer_context(bool start_new)
+{
+    // Nothing is sent from here until the user confirms Send. A request that goes on without
+    // history carries out Start new now, as it is being sent.
+    const auto without_history = [this, start_new](std::string note) -> std::expected<void, IoError>
+    {
+        if (start_new && !shelf_unavailable())
+        {
+            if (std::expected<void, IoError> ended = end_conversation(); !ended)
+            {
+                return ended;
+            }
+        }
+        return start_troubleshooting(std::nullopt, std::move(note));
+    };
+    if (shelf_unavailable())
+    {
+        // No viewer, so no history is offered: the request is refused as any troubleshooting one is.
+        return start_troubleshooting();
+    }
+    if (screen_size().columns < kMinContextChoiceColumns)
+    {
+        return refuse_ask("Make the terminal wider to review the session history: nothing was sent.");
+    }
+    if (!history_)
+    {
+        return without_history("Session history is unavailable: answered without it.");
+    }
+    std::optional<PreparedContext> prepared = history_->prepare_context(ask_line_, home_directory());
+    if (!prepared)
+    {
+        return without_history("Session history is unavailable: answered without it.");
+    }
+    if (prepared->text.empty())
+    {
+        return without_history("There is no session history to send: answered without it.");
+    }
+    offer_ = ContextOffer{
+        .start_new = start_new,
+        .opened_shelf = !shelf_->wanted(),
+        .executions = prepared->executions,
+        .text = std::move(prepared->text)};
+    // The viewer opens with Bash keeping the keyboard, showing the context from its first row.
+    ShelfStep step = shelf_->wanted() ? shelf_->refresh(shelf_context()) : shelf_->toggle(shelf_context());
+    if (step.refused)
+    {
+        offer_.reset();
+        return refuse_ask("The session history could not be shown, so it was not sent.");
+    }
+    if (std::expected<void, IoError> opened = apply(std::move(step)); !opened)
+    {
+        return opened;
+    }
+    if (const std::optional<ShelfView> view = shelf_view())
+    {
+        const auto preview = std::ranges::find_if(
+            view->rows,
+            [](const TranscriptRow& row)
+            {
+                return row.exchange == kContextPreviewExchange;
+            });
+        if (preview != view->rows.end())
+        {
+            transcript_scroll_.show_from(view->rows, static_cast<std::size_t>(preview - view->rows.begin()));
+        }
+    }
+    if (std::expected<void, IoError> drawn = apply(shelf_->refresh(shelf_context())); !drawn)
+    {
+        return drawn;
+    }
+    return write_screen(draw_thinking(screen_size()));
+}
+
+std::expected<void, IoError> Core::offer_input(std::string_view bytes)
+{
+    // Escape or the AI shortcut cancels, as for any pending request (ASK-8). Tab moves the
+    // selection and Enter confirms it, each alone in its read: a read that holds anything more,
+    // such as Tab and Enter together, is discarded, so no run of keys can select and confirm
+    // Send at once. Nothing is forwarded to bash or replayed.
+    if (paste_.in_paste())
+    {
+        return {};
+    }
+    if (bytes.ends_with('\x1b') || has_ai_shortcut(bytes))
+    {
+        return cancel_offer();
+    }
+    if (bytes == "\t")
+    {
+        offer_->choice.next();
+        return write_screen(draw_thinking(screen_size()));
+    }
+    if (bytes == "\r" || bytes == "\n")
+    {
+        return confirm_offer();
+    }
+    return {};
+}
+
+std::expected<void, IoError> Core::confirm_offer()
+{
+    switch (offer_->choice.selected)
+    {
+        case ContextChoice::Option::Send:
+            return send_offer();
+        case ContextChoice::Option::Review:
+            // The read-only viewer takes the keys, and shows the context as it will be sent. Opening
+            // it sends nothing: closing it returns to the choice, at Cancel.
+            if (prompt_state_ != readline::PromptState::AtPrompt || !shelf_takes_keys())
+            {
+                return write_screen(kBell);
+            }
+            return focus_shelf();
+        case ContextChoice::Option::Cancel:
+            break;
+    }
+    return cancel_offer();
+}
+
+std::expected<void, IoError> Core::send_offer()
+{
+    ContextOffer offer = std::move(*offer_);
+    offer_.reset();
+    const std::string note = std::format(
+        "Session history sent: {} {}, {}.", offer.executions, offer.executions == 1 ? "command" : "commands",
+        context_size(offer.text.size()));
+    // The text the user saw becomes the context, whole and unchanged. It is refused, not altered, if
+    // it cannot be sent as it is. This is the one place in Ben that approves a context.
+    std::expected<ai::AuthorizedContext, std::string> context =
+        ai::AuthorizedContext::from_approved_text(std::move(offer.text));
+    if (!context)
+    {
+        // Nothing was sent, and the conversation is as it was.
+        if (std::expected<void, IoError> closed = close_viewer_after_offer(offer.opened_shelf); !closed)
+        {
+            return closed;
+        }
+        return refuse_ask("The session history could not be sent: " + context.error());
+    }
+    if (std::expected<void, IoError> closed = close_viewer_after_offer(offer.opened_shelf); !closed)
+    {
+        return closed;
+    }
+    // The conversation ends only now that the request goes (TRB-18, D-71, D-75).
+    if (offer.start_new && !shelf_unavailable())
+    {
+        if (std::expected<void, IoError> ended = end_conversation(); !ended)
+        {
+            return ended;
+        }
+    }
+    return start_troubleshooting(std::move(*context), note);
+}
+
+std::expected<void, IoError> Core::cancel_offer()
+{
+    const ContextOffer offer = *std::exchange(offer_, std::nullopt);
+    // Nothing was sent after the classification, whose worker sent its result last: joining it
+    // waits only for it to return. The conversation, the line and everything else stay.
+    ask_worker_ = std::jthread{};
+    pending_ask_.reset();
+    ask_outcome_ = ask_outcome::Cancelled{};
+    record_request_end({.status = RequestEnd::Status::Cancelled});
+    if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
+    {
+        return hidden;
+    }
+    return close_viewer_after_offer(offer.opened_shelf);
+}
+
+std::expected<void, IoError> Core::close_viewer_after_offer(bool opened_shelf)
+{
+    // Bash has the keyboard again, and the shelf is as it was before the step: closed if it was
+    // opened for it. The conversation in it is kept.
+    shelf_appearance_.focus = ShelfFocus::Bash;
+    if (!shelf_keys_->in_paste())
+    {
+        shelf_keys_->reset();
+    }
+    return apply(opened_shelf && shelf_->wanted() ? shelf_->toggle(shelf_context()) : shelf_->refresh(shelf_context()));
+}
+
+std::expected<void, IoError> Core::close_viewer_of_offer()
+{
+    // The viewer is left, and the choice is as it was first shown: nothing was chosen by reading.
+    shelf_appearance_.focus = ShelfFocus::Bash;
+    shelf_keys_->reset();
+    offer_->choice = ContextChoice{};
+    if (std::expected<void, IoError> refreshed = apply(shelf_->refresh(shelf_context())); !refreshed)
+    {
+        return refreshed;
+    }
+    return write_screen(draw_thinking(screen_size()));
 }
 
 std::expected<void, IoError> Core::clear_request_line()

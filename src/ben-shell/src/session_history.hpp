@@ -20,6 +20,7 @@
 #include "ben/data/database.hpp"
 
 #include "execution_capture.hpp"
+#include "prepared_context.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -85,6 +86,12 @@ public:
     // The session's distinct requests, newest first (AIH-7). Empty once the history has
     // stopped recording.
     [[nodiscard]] std::vector<std::string> recall();
+
+    // The shell context for `request` (S6a, S6b): the session's executions, ranked for the request
+    // and prepared as one text. It only reads (HIST-11); nothing is changed or sent. `home` is
+    // shown as `~`. Nothing once the history has stopped, or when the read fails, which stops it
+    // (HIST-21, TRB-12). An empty `text` in the result means there is nothing to send (TRB-3).
+    [[nodiscard]] std::optional<PreparedContext> prepare_context(std::string_view request, std::string_view home);
 
     // Whether a write has failed, and the history has stopped recording.
     [[nodiscard]] bool stopped() const

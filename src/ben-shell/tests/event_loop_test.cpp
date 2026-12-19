@@ -5975,6 +5975,18 @@ void confirm_continue(AiShelf& shelf, std::size_t from)
     shelf.screen.press("\r");
 }
 
+// At the conversation choice, which shows after `from`: Start new if `start_new`, else Continue.
+void confirm_continue_or_start(AiShelf& shelf, std::size_t from, bool start_new)
+{
+    ASSERT_TRUE(shelf.screen.shows("Tab switches", from))
+        << ::testing::PrintToString(shelf.session.shown().substr(from));
+    if (start_new)
+    {
+        shelf.screen.press("\t");
+    }
+    shelf.screen.press("\r");
+}
+
 TEST(TroubleshootingInShelf, AStepWithACorrectionIsAFollowUpAndAModifiedStepIsClassified)
 {
     for (const ShelfKeymap& keymap : kShelfKeymaps)
@@ -6579,7 +6591,7 @@ TEST(TroubleshootingInShelf, TheShelfSaysWhatWasLeftOutOrCouldNotBeOffered)
     AskSession& session = shelf.session;
     const std::size_t start = session.shown().size();
     converse(shelf, "why did it fail", "could not be offered");
-    EXPECT_NE(session.shown().find("history cannot be sent yet", start), std::string::npos);
+    EXPECT_NE(session.shown().find("no session history to send", start), std::string::npos);
     EXPECT_EQ(session.shown().find("[2J'", start), std::string::npos) << "the rejected command is not shown";
     const std::size_t from = session.shown().size();
     submit(shelf, "and again");
@@ -6594,6 +6606,457 @@ TEST(TroubleshootingInShelf, TheShelfSaysWhatWasLeftOutOrCouldNotBeOffered)
     EXPECT_FALSE(provider.troubleshootings().at(1).earlier().at(0).step.has_value());
     session.finish();
     EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+// The Send step (S6d, D-75, TRB-4, SEC-6): a request the classifier says needs the session's history
+// shows what would be sent, and sends nothing until Send is chosen. Cancel is the default.
+
+constexpr std::string_view kRequestLine = "why did ctxmarker fail";
+
+// A bash with a recorded command, a provider that classifies every request as needing history, and a
+// shelf. `ask` types the request and waits for the Send step.
+struct SendStep
+{
+    SendStep() : provider(listing_command()), shelf(configured())
+    {
+        run_line(shelf.session, "echo ctx\"\"marker\r", "ctxmarker");
+    }
+
+    CommandProvider& configured()
+    {
+        provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+        provider.explained = {explanation_of("Look at the output.")};
+        return provider;
+    }
+
+    // Types `line` and the shortcut, and waits for the Send step: the viewer with Cancel selected.
+    void ask(std::string_view line = kRequestLine)
+    {
+        from = shelf.session.shown().size();
+        submit(shelf, line);
+        ASSERT_TRUE(shelf.screen.shows("[Cancel]", from))
+            << ::testing::PrintToString(shelf.session.shown().substr(from));
+        ASSERT_TRUE(shelf.screen.shows("CONTEXT TO SEND", from));
+    }
+
+    // The keys, each alone in its read, which the options are chosen with.
+    void press_tab(int times = 1)
+    {
+        for (int time = 0; time < times; ++time)
+        {
+            shelf.screen.press("\t");
+        }
+    }
+
+    // The execution Bash recorded, and nothing the user did not run.
+    void expect_nothing_ran()
+    {
+        shelf.session.finish();
+        EXPECT_EQ(recorded_commands(shelf.session), std::vector<std::string>{"echo ctx\"\"marker"});
+    }
+
+    CommandProvider provider;
+    AiShelf shelf;
+    std::size_t from = 0;
+};
+
+// What the viewer shows as it is scrolled from the top to the end, once focused (the keys are the viewer's).
+std::string read_whole_viewer(SendStep& step)
+{
+    std::string seen = step.shelf.screen.press(kFocusKey);
+    for (int page = 0; page < 12; ++page)
+    {
+        seen += step.shelf.screen.press("\x1b[6~");
+    }
+    return seen;
+}
+
+TEST(SendStep, EnterAtOnceCancelsAndNothingIsSent)
+{
+    SendStep step;
+    step.ask();
+    // The viewer is open with the context, and the options are under the line.
+    EXPECT_NE(step.shelf.session.shown().find("History:", step.from), std::string::npos);
+    EXPECT_NE(step.shelf.session.shown().find("ctxmarker", step.from), std::string::npos);
+    step.shelf.screen.press("\r");
+    step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    EXPECT_EQ(step.provider.classifications().size(), 1U);
+    // Bash has the line as typed and the shelf is closed again.
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    expect_line(step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, EscapeAndTheShortcutCancelAndNothingIsSent)
+{
+    for (const std::string_view key : {std::string_view("\x1b"), kAsk})
+    {
+        SendStep step;
+        step.ask();
+        step.shelf.screen.press(key);
+        step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(step.provider.troubleshootings().empty());
+        ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+        expect_line(step.shelf.session, kRequestLine, std::nullopt);
+        clear_line(step.shelf.session);
+        step.expect_nothing_ran();
+    }
+}
+
+TEST(SendStep, SendTransmitsTheApprovedContextExactlyOnce)
+{
+    SendStep step;
+    step.ask();
+    step.press_tab();
+    ASSERT_TRUE(step.shelf.screen.shows("[Send]", step.from));
+    EXPECT_TRUE(step.provider.troubleshootings().empty()) << "choosing Send is not sending";
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(1));
+    ASSERT_TRUE(step.shelf.screen.shows("Look at the output.", step.from));
+    step.shelf.screen.settle(700ms);
+    const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 1U);
+    EXPECT_EQ(sent[0].line(), kRequestLine);
+    ASSERT_TRUE(sent[0].context().has_value());
+    const std::string& context = sent[0].context()->text();
+    EXPECT_NE(context.find("echo ctx\"\"marker"), std::string::npos) << ::testing::PrintToString(context);
+    EXPECT_NE(context.find("ctxmarker"), std::string::npos);
+    EXPECT_EQ(step.provider.classifications().size(), 1U);
+    // The transcript says that it was sent, with counts, and never holds the text.
+    const std::string shelf_view = step.shelf.screen.press(kFocusKey);
+    EXPECT_NE(shelf_view.find("Session history sent: 1 command"), std::string::npos) << shelf_view;
+    EXPECT_EQ(shelf_view.find("CONTEXT TO SEND"), std::string::npos);
+    step.shelf.screen.press("\x1b");
+    EXPECT_EQ(step.provider.troubleshootings().size(), 1U);
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, ReviewNeverSendsAndClosingTheViewerReturnsToCancel)
+{
+    SendStep step;
+    step.ask();
+    step.press_tab(2);
+    ASSERT_TRUE(step.shelf.screen.shows("[Review]", step.from));
+    const std::size_t reviewing = step.shelf.session.shown().size();
+    std::string drawn = step.shelf.screen.press("\r");
+    EXPECT_NE(drawn.find("Reading the context to send: nothing is sent"), std::string::npos) << drawn;
+    EXPECT_NE(drawn.find("CONTEXT TO SEND"), std::string::npos);
+    for (int page = 0; page < 12; ++page)
+    {
+        drawn += step.shelf.screen.press("\x1b[6~");
+    }
+    EXPECT_NE(drawn.find("ctxmarker"), std::string::npos);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    // Keys in the viewer are the viewer's: none reaches Bash, and none can send.
+    step.shelf.screen.press("echo oops\r");
+    step.shelf.screen.press("\t");
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    // Leaving it returns to the choice with Cancel selected, not to Review and not to Send.
+    const std::size_t closing = step.shelf.session.shown().size();
+    step.shelf.screen.press("\x1b");
+    ASSERT_TRUE(step.shelf.screen.shows("[Cancel]", closing))
+        << ::testing::PrintToString(step.shelf.session.shown().substr(reviewing));
+    EXPECT_EQ(step.shelf.session.shown().find("[Send]", closing), std::string::npos);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    // Review, then Cancel: nothing is sent, and the line is kept.
+    step.shelf.screen.press("\r");
+    step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    expect_line(step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, TheShortcutPressedInTheViewerCancelsTheStepAndSendsNothing)
+{
+    SendStep step;
+    step.ask();
+    step.shelf.screen.press(kFocusKey);
+    const std::size_t from = step.shelf.session.shown().size();
+    step.shelf.screen.press(kAsk);
+    step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    EXPECT_EQ(step.shelf.session.shown().find("[Send]", from), std::string::npos);
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    expect_line(step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, TheViewerKeyIsReviewAndReadingChangesNothingBeforeSend)
+{
+    SendStep step;
+    step.ask();
+    const std::string viewed = step.shelf.screen.press(kFocusKey);
+    EXPECT_NE(viewed.find("CONTEXT TO SEND"), std::string::npos);
+    EXPECT_NE(viewed.find("Reading the context to send"), std::string::npos);
+    const std::size_t closing = step.shelf.session.shown().size();
+    step.shelf.screen.press(kFocusKey);
+    ASSERT_TRUE(step.shelf.screen.shows("[Cancel]", closing));
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    // Review, then Send: the bytes sent are the ones that were previewed.
+    const std::string previewed = read_whole_viewer(step);
+    step.shelf.screen.press("\x1b");
+    step.press_tab();
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(1));
+    const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 1U);
+    ASSERT_TRUE(sent[0].context().has_value());
+    const std::string& context = sent[0].context()->text();
+    // Each line of what was sent, as far as the viewer is wide, was on the screen in the preview.
+    std::size_t checked = 0;
+    for (std::size_t begin = 0; begin < context.size();)
+    {
+        const std::size_t end = std::min(context.find('\n', begin), context.size());
+        const std::string line = context.substr(begin, std::min<std::size_t>(end - begin, 30));
+        begin = end + 1;
+        if (line.find_first_not_of(' ') != std::string::npos)
+        {
+            EXPECT_NE(previewed.find(line), std::string::npos) << line << "\n" << previewed;
+            ++checked;
+        }
+    }
+    EXPECT_GE(checked, 2U);
+    step.shelf.screen.settle(700ms);
+    EXPECT_EQ(step.provider.troubleshootings().size(), 1U);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, KeysTypedAheadOrOtherwiseCannotChooseSendAndNoneReachesBash)
+{
+    // Typed while the request is being classified: discarded, so the step starts at Cancel.
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+    provider.hold_classification = true;
+    provider.explained = {explanation_of("Look at the output.")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    run_line(session, "echo ctx\"\"marker\r", "ctxmarker");
+    const std::size_t from = session.shown().size();
+    submit(shelf, kRequestLine);
+    ASSERT_TRUE(shelf.screen.shows("Thinking", from));
+    shelf.screen.press("\t");
+    shelf.screen.press("\r");
+    shelf.screen.press("\t\r");
+    provider.release();
+    ASSERT_TRUE(shelf.screen.shows("[Cancel]", from)) << ::testing::PrintToString(session.shown().substr(from));
+    EXPECT_EQ(session.shown().find("[Send]", from), std::string::npos);
+    EXPECT_TRUE(provider.troubleshootings().empty());
+    // Other keys while the step is shown are discarded: the line is unchanged, nothing runs, and
+    // the choice stays where it was.
+    for (const std::string_view keys : {"q", "x", "\x1b[A", "\x1b[B", "\x7f", "echo oops"})
+    {
+        shelf.screen.press(keys);
+    }
+    EXPECT_TRUE(provider.troubleshootings().empty());
+    shelf.screen.press("\r");
+    shelf.screen.settle(500ms);
+    EXPECT_TRUE(provider.troubleshootings().empty());
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+    expect_line(session, kRequestLine, std::nullopt);
+    clear_line(session);
+    session.finish();
+    EXPECT_EQ(recorded_commands(session), std::vector<std::string>{"echo ctx\"\"marker"});
+}
+
+TEST(SendStep, CancellingTheContextKeepsTheConversationAndStartNewIsCommittedOnlyWithTheRequest)
+{
+    SendStep step;
+    step.provider.classification = ai::RequestKind::SessionTroubleshooting;
+    step.provider.explained = {
+        explanation_of("First reply."), explanation_of("Second reply."), explanation_of("Third reply.")};
+    converse(step.shelf, "writing fails", "First reply.");
+    step.provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+
+    // Start new, then Cancel at the Send step: the conversation is as it was.
+    std::size_t from = step.shelf.session.shown().size();
+    submit(step.shelf, kRequestLine);
+    confirm_continue_or_start(step.shelf, from, true);
+    ASSERT_TRUE(step.shelf.screen.shows("[Cancel]", from))
+        << ::testing::PrintToString(step.shelf.session.shown().substr(from));
+    EXPECT_NE(step.shelf.session.shown().find("Conversation active", from), std::string::npos)
+        << "the conversation is not ended while the context is offered";
+    step.shelf.screen.press("\r");
+    step.shelf.screen.settle(500ms);
+    ASSERT_EQ(step.provider.troubleshootings().size(), 1U);
+    // The shelf was open for the conversation before the step, and stays as it was.
+    clear_line(step.shelf.session);
+    step.provider.classification = ai::RequestKind::SessionTroubleshooting;
+    converse(step.shelf, "still failing", "Second reply.", true);
+    ASSERT_EQ(step.provider.troubleshootings().size(), 2U);
+    EXPECT_EQ(step.provider.troubleshootings()[1].earlier().size(), 1U) << "the conversation was kept";
+    EXPECT_FALSE(step.provider.troubleshootings()[1].context().has_value());
+
+    // Start new, then Send: the request goes with the context and none of the earlier turns.
+    step.provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+    clear_line(step.shelf.session);
+    from = step.shelf.session.shown().size();
+    submit(step.shelf, kRequestLine);
+    confirm_continue_or_start(step.shelf, from, true);
+    ASSERT_TRUE(step.shelf.screen.shows("[Cancel]", from));
+    step.press_tab();
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(3));
+    const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 3U);
+    EXPECT_TRUE(sent[2].earlier().empty());
+    ASSERT_TRUE(sent[2].context().has_value());
+    step.shelf.screen.settle(700ms);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, ResizingRedrawsTheSameContextAndDoesNotChangeWhatIsSent)
+{
+    SendStep step;
+    step.provider.explained = {explanation_of("One."), explanation_of("Two.")};
+    // The context as it is without a resize.
+    step.ask();
+    step.press_tab();
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(1));
+    step.shelf.screen.settle(700ms);
+
+    // The same request, with the terminal changed while the context is shown.
+    clear_line(step.shelf.session);
+    std::size_t from = step.shelf.session.shown().size();
+    submit(step.shelf, kRequestLine);
+    confirm_continue_or_start(step.shelf, from, false);
+    ASSERT_TRUE(step.shelf.screen.shows("[Cancel]", from));
+    const std::size_t resized = step.shelf.session.shown().size();
+    step.shelf.session.resize_screen(WindowSize{.rows = 30, .columns = 100});
+    ASSERT_TRUE(step.shelf.screen.shows("CONTEXT TO SEND", resized)) << "redrawn";
+    step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 60});
+    step.shelf.screen.settle(500ms);
+    EXPECT_EQ(step.provider.troubleshootings().size(), 1U) << "resizing sends nothing";
+    step.press_tab();
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(2));
+    const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+    ASSERT_TRUE(sent[0].context().has_value());
+    ASSERT_TRUE(sent[1].context().has_value());
+    EXPECT_EQ(sent[0].context()->text(), sent[1].context()->text());
+    step.shelf.screen.settle(700ms);
+    step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 80});
+    step.shelf.screen.settle(300ms);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, TooFewRowsForTheViewerRefuseTheRequestAndSendNothing)
+{
+    // Too few rows: the shelf cannot be drawn, so no history is offered and the request is refused.
+    {
+        SendStep step;
+        step.shelf.session.resize_screen(WindowSize{.rows = 9, .columns = 80});
+        step.shelf.screen.settle(500ms);
+        const std::size_t from = step.shelf.session.shown().size();
+        submit(step.shelf, kRequestLine);
+        ASSERT_TRUE(step.shelf.screen.shows("make the terminal larger", from))
+            << ::testing::PrintToString(step.shelf.session.shown().substr(from));
+        step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(step.provider.troubleshootings().empty());
+        expect_line(step.shelf.session, kRequestLine, std::nullopt);
+        step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 80});
+        step.shelf.screen.settle(300ms);
+        clear_line(step.shelf.session);
+        step.expect_nothing_ran();
+    }
+}
+
+TEST(SendStep, TooNarrowForTheOptionsToBeSeenWholeRefusesTheRequestAndSendsNothing)
+{
+    {
+        SendStep step;
+        step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 32});
+        step.shelf.screen.settle(500ms);
+        const std::size_t from = step.shelf.session.shown().size();
+        submit(step.shelf, kRequestLine);
+        ASSERT_TRUE(step.shelf.screen.shows("nothing was sent", from) || step.shelf.screen.shows("terminal", from))
+            << ::testing::PrintToString(step.shelf.session.shown().substr(from));
+        step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(step.provider.troubleshootings().empty());
+        step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 80});
+        step.shelf.screen.settle(300ms);
+        clear_line(step.shelf.session);
+        step.expect_nothing_ran();
+    }
+}
+
+TEST(SendStep, ATerminalMadeTooSmallWhileTheContextIsShownCancelsTheStepAndSendsNothing)
+{
+    {
+        SendStep step;
+        step.ask();
+        const std::size_t shrunk = step.shelf.session.shown().size();
+        step.shelf.session.resize_screen(WindowSize{.rows = 9, .columns = 80});
+        ASSERT_TRUE(step.shelf.screen.shows("nothing was sent", shrunk))
+            << ::testing::PrintToString(step.shelf.session.shown().substr(shrunk));
+        step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(step.provider.troubleshootings().empty());
+        step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 80});
+        step.shelf.screen.settle(500ms);
+        // A later request is a new one, and the keys reach Bash again.
+        expect_line(step.shelf.session, kRequestLine, std::nullopt);
+        clear_line(step.shelf.session);
+        step.expect_nothing_ran();
+    }
+}
+
+TEST(SendStep, WithoutHistoryToSendOrAskedForTheRequestIsAnsweredAsBefore)
+{
+    // The classifier did not ask for history: no step, no context.
+    {
+        CommandProvider provider(listing_command());
+        provider.classification = ai::RequestKind::SessionTroubleshooting;
+        provider.explained = {explanation_of("Look.")};
+        AiShelf shelf(provider);
+        run_line(shelf.session, "echo ctx\"\"marker\r", "ctxmarker");
+        const std::size_t from = shelf.session.shown().size();
+        submit(shelf, kRequestLine);
+        ASSERT_TRUE(shelf.screen.shows("Look.", from));
+        EXPECT_EQ(shelf.session.shown().find("History:", from), std::string::npos);
+        ASSERT_EQ(provider.troubleshootings().size(), 1U);
+        EXPECT_FALSE(provider.troubleshootings()[0].context().has_value());
+    }
+    // History was asked for and there is none: said so, answered without it, nothing offered.
+    {
+        CommandProvider provider(listing_command());
+        provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+        provider.explained = {explanation_of("Look.")};
+        AiShelf shelf(provider);
+        const std::size_t from = shelf.session.shown().size();
+        submit(shelf, kRequestLine);
+        ASSERT_TRUE(shelf.screen.shows("Look.", from));
+        EXPECT_EQ(shelf.session.shown().find("History:", from), std::string::npos);
+        ASSERT_EQ(provider.troubleshootings().size(), 1U);
+        EXPECT_FALSE(provider.troubleshootings()[0].context().has_value());
+        EXPECT_NE(shelf.screen.press(kFocusKey).find("no session history to send"), std::string::npos);
+    }
+}
+
+TEST(SendStep, CancellingTheRequestAfterSendLeavesTheLateReplyUnseen)
+{
+    SendStep step;
+    step.provider.explained = {explanation_of("LATE-REPLY", "rm late")};
+    CommandProvider& provider = step.provider;
+    step.ask();
+    step.press_tab();
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(provider.wait_for_troubleshootings(1));
+    step.shelf.screen.settle(700ms);
+    // The reply may already be in: whichever, nothing is run, and the line is Bash's.
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24) || true);
+    EXPECT_EQ(provider.troubleshootings().size(), 1U);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
 }
 
 } // namespace

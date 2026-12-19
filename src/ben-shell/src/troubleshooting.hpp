@@ -76,7 +76,7 @@ struct ConversationChoice
 {
     // Continue is the default.
     bool start_new = false;
-    // The classification asked for session history, which is not sent yet.
+    // The classification asked for session history: the Send step follows (S6d).
     bool wants_history = false;
 
     void toggle() noexcept
@@ -94,6 +94,46 @@ struct ChoiceLine
 };
 
 [[nodiscard]] ChoiceLine choice_line(const ConversationChoice& choice);
+
+// The Send step (S6d, D-75): after the classifier asked for session history and the context was
+// prepared, the user chooses what happens to it. Nothing is sent until Send is confirmed.
+struct ContextChoice
+{
+    enum class Option
+    {
+        Send,
+        Review,
+        Cancel,
+    };
+
+    // Cancel is the default, so a stray Enter sends nothing (decision 2).
+    Option selected = Option::Cancel;
+
+    // Tab: the options in the order they are drawn, Send, Review, Cancel, and round again.
+    void next() noexcept
+    {
+        selected = selected == Option::Send     ? Option::Review
+                   : selected == Option::Review ? Option::Cancel
+                                                : Option::Send;
+    }
+};
+
+// The narrowest terminal the Send step is drawn on: the options must be seen whole, and the
+// selected one must not be cut. Below it the step is not offered and nothing is sent.
+inline constexpr std::size_t kMinContextChoiceColumns = 40;
+
+// `bytes` for the Send step's line: `512 bytes`, `18 KiB`.
+[[nodiscard]] std::string context_size(std::size_t bytes);
+
+// The line that shows the Send step, with the selected option bracketed, so it shows without
+// colour, and its position. The options come first, so a narrow terminal cuts only the counts and
+// the help. `executions` and `bytes` describe the text to send. While `viewing` the line says
+// that nothing is being sent, as the keys are the viewer's. Plain ASCII.
+[[nodiscard]] ChoiceLine context_choice_line(
+    const ContextChoice& choice,
+    std::size_t executions,
+    std::size_t bytes,
+    bool viewing);
 
 // The troubleshooting session: `none`, or `active` with the answered exchanges of its one
 // conversation (TRB-13, TRB-20). Only `answered` starts one and only `end` ends it, which the

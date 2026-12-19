@@ -108,7 +108,9 @@ add_executable(ben-shell-tests
 )
 # The tests also cover the private parts, such as the message filter.
 target_include_directories(ben-shell-tests PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
-target_compile_definitions(ben-shell-tests PRIVATE BEN_INTEGRATION_SCRIPT_FILE="${BEN_INTEGRATION_SCRIPT_FILE}")
+target_compile_definitions(
+    ben-shell-tests PRIVATE BEN_INTEGRATION_SCRIPT_FILE="${BEN_INTEGRATION_SCRIPT_FILE}"
+    BEN_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_options(ben-shell-tests PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>
 )
