@@ -8,6 +8,7 @@
 #include "integration_script.hpp"
 #include "pty_writer.hpp"
 #include "readline/line_access.hpp"
+#include "review_editor.hpp"
 #include "session_dir.hpp"
 #include "session_token.hpp"
 #include "shell_session.hpp"
@@ -22,6 +23,7 @@
 
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -184,9 +186,13 @@ std::expected<bool, std::string> relay(
     const ChatSettings& settings,
     const ModelEditing& editing,
     EventQueue& events,
-    const std::optional<ShelfAppearance>& shelf)
+    const std::optional<ShelfAppearance>& shelf,
+    const std::filesystem::path& session_directory,
+    const RawModeGuard& raw_mode)
 {
     SessionProvider provider(settings);
+    // Declared before the core and the reader thread, which use it, and so destroyed after both.
+    KeyboardGate keyboard_gate;
     std::expected<PtyWriter, IoError> pty_input = PtyWriter::start(session.master());
     if (!pty_input)
     {
@@ -243,6 +249,22 @@ std::expected<bool, std::string> relay(
                         .rows = settings.shelf_height});
     }
     core.set_conversation_limit(settings.conversation_limit);
+    // Review in the user's editor (S6e): the editor is lent the terminal, and the keyboard reader is held.
+    const auto variable = [](const char* name)
+    {
+        const char* value = std::getenv(name);
+        return std::string_view(value != nullptr ? value : "");
+    };
+    core.set_review_editor(
+        ReviewEditorSetup{
+            .command = choose_editor(variable("VISUAL"), variable("EDITOR"), variable("PATH")),
+            .directory = session_directory,
+            .terminal = EditorTerminal{.input = raw_mode.descriptor(), .output = STDOUT_FILENO, .modes = &raw_mode},
+            .keyboard = &keyboard_gate,
+            .shell_gone = [&session]
+            {
+                return session.has_exited();
+            }});
     const ProviderShutdown provider_shutdown(provider);
 
     std::jthread keyboard;
@@ -250,7 +272,7 @@ std::expected<bool, std::string> relay(
     const ReaderShutdown shutdown(events, *stop);
     try
     {
-        keyboard = start_keyboard_reader(STDIN_FILENO, events, stop->descriptor());
+        keyboard = start_keyboard_reader(STDIN_FILENO, events, stop->descriptor(), &keyboard_gate);
         output = start_output_reader(session.master(), events, stop->descriptor());
     }
     catch (const std::system_error& error)
@@ -364,7 +386,8 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
     std::expected<bool, std::string> at_line_start = relay(
         *session, std::move(*token), *pipe, settings, editing, events,
         shelf ? std::optional(ShelfAppearance{.colors = separator_colors(settings.shelf_focus_color, command)})
-              : std::nullopt);
+              : std::nullopt,
+        session_dir->path(), *raw_mode);
     if (!at_line_start)
     {
         return std::unexpected(at_line_start.error());

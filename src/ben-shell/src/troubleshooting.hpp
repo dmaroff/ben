@@ -128,12 +128,24 @@ inline constexpr std::size_t kMinContextChoiceColumns = 40;
 // The line that shows the Send step, with the selected option bracketed, so it shows without
 // colour, and its position. The options come first, so a narrow terminal cuts only the counts and
 // the help. `executions` and `bytes` describe the text to send. While `viewing` the line says
-// that nothing is being sent, as the keys are the viewer's. Plain ASCII.
+// that nothing is being sent, as the keys are the viewer's. A non-empty `detail` takes the place of
+// the counts, for what the counts no longer say (`context_detail`). Plain ASCII.
 [[nodiscard]] ChoiceLine context_choice_line(
     const ContextChoice& choice,
     std::size_t executions,
     std::size_t bytes,
-    bool viewing);
+    bool viewing,
+    std::string_view detail = {});
+
+// What the Send step's line says in place of the counts after Review (S6e): `notice` while there is
+// one, the reason Review changed nothing; else, for text the user edited, its size and what Ben
+// changed in it, so nothing done to the text is silent; else nothing.
+[[nodiscard]] std::string context_detail(
+    std::string_view notice,
+    bool edited,
+    std::size_t bytes,
+    std::size_t redactions,
+    std::size_t removed_characters);
 
 // The troubleshooting session: `none`, or `active` with the answered exchanges of its one
 // conversation (TRB-13, TRB-20). Only `answered` starts one and only `end` ends it, which the

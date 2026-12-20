@@ -55,9 +55,21 @@ public:
     RawModeGuard& operator=(RawModeGuard&&) = delete;
     ~RawModeGuard();
 
+    // The settings the terminal had before raw mode, put back while a program that expects an
+    // ordinary terminal, such as an editor, runs on it. `use_raw` puts raw mode back. Both wait
+    // for the output already written to be sent, and ignore failure: the terminal may be gone.
+    void use_original() const noexcept;
+    void use_raw() const noexcept;
+
+    // The terminal's descriptor.
+    [[nodiscard]] int descriptor() const noexcept
+    {
+        return descriptor_;
+    }
+
 private:
-    RawModeGuard(FileDescriptor owned, int descriptor, const termios& original)
-        : owned_(std::move(owned)), descriptor_(descriptor), original_(original)
+    RawModeGuard(FileDescriptor owned, int descriptor, const termios& original, const termios& raw)
+        : owned_(std::move(owned)), descriptor_(descriptor), original_(original), raw_(raw)
     {
     }
 
@@ -66,6 +78,7 @@ private:
     // The terminal whose settings are restored; -1 once moved from.
     int descriptor_ = -1;
     termios original_{};
+    termios raw_{};
 };
 
 } // namespace ben::shell

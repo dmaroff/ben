@@ -5,6 +5,7 @@ add_library(ben-shell STATIC
     src/chat_settings.cpp
     src/context_selection.cpp
     src/prepared_context.cpp
+    src/review_editor.cpp
     src/sensitive_data.cpp
     src/command_line.cpp
     src/utf8.cpp
@@ -73,6 +74,7 @@ add_executable(ben-shell-tests
     tests/chat_settings_test.cpp
     tests/context_selection_test.cpp
     tests/prepared_context_test.cpp
+    tests/review_editor_test.cpp
     tests/sensitive_data_test.cpp
     tests/command_line_test.cpp
     tests/bash_version_test.cpp

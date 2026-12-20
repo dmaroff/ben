@@ -192,6 +192,23 @@ TEST(ContextChoiceStep, WhileTheViewerIsReadNothingIsSelectedAndItSaysNothingIsS
     EXPECT_NE(line.text.find("nothing is sent"), std::string::npos);
 }
 
+TEST(ContextChoiceStep, AfterReviewTheLineSaysWhatBenChangedInTheEditedTextAndKeepsTheOptionsFirst)
+{
+    using ben::shell::context_detail;
+    EXPECT_EQ(context_detail("", false, 900, 0, 0), "") << "the original text has the counts of its commands";
+    EXPECT_EQ(context_detail("", true, 900, 0, 0), "edited, 900 bytes");
+    EXPECT_EQ(context_detail("", true, 2048, 2, 5), "edited; 2 secrets hidden; 5 chars removed");
+    EXPECT_EQ(context_detail("", true, 2048, 1, 0), "edited; 1 secret hidden");
+    EXPECT_EQ(
+        context_detail("Editor failed (status 1): not used", true, 2048, 1, 1), "Editor failed (status 1): not used")
+        << "a notice comes before everything";
+    const ben::shell::ChoiceLine line =
+        context_choice_line({.selected = Option::Cancel}, 3, 900, false, "edited, 900 bytes");
+    EXPECT_TRUE(line.text.starts_with("History:  Send    Review   [Cancel]   edited, 900 bytes   Tab switches"));
+    EXPECT_EQ(line.text.find("3 commands"), std::string::npos);
+    EXPECT_EQ(line.text.substr(line.selected_begin, line.selected_end - line.selected_begin), "[Cancel]");
+}
+
 // The one place that approves a context (D-75): checked on the sources, so that a second one,
 // which would bypass the Send step, cannot be added without this test being changed with it.
 TEST(ContextChoiceStep, OnlyTheSendStepMakesAnAuthorizedContextInProduction)

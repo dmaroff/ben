@@ -3252,7 +3252,8 @@ public:
         bool shelf = false,
         const ShelfOptions& shelf_options = kTenRowShelf,
         const Transcript& conversation = sample_conversation(),
-        std::size_t conversation_limit = kDefaultConversationLimit)
+        std::size_t conversation_limit = kDefaultConversationLimit,
+        const std::optional<std::string>& editor = std::nullopt)
         : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(support::make_home(dir_, bashrc))
     {
         enlarge(screen_);
@@ -3276,11 +3277,21 @@ public:
         output_ = start_output_reader(session_->master(), events_, stop_.descriptor());
         core_ = std::jthread(
             [this, &provider, shortcut, history, history_fails, shelf, shelf_options, conversation, conversation_limit,
-             token = std::move(token), pty = PtyWriter::start(session_->master()).value()]() mutable
+             editor, token = std::move(token), pty = PtyWriter::start(session_->master()).value()]() mutable
             {
                 {
                     Core core(std::move(pty), screen_.write_end.get(), std::move(token), readline::LineAccess(fifo_));
                     core.set_assistant(Assistant{.provider = &provider, .replies = events_});
+                    if (editor)
+                    {
+                        core.set_review_editor(
+                            ReviewEditorSetup{
+                                .command = *editor,
+                                .directory = dir_.path(),
+                                .terminal = EditorTerminal{.input = editor_null_.get(), .output = editor_null_.get()},
+                                .keyboard = &keyboard_gate_,
+                                .shell_gone = {}});
+                    }
                     SessionHistory requests = SessionHistory::open().value();
                     for (const std::string& request : history)
                     {
@@ -3340,7 +3351,13 @@ public:
 
     void type(std::string_view keys)
     {
-        ASSERT_TRUE(events_.push(event::Input{.bytes = std::string(keys)}));
+        ASSERT_TRUE(events_.push(event::Input{.bytes = std::string(keys), .epoch = keyboard_gate_.epoch()}));
+    }
+
+    // The session's directory, where the editor's directories are made.
+    [[nodiscard]] const std::filesystem::path& directory() const
+    {
+        return dir_.path();
     }
 
     // Waits until `text` appears on the screen after everything shown before `from`.
@@ -3440,6 +3457,9 @@ private:
     Pipe screen_ = make_pipe();
     EventQueue events_{kEventCapacity};
     StopSignal stop_ = StopSignal::create().value();
+    // What the editor of a Review is given as its terminal, and the gate the core holds the keyboard with.
+    FileDescriptor editor_null_{::open("/dev/null", O_RDWR | O_CLOEXEC)};
+    KeyboardGate keyboard_gate_;
     std::string shown_;
     std::optional<std::expected<void, IoError>> result_;
     std::optional<AskOutcome> ask_outcome_;
@@ -5422,7 +5442,8 @@ struct AiShelf
         const CommandProvider& provider,
         const std::string& bashrc = "PS1='$ '\n",
         const Transcript& conversation = Transcript{},
-        std::size_t conversation_limit = kDefaultConversationLimit)
+        std::size_t conversation_limit = kDefaultConversationLimit,
+        const std::optional<std::string>& editor = std::nullopt)
         : session(
               provider,
               with_line_report(bashrc),
@@ -5432,7 +5453,8 @@ struct AiShelf
               true,
               kTenRowShelf,
               conversation,
-              conversation_limit),
+              conversation_limit,
+              editor),
           screen{session}
     {
         answer_probe(session);
@@ -6617,7 +6639,10 @@ constexpr std::string_view kRequestLine = "why did ctxmarker fail";
 // shelf. `ask` types the request and waits for the Send step.
 struct SendStep
 {
-    SendStep() : provider(listing_command()), shelf(configured())
+    // `editor`: the command Review runs, if the test uses one.
+    explicit SendStep(const std::optional<std::string>& editor = std::nullopt)
+        : provider(listing_command()),
+          shelf(configured(), "PS1='$ '\n", Transcript{}, kDefaultConversationLimit, editor)
     {
         run_line(shelf.session, "echo ctx\"\"marker\r", "ctxmarker");
     }
@@ -6735,14 +6760,12 @@ TEST(SendStep, SendTransmitsTheApprovedContextExactlyOnce)
     step.expect_nothing_ran();
 }
 
-TEST(SendStep, ReviewNeverSendsAndClosingTheViewerReturnsToCancel)
+TEST(SendStep, TheViewerKeyNeverSendsAndClosingTheViewerReturnsToCancel)
 {
     SendStep step;
     step.ask();
-    step.press_tab(2);
-    ASSERT_TRUE(step.shelf.screen.shows("[Review]", step.from));
     const std::size_t reviewing = step.shelf.session.shown().size();
-    std::string drawn = step.shelf.screen.press("\r");
+    std::string drawn = step.shelf.screen.press(kFocusKey);
     EXPECT_NE(drawn.find("Reading the context to send: nothing is sent"), std::string::npos) << drawn;
     EXPECT_NE(drawn.find("CONTEXT TO SEND"), std::string::npos);
     for (int page = 0; page < 12; ++page)
@@ -6788,7 +6811,7 @@ TEST(SendStep, TheShortcutPressedInTheViewerCancelsTheStepAndSendsNothing)
     step.expect_nothing_ran();
 }
 
-TEST(SendStep, TheViewerKeyIsReviewAndReadingChangesNothingBeforeSend)
+TEST(SendStep, ReadingInTheViewerChangesNothingBeforeSend)
 {
     SendStep step;
     step.ask();
@@ -7057,6 +7080,463 @@ TEST(SendStep, CancellingTheRequestAfterSendLeavesTheLateReplyUnseen)
     EXPECT_EQ(provider.troubleshootings().size(), 1U);
     clear_line(step.shelf.session);
     step.expect_nothing_ran();
+}
+
+// ---- Review in the user's editor (S6e). The editors are scripts: `$0` is the script, and the files it
+// writes beside itself are what the test reads. ----
+
+constexpr std::string_view kKeepOriginal = "d=$(dirname \"$0\")\ncp \"$1\" \"$d/original\"\n";
+constexpr std::string_view kNote = "\nnote-from-the-user reviewmarker\n";
+
+struct ReviewStep
+{
+    explicit ReviewStep(const std::string& body)
+        : scripts(SessionDir::create().value()),
+          step("sh " + scripts.create_private_file("editor.sh", std::string(kKeepOriginal) + body).value().string())
+    {
+    }
+
+    // The text the editor was given, which is what the Send step showed.
+    [[nodiscard]] std::string original() const
+    {
+        return support::read_file(scripts.path() / "original");
+    }
+
+    [[nodiscard]] std::string recorded(const std::string& name) const
+    {
+        return support::read_file(scripts.path() / name);
+    }
+
+    // The editor's own directories still in the session's directory.
+    [[nodiscard]] std::vector<std::string> review_directories() const
+    {
+        std::vector<std::string> found;
+        for (const std::filesystem::directory_entry& entry :
+             std::filesystem::directory_iterator(step.shelf.session.directory()))
+        {
+            if (entry.path().filename().string().starts_with("review-"))
+            {
+                found.push_back(entry.path().filename().string());
+            }
+        }
+        return found;
+    }
+
+    // Chooses Review and confirms it, and waits for what it ends with: `text` shown after it began.
+    bool review_until(std::string_view text)
+    {
+        step.press_tab(2);
+        EXPECT_TRUE(step.shelf.screen.shows("[Review]", step.from));
+        began = step.shelf.session.shown().size();
+        step.shelf.session.type("\r");
+        return step.shelf.screen.shows(text, began);
+    }
+
+    // Back at the choice with Cancel selected, nothing sent.
+    bool review_returns()
+    {
+        return review_until("[Cancel]");
+    }
+
+    // Sends what is shown: Send, then Enter.
+    void send()
+    {
+        step.press_tab();
+        step.shelf.screen.press("\r");
+        ASSERT_TRUE(step.provider.wait_for_troubleshootings(1));
+    }
+
+    [[nodiscard]] std::string sent_context()
+    {
+        const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+        EXPECT_EQ(sent.size(), 1U);
+        EXPECT_TRUE(!sent.empty() && sent[0].context().has_value());
+        return sent.empty() || !sent[0].context() ? std::string{} : sent[0].context()->text();
+    }
+
+    SessionDir scripts;
+    SendStep step;
+    std::size_t began = 0;
+};
+
+constexpr std::string_view kAppend = "printf '\\nnote-from-the-user reviewmarker\\n' >> \"$1\"\n";
+
+TEST(ReviewEditor, EditThenReturnThenAnExplicitSendTransmitsExactlyTheEditedText)
+{
+    ReviewStep review{std::string(kAppend)};
+    review.step.ask();
+    ASSERT_TRUE(review.review_until("edited,")) << review.step.shelf.session.shown();
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    // The editor has ended, and nothing was sent: saving and closing never send.
+    review.step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    // The viewer shows the text that will be sent, the user's note included.
+    const std::string viewed = read_whole_viewer(review.step);
+    EXPECT_NE(viewed.find("reviewmarker"), std::string::npos) << viewed;
+    review.step.shelf.screen.press("\x1b");
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    // Only now, and only by choosing Send and confirming it.
+    review.send();
+    review.step.shelf.screen.settle(700ms);
+    EXPECT_EQ(review.sent_context(), review.original() + std::string(kNote)) << "the bytes saved are the bytes sent";
+    EXPECT_EQ(review.step.provider.troubleshootings().size(), 1U);
+    const std::string transcript = review.step.shelf.screen.press(kFocusKey);
+    EXPECT_NE(transcript.find("Session history sent (edited)"), std::string::npos) << transcript;
+    EXPECT_EQ(transcript.find("reviewmarker"), std::string::npos) << "the text is never kept in the transcript";
+    review.step.shelf.screen.press("\x1b");
+    ASSERT_TRUE(wait_for_pty_rows(review.step.shelf.session, 24));
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+    EXPECT_TRUE(review.review_directories().empty());
+}
+
+TEST(ReviewEditor, EditThenReturnThenCancelSendsNothingAndKeepsTheLine)
+{
+    ReviewStep review{std::string(kAppend)};
+    review.step.ask();
+    ASSERT_TRUE(review.review_returns());
+    review.step.shelf.screen.press("\r");
+    review.step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    ASSERT_TRUE(wait_for_pty_rows(review.step.shelf.session, 24));
+    expect_line(review.step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+    EXPECT_TRUE(review.review_directories().empty());
+}
+
+TEST(ReviewEditor, EscapeAndTheShortcutStillCancelAfterAnEdit)
+{
+    for (const std::string_view key : {std::string_view("\x1b"), kAsk})
+    {
+        ReviewStep review{std::string(kAppend)};
+        review.step.ask();
+        ASSERT_TRUE(review.review_returns());
+        review.step.shelf.screen.press(key);
+        review.step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+        ASSERT_TRUE(wait_for_pty_rows(review.step.shelf.session, 24));
+        clear_line(review.step.shelf.session);
+        review.step.expect_nothing_ran();
+    }
+}
+
+TEST(ReviewEditor, ReviewWithoutChangesChangesNothingAndTheSameTextIsSentOnSend)
+{
+    ReviewStep review{""};
+    review.step.ask();
+    ASSERT_TRUE(review.review_until("No changes saved")) << review.step.shelf.session.shown();
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    // Not marked as edited: it is still the history as it was prepared.
+    EXPECT_EQ(review.step.shelf.session.shown().find("edited,", review.began), std::string::npos);
+    review.send();
+    EXPECT_EQ(review.sent_context(), review.original());
+    EXPECT_FALSE(review.original().empty());
+    review.step.shelf.screen.settle(700ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, AFailingEditorLeavesTheTextAsItWasAndNothingIsSent)
+{
+    // A failure, an editor ended by a signal and one that is not there: none counts as saved, even though
+    // each wrote its changes first.
+    for (const std::string& body :
+         {std::string(kAppend) + "exit 3\n", std::string(kAppend) + "kill -TERM $$\nsleep 5\n",
+          std::string(kAppend) + "exit 127\n"})
+    {
+        SCOPED_TRACE(body);
+        ReviewStep review{body};
+        review.step.ask();
+        ASSERT_TRUE(review.review_until("not used")) << review.step.shelf.session.shown();
+        ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+        EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+        EXPECT_EQ(review.step.shelf.session.shown().find("edited,", review.began), std::string::npos);
+        EXPECT_TRUE(review.review_directories().empty());
+        // The step is intact: Send transmits the text as it was prepared.
+        review.send();
+        EXPECT_EQ(review.sent_context(), review.original());
+        review.step.shelf.screen.settle(700ms);
+        clear_line(review.step.shelf.session);
+        review.step.expect_nothing_ran();
+    }
+}
+
+TEST(ReviewEditor, AnEditedFileThatCannotBeUsedFailsClosed)
+{
+    struct Case
+    {
+        std::string body;
+        std::string said;
+    };
+    const Case cases[] = {
+        {"printf 'bad \\377\\376 bytes' > \"$1\"\n", "not valid UTF-8"},
+        {"head -c 70000 /dev/zero | tr '\\0' a > \"$1\"\n", "over 64 KiB"},
+        {": > \"$1\"\n", "is empty"},
+        {"printf ' \\n \\n' > \"$1\"\n", "is empty"},
+    };
+    for (const Case& test : cases)
+    {
+        SCOPED_TRACE(test.said);
+        ReviewStep review{test.body};
+        review.step.ask();
+        ASSERT_TRUE(review.review_until(test.said)) << review.step.shelf.session.shown();
+        EXPECT_TRUE(review.step.shelf.screen.shows("not used", review.began));
+        EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+        // Nothing of the rejected file is on the screen or in the step.
+        EXPECT_EQ(review.step.shelf.session.shown().find("aaaaaaaa", review.began), std::string::npos);
+        review.send();
+        EXPECT_EQ(review.sent_context(), review.original()) << "the text is as it was";
+        review.step.shelf.screen.settle(500ms);
+        clear_line(review.step.shelf.session);
+        review.step.expect_nothing_ran();
+    }
+}
+
+TEST(ReviewEditor, ASecretTheUserTypedIsHiddenBeforeThePreviewAndNeverSent)
+{
+    const std::string token = "ghp_" + std::string(36, 'a');
+    ReviewStep review{"printf '\\nmy token is " + token + "\\nSTRIPE_SECRET=abc123def456\\n' >> \"$1\"\n"};
+    review.step.ask();
+    ASSERT_TRUE(review.review_until("hidden")) << review.step.shelf.session.shown();
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    const std::string viewed = read_whole_viewer(review.step);
+    EXPECT_EQ(viewed.find(token), std::string::npos) << "the preview never shows it";
+    EXPECT_EQ(viewed.find("abc123def456"), std::string::npos);
+    EXPECT_NE(viewed.find("[redacted:"), std::string::npos) << viewed;
+    review.step.shelf.screen.press("\x1b");
+    review.send();
+    const std::string sent = review.sent_context();
+    EXPECT_EQ(sent.find(token), std::string::npos);
+    EXPECT_EQ(sent.find("abc123def456"), std::string::npos);
+    EXPECT_NE(sent.find("my token is [redacted:"), std::string::npos) << sent;
+    review.step.shelf.screen.settle(700ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, ControlCharactersAreRemovedAndSaidSoNotRemovedSilently)
+{
+    ReviewStep review{"printf '\\nred \\033[31mtext\\033[0m \\007bell\\n' >> \"$1\"\n"};
+    review.step.ask();
+    ASSERT_TRUE(review.review_until("chars removed")) << review.step.shelf.session.shown();
+    review.send();
+    const std::string sent = review.sent_context();
+    EXPECT_EQ(sent.find('\x1b'), std::string::npos);
+    EXPECT_EQ(sent.find('\a'), std::string::npos);
+    EXPECT_NE(sent.find("red [31mtext[0m bell"), std::string::npos) << sent;
+    review.step.shelf.screen.settle(700ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, TheFileIsPrivateAndEverythingTheEditorLeftIsRemoved)
+{
+    ReviewStep review{"stat -c %a \"$1\" > \"$d/file-mode\"\nstat -c %a \"$(dirname \"$1\")\" > \"$d/directory-mode\"\n"
+                      "dirname \"$1\" > \"$d/directory\"\ntouch \"$(dirname \"$1\")/.context.txt.swp\" \"$(dirname "
+                      "\"$1\")/context.txt~\"\n"};
+    review.step.ask();
+    ASSERT_TRUE(review.review_until("No changes saved"));
+    EXPECT_EQ(review.recorded("file-mode"), "600\n");
+    EXPECT_EQ(review.recorded("directory-mode"), "700\n");
+    std::string directory = review.recorded("directory");
+    ASSERT_FALSE(directory.empty());
+    directory.pop_back();
+    EXPECT_TRUE(directory.starts_with(review.step.shelf.session.directory().string() + "/review-")) << directory;
+    EXPECT_FALSE(std::filesystem::exists(directory)) << "swap and backup files went with it";
+    EXPECT_TRUE(review.review_directories().empty());
+    review.step.shelf.screen.press("\x1b");
+    review.step.shelf.screen.settle(300ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, KeysTypedWhileTheEditorRanAreDroppedAndCannotChooseSend)
+{
+    // The editor takes half a second. A Tab and an Enter, each alone in its read, are typed meanwhile and are
+    // waiting when it ends: they would choose Send and confirm it if they were taken.
+    ReviewStep review{"sleep 0.6\n"};
+    review.step.ask();
+    review.step.press_tab(2);
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Review]", review.step.from));
+    review.began = review.step.shelf.session.shown().size();
+    review.step.shelf.session.type("\r");
+    review.step.shelf.screen.settle(250ms);
+    review.step.shelf.session.type("\t");
+    review.step.shelf.session.type("\r");
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    review.step.shelf.screen.settle(1000ms);
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty()) << "stale keys cannot send";
+    // The step is alive, at Cancel, and answers a key typed now.
+    EXPECT_EQ(review.step.shelf.session.shown().find("[Send]", review.began), std::string::npos);
+    review.step.shelf.screen.press("\t");
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Send]", review.began));
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    review.step.shelf.screen.press("\x1b");
+    review.step.shelf.screen.settle(500ms);
+    ASSERT_TRUE(wait_for_pty_rows(review.step.shelf.session, 24));
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, AResizeWhileTheEditorRunsIsFollowedWhenItReturns)
+{
+    ReviewStep review{"sleep 0.8\n"};
+    review.step.ask();
+    review.step.press_tab(2);
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Review]", review.step.from));
+    review.began = review.step.shelf.session.shown().size();
+    review.step.shelf.session.type("\r");
+    review.step.shelf.screen.settle(300ms);
+    review.step.shelf.session.resize_screen(WindowSize{.rows = 30, .columns = 100});
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began)) << review.step.shelf.session.shown();
+    review.step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    // The viewer and the line are drawn for the new size: cancelling gives Bash all thirty rows.
+    review.step.shelf.screen.press("\x1b");
+    ASSERT_TRUE(wait_for_pty_rows(review.step.shelf.session, 30));
+    review.step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 80});
+    review.step.shelf.screen.settle(300ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, TheEditorGetsTheScreenToItselfAndBenGivesItBackInOrder)
+{
+    ReviewStep review{std::string(kAppend)};
+    review.step.ask();
+    ASSERT_TRUE(review.review_returns());
+    const std::string shown = review.step.shelf.session.shown();
+    const std::size_t entered = shown.find("\x1b[?1049h", review.began);
+    const std::size_t left = shown.find("\x1b[?1049l", review.began);
+    ASSERT_NE(entered, std::string::npos);
+    ASSERT_NE(left, std::string::npos);
+    EXPECT_LT(entered, left) << "the alternate screen is entered before the editor and left after it";
+    EXPECT_NE(shown.find("\x1b[r", entered), std::string::npos) << "the shelf's scrolling region is released";
+    EXPECT_NE(shown.find("[Cancel]", left), std::string::npos) << "the choice is drawn again after";
+    review.step.shelf.screen.press("\x1b");
+    review.step.shelf.screen.settle(300ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, ReviewTwiceEditsTheTextAlreadyEditedAndSendsTheLastOne)
+{
+    ReviewStep review{std::string(kAppend)};
+    review.step.ask();
+    ASSERT_TRUE(review.review_returns());
+    review.step.shelf.screen.settle(300ms);
+    const std::size_t again = review.step.shelf.session.shown().size();
+    review.step.press_tab(2);
+    review.began = again;
+    review.step.shelf.session.type("\r");
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    review.step.shelf.screen.settle(500ms);
+    review.send();
+    // The second editor was given the first one's result and appended again.
+    EXPECT_EQ(review.sent_context(), review.recorded("original") + std::string(kNote));
+    const std::string sent = review.sent_context();
+    EXPECT_NE(sent.find("reviewmarker"), sent.rfind("reviewmarker")) << "both runs' notes are in it";
+    review.step.shelf.screen.settle(700ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, WithoutAnEditorReviewSaysSoAndNothingIsSent)
+{
+    SendStep step;
+    step.ask();
+    step.press_tab(2);
+    const std::size_t from = step.shelf.session.shown().size();
+    step.shelf.session.type("\r");
+    ASSERT_TRUE(step.shelf.screen.shows("needs an editor", from)) << step.shelf.session.shown();
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    // Cancel is selected, and the step goes on.
+    step.shelf.screen.press("\x1b");
+    step.shelf.screen.settle(300ms);
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, ReviewThroughTheViewerKeyIsStillReadOnlyAndTheEditorIsNotStarted)
+{
+    ReviewStep review{std::string(kAppend)};
+    review.step.ask();
+    review.step.shelf.screen.press(kFocusKey);
+    review.step.shelf.screen.press("\x1b");
+    review.step.shelf.screen.settle(300ms);
+    EXPECT_FALSE(std::filesystem::exists(review.scripts.path() / "original")) << "the editor never ran";
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    review.step.shelf.screen.press("\x1b");
+    review.step.shelf.screen.settle(300ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+// ---- The keyboard gate: while an editor owns the terminal, Ben's reader must not read it. ----
+
+TEST(KeyboardGate, APausedReaderLeavesTheKeysForTheEditorAndWhatItReadBeforeIsStale)
+{
+    Pipe keys = make_pipe();
+    EventQueue events(kEventCapacity);
+    const StopSignal stop = StopSignal::create().value();
+    KeyboardGate gate;
+    std::jthread reader = start_keyboard_reader(keys.read_end.get(), events, stop.descriptor(), &gate);
+    const auto next = [&events]() -> std::optional<event::Input>
+    {
+        Event event;
+        if (events.pop(event, std::chrono::steady_clock::now() + 300ms) != PopStatus::Value)
+        {
+            return std::nullopt;
+        }
+        return std::get<event::Input>(event);
+    };
+
+    ASSERT_EQ(::write(keys.write_end.get(), "a", 1), 1);
+    const std::optional<event::Input> before = next();
+    ASSERT_TRUE(before.has_value());
+    EXPECT_EQ(before->bytes, "a");
+    EXPECT_EQ(before->epoch, 0U);
+
+    // Paused: the key typed now is the editor's. The reader does not take it, however long it is there.
+    gate.pause();
+    ASSERT_EQ(::write(keys.write_end.get(), "b", 1), 1);
+    EXPECT_FALSE(next().has_value()) << "the reader read a key while paused";
+    char editor_read = 0;
+    ASSERT_EQ(::read(keys.read_end.get(), &editor_read, 1), 1) << "the key is still there for the editor";
+    EXPECT_EQ(editor_read, 'b');
+
+    gate.resume();
+    EXPECT_EQ(gate.epoch(), 1U) << "keys read before are stale from here";
+    ASSERT_EQ(::write(keys.write_end.get(), "c", 1), 1);
+    const std::optional<event::Input> after = next();
+    ASSERT_TRUE(after.has_value());
+    EXPECT_EQ(after->bytes, "c");
+    EXPECT_EQ(after->epoch, gate.epoch());
+
+    events.close();
+    stop.raise();
+}
+
+TEST(KeyboardGate, AReaderWaitingOutAPauseStopsWhenAskedTo)
+{
+    Pipe keys = make_pipe();
+    EventQueue events(kEventCapacity);
+    const StopSignal stop = StopSignal::create().value();
+    KeyboardGate gate;
+    std::jthread reader = start_keyboard_reader(keys.read_end.get(), events, stop.descriptor(), &gate);
+    gate.pause();
+    // A key wakes the reader, which then waits for the end of the pause.
+    ASSERT_EQ(::write(keys.write_end.get(), "x", 1), 1);
+    std::this_thread::sleep_for(100ms);
+    const auto started = std::chrono::steady_clock::now();
+    events.close();
+    stop.raise();
+    reader.join();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 2s);
 }
 
 } // namespace

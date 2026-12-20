@@ -55,7 +55,44 @@ std::string context_size(std::size_t bytes)
     return bytes < kKiB ? std::format("{} bytes", bytes) : std::format("{} KiB", (bytes + kKiB - 1) / kKiB);
 }
 
-ChoiceLine context_choice_line(const ContextChoice& choice, std::size_t executions, std::size_t bytes, bool viewing)
+std::string context_detail(
+    std::string_view notice,
+    bool edited,
+    std::size_t bytes,
+    std::size_t redactions,
+    std::size_t removed_characters)
+{
+    if (!notice.empty())
+    {
+        return std::string(notice);
+    }
+    if (!edited)
+    {
+        return {};
+    }
+    if (redactions == 0 && removed_characters == 0)
+    {
+        return "edited, " + context_size(bytes);
+    }
+    // What Ben changed in what the user wrote, in few words: the line is not wide.
+    std::string detail = "edited";
+    if (redactions > 0)
+    {
+        detail += std::format("; {} {} hidden", redactions, redactions == 1 ? "secret" : "secrets");
+    }
+    if (removed_characters > 0)
+    {
+        detail += std::format("; {} chars removed", removed_characters);
+    }
+    return detail;
+}
+
+ChoiceLine context_choice_line(
+    const ContextChoice& choice,
+    std::size_t executions,
+    std::size_t bytes,
+    bool viewing,
+    std::string_view detail)
 {
     if (viewing)
     {
@@ -83,6 +120,11 @@ ChoiceLine context_choice_line(const ContextChoice& choice, std::size_t executio
     add(Option::Send, "Send", false);
     add(Option::Review, "Review", false);
     add(Option::Cancel, "Cancel", true);
+    if (!detail.empty())
+    {
+        line.text += std::format("   {}   Tab switches, Enter confirms, Esc cancels", detail);
+        return line;
+    }
     line.text += std::format(
         "   {} {}, {}   Tab switches, Enter confirms, Esc cancels", executions,
         executions == 1 ? "command" : "commands", context_size(bytes));
