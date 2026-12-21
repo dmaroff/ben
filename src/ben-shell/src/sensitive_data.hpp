@@ -1,4 +1,4 @@
-// Best-effort detection of secrets in text that may leave Ben (S6b; D-75 proposal, SEC-10).
+// Best-effort detection of secrets in text that may leave Ben (S6b; D-75, SEC-10, SEC-15).
 // Private to ben-shell.
 //
 // This is a second defence behind the user's own review, never a guarantee of confidentiality:
@@ -64,8 +64,8 @@ struct Redaction
 
 [[nodiscard]] Redaction redact_sensitive(std::string_view text);
 
-// How many values `redact_sensitive` would replace in `text`, which is not changed. For text the
-// user edited, which Ben reports on but does not alter.
+// How many values `redact_sensitive` would replace in `text`, which is not changed. `prepare_context`
+// uses it as a last check that nothing recognizable is left in the text, and sends nothing if there is.
 [[nodiscard]] std::size_t count_sensitive(std::string_view text);
 
 // Whether `command` reads or prints a known store of secrets: key and credential files, the
