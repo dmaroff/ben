@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pty.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -264,6 +265,44 @@ public:
         ASSERT_EQ(::kill(child_, signal), 0);
     }
 
+    // Holds the child still, so that it reads nothing until `resume`. Returns once it is stopped.
+    void stop_child()
+    {
+        ASSERT_EQ(::kill(child_, SIGSTOP), 0);
+        int status = 0;
+        ASSERT_EQ(::waitpid(child_, &status, WUNTRACED), child_);
+        ASSERT_TRUE(WIFSTOPPED(status));
+    }
+
+    void resume_child() const
+    {
+        ASSERT_EQ(::kill(child_, SIGCONT), 0);
+    }
+
+    // Waits until the terminal holds exactly `count` typed bytes that the child has not read. A
+    // write to the terminal reaches its line discipline later, on a worker of the kernel; the
+    // line discipline applies the echo setting when it processes a byte, not when it is written.
+    // This count, read on the terminal's other end, is the observable fact that it has.
+    void wait_for_unread(int count)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + kTimeout;
+        const int terminal = ::open(::ptsname(master_), O_RDWR | O_NOCTTY | O_CLOEXEC);
+        ASSERT_GE(terminal, 0);
+        int unread = -1;
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            ASSERT_EQ(::ioctl(terminal, FIONREAD, &unread), 0);
+            if (unread == count)
+            {
+                ::close(terminal);
+                return;
+            }
+            read_output(1ms);
+        }
+        ::close(terminal);
+        FAIL() << "the terminal held " << unread << " unread bytes, not " << count;
+    }
+
     // Waits until the prompt is shown and echo is off, so input is hidden from here on and
     // the cancelling signals are handled.
     void wait_until_hidden()
@@ -389,21 +428,50 @@ TEST(SecretPromptTerminal, CtrlCAndCtrlDCancelAndRestoreTheTerminal)
     }
 }
 
+// A signal can arrive while typed bytes are in either of two states: still waiting in the terminal
+// for the prompt to read them, or already read into the entry. Neither may show the entry, and
+// neither may leave the terminal changed. The test makes each state certain before it signals,
+// by holding the child still while the bytes are typed, instead of hoping the child has caught up.
+enum class TypedBytes
+{
+    NotYetRead,
+    AlreadyRead,
+};
+
 TEST(SecretPromptTerminal, SignalsFromElsewhereCancelAndRestoreTheTerminal)
 {
-    for (int signal : {SIGTERM, SIGINT, SIGHUP})
+    constexpr std::string_view kTyped = "sk-ant-partial";
+    for (const TypedBytes state : {TypedBytes::NotYetRead, TypedBytes::AlreadyRead})
     {
-        PromptSession session;
-        session.wait_until_hidden();
-        session.type("sk-ant-partial");
-        session.send(signal);
-        const Report report = session.finish();
+        for (int signal : {SIGTERM, SIGINT, SIGHUP})
+        {
+            PromptSession session;
+            session.wait_until_hidden();
+            session.stop_child();
+            session.type(kTyped);
+            // Echo is off, so the processed bytes are not shown, and the child cannot read them yet.
+            session.wait_for_unread(static_cast<int>(kTyped.size()));
+            if (state == TypedBytes::AlreadyRead)
+            {
+                session.resume_child();
+                session.wait_for_unread(0);
+                session.send(signal);
+            }
+            else
+            {
+                // The signal waits for the stopped child; it handles it as soon as it runs again.
+                session.send(signal);
+                session.resume_child();
+            }
+            const Report report = session.finish();
 
-        EXPECT_EQ(report.kind, "signalled") << signal;
-        EXPECT_EQ(report.signal, signal);
-        EXPECT_TRUE(report.terminal_restored) << signal;
-        EXPECT_TRUE(report.handlers_restored) << signal;
-        EXPECT_EQ(session.output().find("partial"), std::string::npos);
+            EXPECT_EQ(report.kind, "signalled") << signal;
+            EXPECT_EQ(report.signal, signal);
+            EXPECT_TRUE(report.terminal_restored) << signal;
+            EXPECT_TRUE(report.handlers_restored) << signal;
+            EXPECT_EQ(session.output().find("partial"), std::string::npos) << signal;
+            EXPECT_EQ(session.output(), kShown) << signal;
+        }
     }
 }
 
