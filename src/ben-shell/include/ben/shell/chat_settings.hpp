@@ -176,6 +176,8 @@ struct ChatSettings
     std::size_t conversation_limit = kDefaultConversationLimit;
     // `command-insert-delay-ms`.
     std::chrono::milliseconds command_insert_delay = kDefaultCommandInsertDelay;
+    // `review-editor`: the editor command Review uses before `$VISUAL`, `$EDITOR`, `nano` and `vi`.
+    std::optional<std::string> review_editor{};
 };
 
 // `Anthropic` or `Local`.

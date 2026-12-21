@@ -1,5 +1,5 @@
 // Ben's command line: `ben`, `ben get <property>`, `ben set <property> [value]`,
-// `ben fingerprint` and `ben --help`. Private to the `ben` program.
+// `ben unset <property>`, `ben fingerprint` and `ben --help`. Private to the `ben` program.
 //
 // Only plain `ben` will start bash, never inside a shell another Ben started (SH-12), and
 // only once every required setting is in place and valid (CFG-1, D-39): `provider`,
@@ -9,7 +9,8 @@
 // an existing file without `ai-shortcut` is reported first, even on a terminal. The others
 // work whatever the state of the settings, and `--help` and `fingerprint` never read them.
 //
-// `provider`, `default-model` and `ai-shortcut` are kept in the settings file (config.hpp). `api-key` is
+// `provider`, `default-model` and `ai-shortcut` are kept in the settings file (config.hpp), and so is the
+// optional `review-editor`, the one setting `ben unset` can clear. `api-key` is
 // kept in the OS credential store (CFG-5): it is typed only at a prompt that does not show
 // it, never given on the command line, and `get` only says whether it is set.
 
@@ -49,6 +50,7 @@ inline constexpr std::string_view kHelp =
     "  ben get <property>           Print a saved setting, or <Not Set>.\n"
     "  ben set <property> [value]   Save a setting. Without a value, Ben asks for it (useful\n"
     "                               for sensitive information).\n"
+    "  ben unset <property>         Remove an optional saved setting (review-editor).\n"
     "  ben fingerprint              Print the machine details sent with each AI request.\n"
     "  ben --help                   Show this help.\n"
     "\n"
@@ -65,6 +67,14 @@ inline constexpr std::string_view kHelp =
     "                  asks for it without showing what you type. `ben get api-key`\n"
     "                  prints <Not Set>, or <Set> with the key's last four characters,\n"
     "                  for example <Set> (ends in a7K2).\n"
+    "\n"
+    "Optional settings:\n"
+    "  review-editor             The editor Review opens the text to be sent in, with its\n"
+    "                            arguments, for example `vim` or `code --wait`. It comes\n"
+    "                            before $VISUAL, $EDITOR, nano and vi, and is never\n"
+    "                            replaced by one of them: if it cannot be run, Review says\n"
+    "                            so. Set with `ben set review-editor \"code --wait\"`,\n"
+    "                            remove with `ben unset review-editor`.\n"
     "\n"
     "Optional settings, edited in the file:\n"
     "  [appearance] hint_color   The colour of Ben's prompt mark, as #RRGGBB. Default\n"
@@ -139,6 +149,14 @@ struct Get
     bool operator==(const Get&) const = default;
 };
 
+// Remove an optional setting from the file.
+struct Unset
+{
+    Property property;
+
+    bool operator==(const Unset&) const = default;
+};
+
 // `value` is empty when Ben should ask for it.
 struct Set
 {
@@ -167,6 +185,7 @@ using Command = std::variant<
     command::Fingerprint,
     command::Get,
     command::Set,
+    command::Unset,
     command::GetApiKey,
     command::SetApiKey>;
 
@@ -244,8 +263,9 @@ inline constexpr std::string_view kChooseAnotherShortcut = "Choose another short
     std::ostream& output,
     std::ostream& errors);
 
-// Runs `get` or `set` on the settings file at `path`, with `input` for a value Ben asks for.
-// `set` replaces a saved value that is invalid, such as a shortcut no longer supported;
+// Runs `get`, `set` or `unset` on the settings file at `path`, with `input` for a value Ben asks for.
+// `set` and `unset` replace or remove a saved value that is invalid, such as a shortcut no longer
+// supported; `unset` of a setting that is not saved changes nothing, not even a missing file;
 // any other problem in the file is reported, and nothing is saved. Returns the exit status.
 // The other commands are the caller's, and give 0 here.
 [[nodiscard]] int configure(

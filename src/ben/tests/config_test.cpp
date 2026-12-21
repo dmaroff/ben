@@ -485,7 +485,7 @@ TEST(Property, NamesAndChecks)
     EXPECT_EQ(property_from_name("api-key"), std::nullopt);
     EXPECT_EQ(name(Property::AiShortcut), "ai-shortcut");
     EXPECT_EQ(property_from_name("ai-shortcut"), Property::AiShortcut);
-    EXPECT_EQ(property_names(), "provider, default-model, ai-shortcut");
+    EXPECT_EQ(property_names(), "provider, default-model, ai-shortcut, review-editor");
     EXPECT_TRUE(check(Property::Provider, "local").has_value());
     EXPECT_EQ(check(Property::Provider, "Local").error(), "`provider` must be `anthropic` or `local`");
     EXPECT_EQ(
@@ -941,6 +941,284 @@ TEST(ConfigFile, ANewSettingGoesAfterTheShelfSettings)
     EXPECT_EQ(
         read(path), "provider = \"local\"\nshelf-height = 6\ndefault-model = \"claude-haiku-5-5\"\n\n[appearance]\n"
                     "hint_color = \"#112233\"\n");
+}
+
+// The `review-editor` setting (D-75): the editor command Review opens the prepared context in.
+
+TEST(ReviewEditorSetting, ItIsAnOptionalPropertyNamedReviewEditor)
+{
+    EXPECT_EQ(name(Property::ReviewEditor), "review-editor");
+    EXPECT_EQ(property_from_name("review-editor"), Property::ReviewEditor);
+    EXPECT_TRUE(is_optional(Property::ReviewEditor));
+    EXPECT_FALSE(is_optional(Property::Provider));
+    EXPECT_FALSE(is_optional(Property::DefaultModel));
+    EXPECT_FALSE(is_optional(Property::AiShortcut));
+}
+
+TEST(ReviewEditorSetting, EveryCommandAShellCanRunIsAccepted)
+{
+    const std::vector<std::string> accepted = {
+        "vim",
+        "nano",
+        "code --wait",
+        "emacsclient -t",
+        "subl -w -n",
+        "/usr/bin/vim",
+        "\"/opt/my editor/bin/ed\" -w",
+        "'/opt/my editor/bin/ed' -w",
+        "EDITOR_OPT=1 vi",
+        "env TERM=xterm-256color vim -u NONE",
+        "my-wrapper.sh --flag=\"a b\"",
+        "editor-\xC3\xA9",
+        "vi # a comment the shell ignores",
+        "not-installed-yet",
+        std::string(kMaxReviewEditorBytes, 'v'),
+    };
+    for (const std::string& command : accepted)
+    {
+        EXPECT_TRUE(check(Property::ReviewEditor, command).has_value()) << command;
+    }
+}
+
+TEST(ReviewEditorSetting, ABlankLongBinaryOrMultiLineCommandIsRefusedWithAReason)
+{
+    const std::vector<std::pair<std::string, std::string>> refused = {
+        {"", "`review-editor` needs an editor command, such as `vim` or `code --wait`"},
+        {"   \t ", "`review-editor` needs an editor command, such as `vim` or `code --wait`"},
+        {std::string(kMaxReviewEditorBytes + 1, 'v'), "`review-editor` may be at most 1024 bytes"},
+        {"vim\xFF", "`review-editor` must be valid UTF-8"},
+        {"vim\nrm -rf x", "`review-editor` must be one line, with no control characters"},
+        {"vim\r", "`review-editor` must be one line, with no control characters"},
+        {"vi\tm", "`review-editor` must be one line, with no control characters"},
+        {"vim\x1b[2J", "`review-editor` must be one line, with no control characters"},
+        {"vim\x7f", "`review-editor` must be one line, with no control characters"},
+    };
+    for (const auto& [command, message] : refused)
+    {
+        const auto result = check(Property::ReviewEditor, command);
+        ASSERT_FALSE(result.has_value()) << command.size() << " bytes";
+        EXPECT_EQ(result.error(), message);
+        EXPECT_EQ(normalized(Property::ReviewEditor, command), std::nullopt);
+    }
+}
+
+TEST(ReviewEditorSetting, TheBlanksAroundTheCommandAreNotSaved)
+{
+    EXPECT_EQ(normalized(Property::ReviewEditor, "  code --wait \t"), "code --wait");
+    EXPECT_EQ(normalized(Property::ReviewEditor, "emacs  -nw"), "emacs  -nw") << "inside the command, as typed";
+}
+
+TEST(ReviewEditorSetting, AnEditorWithArgumentsAndQuotesIsSavedAndLoadedAsTyped)
+{
+    const TestDir dir("review-editor-saved");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::vector<std::string> commands = {
+        std::string("code --wait"),
+        std::string("\"/opt/my editor/bin/ed\" -w --name='it'\\''s'"),
+        std::string("sh -c 'exec vim \"$0\"' --arg"),
+        std::string("C:\\tools\\ed.exe /w"),
+        std::string("editor-\xC3\xA9 \"\xE2\x82\xAC\""),
+    };
+    for (const std::string& command : commands)
+    {
+        write(path, "provider = \"local\"\n");
+        auto file = ConfigFile::load(path);
+        ASSERT_TRUE(file.has_value());
+        ASSERT_TRUE(file->set(Property::ReviewEditor, command).has_value()) << command;
+        EXPECT_EQ(file->get(Property::ReviewEditor), command);
+        const auto reloaded = ConfigFile::load(path);
+        ASSERT_TRUE(reloaded.has_value()) << to_string(reloaded.error()) << " for " << command;
+        EXPECT_EQ(reloaded->get(Property::ReviewEditor), command);
+        EXPECT_EQ(reloaded->get(Property::Provider), "local") << "the rest of the file is kept";
+    }
+}
+
+TEST(ReviewEditorSetting, ASavedSettingGoesAfterTheLastOneKeepsTheFileAndIsPrivate)
+{
+    const TestDir dir("review-editor-place");
+    const fs::path path = dir.path() / kConfigFileName;
+    EXPECT_EQ(
+        after_setting(
+            path, "# mine\nprovider = \"local\"  # note\n\n[appearance]\nhint_color = \"#112233\"\n",
+            {{Property::ReviewEditor, "code --wait"}}),
+        "# mine\nprovider = \"local\"  # note\nreview-editor = \"code --wait\"\n\n[appearance]\n"
+        "hint_color = \"#112233\"\n");
+    EXPECT_EQ(mode_of(path), 0600);
+    // Replaced where it is, around the comment, without the blanks it was typed with.
+    write(path, "review-editor = \"vim\" # old\nprovider = \"local\"\n");
+    auto replaced = ConfigFile::load(path);
+    ASSERT_TRUE(replaced.has_value());
+    ASSERT_TRUE(replaced->set(Property::ReviewEditor, "  nano \t").has_value());
+    EXPECT_EQ(replaced->get(Property::ReviewEditor), "nano");
+    EXPECT_EQ(read(path), "review-editor = \"nano\" # old\nprovider = \"local\"\n");
+    // A new file also names the AI shortcut, as for any first save (D-39).
+    fs::remove(path);
+    auto fresh = ConfigFile::load(path);
+    ASSERT_TRUE(fresh.has_value());
+    ASSERT_TRUE(fresh->set(Property::ReviewEditor, "vim").has_value());
+    EXPECT_EQ(read(path), "review-editor = \"vim\"\nai-shortcut = \"Ctrl+]\"\n");
+}
+
+TEST(ReviewEditorSetting, AnInvalidValueIsRefusedAndTheFileIsLeftAsItWas)
+{
+    const TestDir dir("review-editor-refused");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::string before = "provider = \"local\"\nreview-editor = \"vim\"\n";
+    write(path, before);
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    for (const std::string& command : {std::string(""), std::string("  "), std::string("a\nb"), std::string("v\xFF")})
+    {
+        const auto saved = file->set(Property::ReviewEditor, command);
+        ASSERT_FALSE(saved.has_value());
+        EXPECT_TRUE(std::holds_alternative<config_error::Value>(saved.error()));
+        EXPECT_EQ(read(path), before);
+        EXPECT_EQ(file->get(Property::ReviewEditor), "vim");
+    }
+}
+
+TEST(ReviewEditorSetting, ASettingInTheFileThatIsNotAnEditorCommandIsAnErrorThatSetOrClearRepairs)
+{
+    const TestDir dir("review-editor-invalid");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::vector<std::string> invalid = {
+        "review-editor = \"\"\n",      "review-editor = \"  \"\n",    "review-editor = 5\n",
+        "review-editor = [\"vim\"]\n", "review-editor = \"a\\nb\"\n",
+    };
+    for (const std::string& text : invalid)
+    {
+        write(path, "provider = \"local\"\n" + text);
+        const std::string error = load_error(path);
+        EXPECT_NE(error.find("review-editor"), std::string::npos) << error;
+        EXPECT_NE(error.find("Run `ben set review-editor` to replace it"), std::string::npos) << error;
+    }
+    // Replaced, where it is invalid but a single value.
+    write(path, "provider = \"local\"\nreview-editor = \"\"\n");
+    auto replacing = ConfigFile::load_to_replace(path, Property::ReviewEditor);
+    ASSERT_TRUE(replacing.has_value());
+    EXPECT_EQ(replacing->get(Property::ReviewEditor), std::nullopt);
+    EXPECT_EQ(replacing->invalid_value(Property::ReviewEditor), "\"\"");
+    ASSERT_TRUE(replacing->set(Property::ReviewEditor, "vim").has_value());
+    EXPECT_EQ(read(path), "provider = \"local\"\nreview-editor = \"vim\"\n");
+}
+
+TEST(ReviewEditorSetting, ALiteralOrMultiLineTomlStringIsRead)
+{
+    const TestDir dir("review-editor-toml");
+    const fs::path path = dir.path() / kConfigFileName;
+    write(path, "review-editor = 'code --wait'\n");
+    ASSERT_TRUE(ConfigFile::load(path).has_value());
+    EXPECT_EQ(ConfigFile::load(path)->get(Property::ReviewEditor), "code --wait");
+    write(path, "review-editor = \"\\\"/opt/a b/ed\\\" -w\"\n");
+    EXPECT_EQ(ConfigFile::load(path)->get(Property::ReviewEditor), "\"/opt/a b/ed\" -w");
+}
+
+TEST(ReviewEditorSetting, ClearRemovesTheSettingsLineAndKeepsEverythingElse)
+{
+    const TestDir dir("review-editor-clear");
+    const fs::path path = dir.path() / kConfigFileName;
+    const auto cleared = [&path](std::string_view before)
+    {
+        write(path, before);
+        auto file = ConfigFile::load(path);
+        EXPECT_TRUE(file.has_value());
+        if (!file)
+        {
+            return std::string();
+        }
+        const auto result = file->clear(Property::ReviewEditor);
+        EXPECT_TRUE(result.has_value()) << (result ? "" : to_string(result.error()));
+        EXPECT_EQ(file->get(Property::ReviewEditor), std::nullopt);
+        EXPECT_TRUE(ConfigFile::load(path).has_value()) << "the saved file must load";
+        return read(path);
+    };
+    EXPECT_EQ(
+        cleared("# mine\nprovider = \"local\"\nreview-editor = \"code --wait\" # my editor\nai-shortcut = \"F5\"\n"),
+        "# mine\nprovider = \"local\"\nai-shortcut = \"F5\"\n");
+    EXPECT_EQ(cleared("review-editor = \"vim\"\nprovider = \"local\"\n"), "provider = \"local\"\n");
+    EXPECT_EQ(cleared("provider = \"local\"\nreview-editor = \"vim\""), "provider = \"local\"\n");
+    EXPECT_EQ(cleared("review-editor = \"vim\"\n"), "");
+    EXPECT_EQ(
+        cleared(
+            "provider = \"local\"\r\n  review-editor   =   \"vim\"\r\n\r\n[appearance]\r\nhint_color = "
+            "\"#112233\"\r\n"),
+        "provider = \"local\"\r\n\r\n[appearance]\r\nhint_color = \"#112233\"\r\n");
+    EXPECT_EQ(
+        cleared("\xEF\xBB\xBFreview-editor = \"vim\"\nprovider = \"local\"\n"), "\xEF\xBB\xBF"
+                                                                                "provider = \"local\"\n");
+    EXPECT_EQ(
+        cleared("provider = \"local\"\n\n[appearance]\nhint_color = \"#112233\"\n"),
+        "provider = \"local\"\n\n[appearance]\nhint_color = \"#112233\"\n")
+        << "nothing set: unchanged";
+}
+
+TEST(ReviewEditorSetting, ClearingASettingThatIsNotThereSavesNothingNotEvenAFile)
+{
+    const TestDir dir("review-editor-clear-none");
+    const fs::path path = dir.path() / kConfigFileName;
+    auto missing = ConfigFile::load(path);
+    ASSERT_TRUE(missing.has_value());
+    EXPECT_TRUE(missing->clear(Property::ReviewEditor).has_value());
+    EXPECT_FALSE(fs::exists(path));
+
+    write(path, "provider = \"local\"\n# kept\n");
+    const auto before = fs::last_write_time(path);
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    EXPECT_TRUE(file->clear(Property::ReviewEditor).has_value());
+    EXPECT_EQ(read(path), "provider = \"local\"\n# kept\n");
+    EXPECT_EQ(fs::last_write_time(path), before) << "not rewritten";
+    EXPECT_EQ(names_in(dir.path()), std::vector<std::string>{std::string(kConfigFileName)});
+}
+
+TEST(ReviewEditorSetting, ARequiredSettingCannotBeCleared)
+{
+    const TestDir dir("review-editor-clear-required");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::string before = "provider = \"local\"\ndefault-model = \"claude-haiku-5-5\"\nai-shortcut = \"F5\"\n";
+    write(path, before);
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    for (const Property property : {Property::Provider, Property::DefaultModel, Property::AiShortcut})
+    {
+        const auto result = file->clear(property);
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(
+            to_string(result.error()),
+            std::format("`{0}` is required, so it cannot be cleared. Run `ben set {0}`", name(property)));
+        EXPECT_EQ(read(path), before);
+    }
+}
+
+TEST(ReviewEditorSetting, AnInvalidSavedSettingIsClearedThroughLoadToReplace)
+{
+    const TestDir dir("review-editor-clear-invalid");
+    const fs::path path = dir.path() / kConfigFileName;
+    write(path, "provider = \"local\"\nreview-editor = \"\"\nai-shortcut = \"F5\"\n");
+    auto file = ConfigFile::load_to_replace(path, Property::ReviewEditor);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_TRUE(file->clear(Property::ReviewEditor).has_value());
+    EXPECT_EQ(read(path), "provider = \"local\"\nai-shortcut = \"F5\"\n");
+    EXPECT_TRUE(ConfigFile::load(path).has_value());
+}
+
+TEST(ReviewEditorSetting, AFailedSaveWhileClearingLeavesTheFileAndTheValue)
+{
+    const TestDir dir("review-editor-clear-fail");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::string before = "review-editor = \"vim\"\n";
+    write(path, before);
+    auto file = ConfigFile::load(path);
+    ASSERT_TRUE(file.has_value());
+    ASSERT_EQ(::chmod(dir.path().c_str(), 0500), 0);
+    const auto result = file->clear(Property::ReviewEditor);
+    ::chmod(dir.path().c_str(), 0700);
+    if (::geteuid() != 0)
+    {
+        EXPECT_FALSE(result.has_value());
+        EXPECT_EQ(read(path), before);
+        EXPECT_EQ(file->get(Property::ReviewEditor), "vim");
+    }
 }
 
 } // namespace

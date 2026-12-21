@@ -140,6 +140,13 @@ TEST(Cli, EachInvocationIsRecognizedAndAnythingElseIsRefused)
         Command(command::Set{.property = Property::DefaultModel, .value = std::nullopt}));
     EXPECT_EQ(
         parsed({"set", "provider", "local"}), Command(command::Set{.property = Property::Provider, .value = "local"}));
+    EXPECT_EQ(
+        parsed({"set", "review-editor", "code --wait"}),
+        Command(command::Set{.property = Property::ReviewEditor, .value = "code --wait"}));
+    EXPECT_EQ(parsed({"get", "review-editor"}), Command(command::Get{.property = Property::ReviewEditor}));
+    EXPECT_EQ(parsed({"unset", "review-editor"}), Command(command::Unset{.property = Property::ReviewEditor}));
+    EXPECT_EQ(parsed({"unset", "provider"}), Command(command::Unset{.property = Property::Provider}))
+        << "refused later, by the file, as it is required";
     EXPECT_EQ(parsed({"get", "api-key"}), Command(command::GetApiKey{}));
     EXPECT_EQ(parsed({"set", "api-key"}), Command(command::SetApiKey{}));
     // The key itself is never taken from the command line.
@@ -150,13 +157,19 @@ TEST(Cli, EachInvocationIsRecognizedAndAnythingElseIsRefused)
                         "`api-key` is not accepted on the "
                         "command line"));
     const std::vector<std::pair<std::vector<std::string>, std::string>> refused = {
-        {{"get", "colour"}, "unknown property `colour`. Properties: provider, default-model, ai-shortcut, api-key"},
-        {{"get"}, "a property is needed. Properties: provider, default-model, ai-shortcut, api-key"},
+        {{"get", "colour"},
+         "unknown property `colour`. Properties: provider, default-model, ai-shortcut, review-editor, api-key"},
+        {{"get"}, "a property is needed. Properties: provider, default-model, ai-shortcut, review-editor, api-key"},
         {{"set", "provider", "local", "extra"}, "unexpected arguments"},
+        {{"unset"}, "a property is needed. Properties: provider, default-model, ai-shortcut, review-editor, api-key"},
+        {{"unset", "review-editor", "vim"}, "unexpected arguments"},
+        {{"unset", "colour"},
+         "unknown property `colour`. Properties: provider, default-model, ai-shortcut, review-editor, api-key"},
+        {{"unset", "api-key"}, "`api-key` is kept in the credential store, and `ben unset` does not remove it"},
         {{"--version"}, "unexpected arguments"},
         {{"fingerprint", "extra"}, "unexpected arguments"},
         {{"get", "fingerprint"},
-         "unknown property `fingerprint`. Properties: provider, default-model, ai-shortcut, api-key"},
+         "unknown property `fingerprint`. Properties: provider, default-model, ai-shortcut, review-editor, api-key"},
     };
     for (const auto& [arguments, message] : refused)
     {
@@ -189,6 +202,99 @@ TEST(Cli, GetPrintsTheSavedValueOrNotSetAndSetAsksWhenNoValueIsGiven)
         "ben: no value was given; nothing was saved\n");
     EXPECT_EQ(std::get<0>(run(command::Set{.property = Property::Provider, .value = std::nullopt}, "\n")), kExitError);
     EXPECT_EQ(std::get<1>(run(command::Get{.property = Property::Provider}, "")), "<Not Set>\n");
+}
+
+TEST(Cli, TheReviewEditorIsViewedChangedAndClearedThroughTheSettingsCommands)
+{
+    TestDir dir("review-editor");
+    const fs::path path = dir.path() / kConfigFileName;
+    auto run = [&path](const Command& command, const std::string& input = "")
+    {
+        std::istringstream typed(input);
+        std::ostringstream output;
+        std::ostringstream errors;
+        int status = configure(command, path, typed, output, errors);
+        return std::tuple{status, output.str(), errors.str()};
+    };
+    const Command get = command::Get{.property = Property::ReviewEditor};
+    const Command unset = command::Unset{.property = Property::ReviewEditor};
+    const auto set_to = [](std::string value)
+    {
+        return Command(command::Set{.property = Property::ReviewEditor, .value = std::move(value)});
+    };
+
+    // Not set: nothing to show, and clearing it changes nothing, not even a missing file.
+    EXPECT_EQ(run(get), std::tuple(0, "<Not Set>\n", ""));
+    EXPECT_EQ(run(unset), std::tuple(0, "review-editor was not set; nothing was changed.\n", ""));
+    EXPECT_FALSE(fs::exists(path));
+
+    // Changed: from the command line, with arguments, then from a typed line.
+    EXPECT_EQ(
+        run(set_to("code --wait")),
+        std::tuple(0, std::format("Saved review-editor in {}.\n", path.string()), std::string()));
+    EXPECT_EQ(run(get), std::tuple(0, "code --wait\n", ""));
+    EXPECT_EQ(
+        std::get<1>(
+            run(Command(command::Set{.property = Property::ReviewEditor, .value = std::nullopt}), "  vim -u NONE \n")),
+        std::format("review-editor: Saved review-editor in {}.\n", path.string()));
+    EXPECT_EQ(run(get), std::tuple(0, "vim -u NONE\n", ""));
+    EXPECT_EQ(read(path), "review-editor = \"vim -u NONE\"\nai-shortcut = \"Ctrl+]\"\n");
+
+    // An unusable value is refused, and the saved one is kept.
+    for (const std::string& value : {std::string(""), std::string("  "), std::string("a\nb")})
+    {
+        const auto [status, output, errors] = run(set_to(value));
+        EXPECT_EQ(status, kExitError);
+        EXPECT_TRUE(errors.starts_with("ben: `review-editor` ")) << errors;
+        EXPECT_EQ(output, "");
+    }
+    EXPECT_EQ(run(get), std::tuple(0, "vim -u NONE\n", ""));
+
+    // Cleared: the setting and its line go, the rest of the file stays.
+    EXPECT_EQ(run(unset), std::tuple(0, std::format("Cleared review-editor in {}.\n", path.string()), std::string()));
+    EXPECT_EQ(run(get), std::tuple(0, "<Not Set>\n", ""));
+    EXPECT_EQ(read(path), "ai-shortcut = \"Ctrl+]\"\n");
+
+    // A required setting is never cleared, and the file is kept.
+    const auto refused = run(command::Unset{.property = Property::AiShortcut});
+    EXPECT_EQ(std::get<0>(refused), kExitError);
+    EXPECT_EQ(
+        std::get<2>(refused), "ben: `ai-shortcut` is required, so it cannot be cleared. Run `ben set ai-shortcut`\n");
+    EXPECT_EQ(read(path), "ai-shortcut = \"Ctrl+]\"\n");
+
+    // A broken saved value is repaired by `set` or removed by `unset`, never a reason to edit the file.
+    write(path, "provider = \"local\"\nreview-editor = \"\"\n");
+    EXPECT_EQ(std::get<0>(run(get)), kExitError);
+    EXPECT_EQ(std::get<0>(run(unset)), 0);
+    EXPECT_EQ(read(path), "provider = \"local\"\n");
+    write(path, "provider = \"local\"\nreview-editor = 7\n");
+    EXPECT_EQ(std::get<0>(run(set_to("nano"))), 0);
+    EXPECT_EQ(read(path), "provider = \"local\"\nreview-editor = \"nano\"\n");
+
+    // A file that is broken some other way is reported, and left alone.
+    write(path, "review-editor = \"vim\"\nprovider = \"nonsense\"\n");
+    const std::string before = read(path);
+    EXPECT_EQ(std::get<0>(run(unset)), kExitError);
+    EXPECT_EQ(read(path), before);
+}
+
+TEST(Cli, ALaunchPassesTheReviewEditorToTheSessionAndRefusesABrokenOne)
+{
+    TestDir dir("launch-review-editor");
+    const fs::path path = dir.path() / kConfigFileName;
+    const std::string complete = "provider = \"local\"\ndefault-model = \"claude-haiku-5-5\"\nai-shortcut = \"F5\"\n";
+    write(path, complete);
+    const TestStore store = no_key();
+    EXPECT_EQ(launch_settings(path, store)->review_editor, std::nullopt) << "optional: a launch does not need it";
+    write(path, complete + "review-editor = \"code --wait\"\n");
+    ASSERT_TRUE(launch_settings(path, store));
+    EXPECT_EQ(launch_settings(path, store)->review_editor, "code --wait");
+    write(path, complete + "review-editor = \"\"\n");
+    const auto broken = launch_settings(path, store);
+    ASSERT_FALSE(broken);
+    ASSERT_EQ(broken.error().size(), 1U);
+    EXPECT_NE(broken.error().front().find("`review-editor` needs an editor command"), std::string::npos);
+    EXPECT_NE(broken.error().front().find("ben set review-editor"), std::string::npos);
 }
 
 TEST(Cli, ALaunchNeedsEveryRequiredSettingAndSaysHowToSetEachUp)
@@ -322,7 +428,8 @@ TEST(Cli, ArgumentsThatAreNotUtf8OrOutOfPlaceAreRefused)
     EXPECT_EQ(parsed({"set", "default-model", "claude\xC0\xAF"}), std::unexpected("arguments must be valid UTF-8"));
     EXPECT_EQ(
         parsed({"set"}),
-        std::unexpected("a property is needed. Properties: provider, default-model, ai-shortcut, api-key"));
+        std::unexpected(
+            "a property is needed. Properties: provider, default-model, ai-shortcut, review-editor, api-key"));
     for (const std::vector<std::string>& arguments : std::vector<std::vector<std::string>>{
              {"--help", "get"},
              {"get", "provider", "anthropic"},
@@ -338,7 +445,8 @@ TEST(Cli, ArgumentsThatAreNotUtf8OrOutOfPlaceAreRefused)
     // Property names are exact.
     EXPECT_EQ(
         parsed({"get", "Provider"}),
-        std::unexpected("unknown property `Provider`. Properties: provider, default-model, ai-shortcut, api-key"));
+        std::unexpected(
+            "unknown property `Provider`. Properties: provider, default-model, ai-shortcut, review-editor, api-key"));
 }
 
 TEST(Cli, AKeyOnTheCommandLineIsNeverRepeated)
@@ -779,9 +887,9 @@ TEST(BenExecutable, ArgumentErrorsExitWithTheUsageStatus)
     run = run_ben({"get", "colour"}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitUsage);
     EXPECT_EQ(
-        run.errors,
-        "ben: unknown property `colour`. Properties: provider, default-model, ai-shortcut, api-key. Run `ben "
-        "--help` for usage.\n");
+        run.errors, "ben: unknown property `colour`. Properties: provider, default-model, ai-shortcut, review-editor, "
+                    "api-key. Run `ben "
+                    "--help` for usage.\n");
 
     run = run_ben({"get", "\xFF"}, dir.path(), dir.path().string());
     EXPECT_EQ(run.status, kExitUsage);

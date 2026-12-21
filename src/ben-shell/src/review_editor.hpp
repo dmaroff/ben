@@ -6,8 +6,11 @@
 // nothing here sends, and nothing here can approve a context (`AuthorizedContext` is made only
 // in `Core::send_offer`).
 //
-// The editor. `$VISUAL`, then `$EDITOR` (each when it is not blank), then `nano` if it is on
-// `PATH`, then `vi`. The command may hold arguments (`code --wait`) and quoting: it is run as
+// The editor. The `review-editor` setting when there is one, else `$VISUAL`, then `$EDITOR` (each
+// when it is not blank), then `nano` if it is on `PATH`, then `vi`. The choice is made once, from
+// what is set, and never revisited: an editor that cannot be run, or that fails, is reported, and
+// no other editor is tried in its place, so the text is never opened where the user did not choose. The command may
+// hold arguments (`code --wait`) and quoting: it is run as
 // `/bin/sh -c '<editor> "$1"' ben-editor <file>`, as Git does, so the file name is never
 // parsed as part of a command.
 //
@@ -57,9 +60,22 @@ namespace ben::shell
 // approved context).
 inline constexpr std::size_t kMaxEditedBytes = 64 * 1024;
 
-// The editor command line: `visual`, else `editor` (each unless empty or only blanks), else
-// `nano` if an executable of that name is in a directory of `path`, else `vi`.
-[[nodiscard]] std::string choose_editor(std::string_view visual, std::string_view editor, std::string_view path);
+// The editor Review uses, and whether the user's `review-editor` setting named it.
+struct EditorChoice
+{
+    std::string command{};
+    // True for the `review-editor` setting: its failures name it, as the user chose it.
+    bool configured = false;
+};
+
+// The editor command line: `configured` (the `review-editor` setting), else `visual`, else `editor`
+// (each unless empty or only blanks), else `nano` if an executable of that name is in a directory of
+// `path`, else `vi`.
+[[nodiscard]] EditorChoice choose_editor(
+    std::string_view configured,
+    std::string_view visual,
+    std::string_view editor,
+    std::string_view path);
 
 // The terminal the editor is lent.
 struct EditorTerminal
@@ -77,6 +93,8 @@ struct EditorRun
 {
     // The editor command line, as `choose_editor` returns it.
     std::string command{};
+    // Whether the `review-editor` setting named it, so a failure says so.
+    bool configured = false;
     // The private session directory, in which the file's own directory is created.
     std::filesystem::path directory{};
     EditorTerminal terminal{};

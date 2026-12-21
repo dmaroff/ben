@@ -5,7 +5,10 @@
 // It is TOML, read only as data (CFG-4). Each setting is a top-level string named after
 // its property: `provider = "anthropic"`, `default-model = "claude-haiku-5-5"`,
 // `ai-shortcut = "Ctrl+]"`. Whether a setting is required is the launch's concern
-// (cli.hpp, D-39); here every one may be missing. The optional `[appearance]` table holds
+// (cli.hpp, D-39); here every one may be missing. The optional `review-editor = "code --wait"` is
+// the command that Review opens the prepared context in (D-75): printable text of at most
+// `kMaxReviewEditorBytes`, set with `ben set` and removed with `ben unset`. Whether the command
+// exists is found out only when Review runs it. The optional `[appearance]` table holds
 // `hint_color = "#788A9B"`, the colour of Ben's prompt mark, as `#` and six hexadecimal
 // digits (CFG-9). The optional top-level `focus-shortcut`, `shelf-dismiss-key` and
 // `shelf-height`, the AI shelf's (CFG-11 to CFG-13), and `command-insert-delay-ms` (CFG-15) are
@@ -65,9 +68,19 @@ enum class Property
     DefaultModel,
     // The key that sends the Bash line for command generation: one of `ben::shell::kAiShortcuts`.
     AiShortcut,
+    // The editor command Review opens the prepared context in (D-75). Optional: with none, Review
+    // uses `$VISUAL`, `$EDITOR`, `nano` or `vi`.
+    ReviewEditor,
 };
 
-inline constexpr std::array kAllProperties = {Property::Provider, Property::DefaultModel, Property::AiShortcut};
+inline constexpr std::array kAllProperties = {
+    Property::Provider, Property::DefaultModel, Property::AiShortcut, Property::ReviewEditor};
+
+// The longest `review-editor` command, in bytes.
+inline constexpr std::size_t kMaxReviewEditorBytes = 1024;
+
+// Whether a launch needs `property` (D-39). An optional one may be absent, and `clear` may remove it.
+[[nodiscard]] bool is_optional(Property property);
 
 // The value written into a new settings file for `ai-shortcut`.
 inline constexpr std::string_view kDefaultAiShortcut = ben::shell::ai_shortcut_key(ben::shell::kDefaultAiShortcut).name;
@@ -80,9 +93,10 @@ inline constexpr std::string_view kDefaultAiShortcut = ben::shell::ai_shortcut_k
 // Why `value` cannot be saved, if it cannot.
 [[nodiscard]] std::expected<void, std::string> check(Property property, std::string_view value);
 
-// `value` as it is saved and shown. Only `ai-shortcut` has other spellings: its names are
+// `value` as it is saved and shown. `ai-shortcut` has other spellings: its names are
 // compared without regard to case, with optional spaces around `+`, so `ctrl + space` is
-// `Ctrl+Space`. Nothing if the value is not valid (`check`).
+// `Ctrl+Space`. `review-editor` loses the blanks around the command. Nothing if the value is not
+// valid (`check`).
 [[nodiscard]] std::optional<std::string> normalized(Property property, std::string_view value);
 
 // The AI shortcut a valid `ai-shortcut` value names.
@@ -245,6 +259,11 @@ public:
     // Saves `value`, normalized, for `property`, keeping the rest of the file. A file that
     // does not exist yet also gets `ai-shortcut = "Ctrl+]"`.
     [[nodiscard]] std::expected<void, ConfigError> set(Property property, std::string_view value);
+
+    // Removes the saved value of `property`, an invalid one included, and its line, keeping the
+    // rest of the file. Only an optional property may be cleared (`is_optional`). Nothing is saved
+    // when there is nothing to remove, so a missing file stays missing.
+    [[nodiscard]] std::expected<void, ConfigError> clear(Property property);
 
 private:
     // A saved value, and where its TOML text is in the file, in bytes: `[begin, end)`. An

@@ -439,6 +439,8 @@ struct ReviewEditorSetup
 {
     // The editor command line, as `choose_editor` returns it.
     std::string command;
+    // Whether the `review-editor` setting named it (`EditorChoice::configured`).
+    bool configured = false;
     // The private session directory, where the editor's own directory is made.
     std::filesystem::path directory;
     // What the editor is given as its terminal.

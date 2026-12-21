@@ -255,9 +255,13 @@ std::expected<bool, std::string> relay(
         const char* value = std::getenv(name);
         return std::string_view(value != nullptr ? value : "");
     };
+    // The `review-editor` setting comes before the environment, and nothing replaces it if it fails.
+    const EditorChoice editor =
+        choose_editor(settings.review_editor.value_or(""), variable("VISUAL"), variable("EDITOR"), variable("PATH"));
     core.set_review_editor(
         ReviewEditorSetup{
-            .command = choose_editor(variable("VISUAL"), variable("EDITOR"), variable("PATH")),
+            .command = editor.command,
+            .configured = editor.configured,
             .directory = session_directory,
             .terminal = EditorTerminal{.input = raw_mode.descriptor(), .output = STDOUT_FILENO, .modes = &raw_mode},
             .keyboard = &keyboard_gate,

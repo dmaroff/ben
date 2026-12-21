@@ -253,13 +253,20 @@ private:
     posix_spawn_file_actions_t actions_;
 };
 
+// What a failure message calls the editor. The setting is named when the user chose the editor there.
+// The shelf shows a message on one line of about 39 columns, so these are short: the ending, `not used`,
+// must not be cut off.
+std::string_view subject(const EditorRun& run)
+{
+    return run.configured ? "review-editor" : "Editor";
+}
+
 // Starts the editor in a group of its own, with the terminal as its standard streams and nothing
 // else of Ben's descriptors.
-std::expected<pid_t, std::string> start_editor(
-    const std::string& command,
-    const std::filesystem::path& file,
-    const EditorTerminal& terminal)
+std::expected<pid_t, std::string> start_editor(const EditorRun& run, const std::filesystem::path& file)
 {
+    const std::string& command = run.command;
+    const EditorTerminal& terminal = run.terminal;
     std::vector<std::string> arguments{"sh", "-c", command + " \"$1\"", "ben-editor", file.string()};
     std::vector<char*> argv;
     for (std::string& argument : arguments)
@@ -293,23 +300,30 @@ std::expected<pid_t, std::string> start_editor(
     const int spawned = ::posix_spawn(&pid, "/bin/sh", actions.get(), attributes.get(), argv.data(), environ);
     if (spawned != 0)
     {
-        return std::unexpected("Editor could not be started: not used");
+        return std::unexpected(std::format("{} could not be started: not used", subject(run)));
     }
     return pid;
 }
 
-std::string describe_end(int status)
+std::string describe_end(int status, const EditorRun& run)
 {
+    const std::string_view who = subject(run);
     if (WIFSIGNALED(status))
     {
-        return std::format("Editor ended by signal {}: not used", WTERMSIG(status));
+        return run.configured ? std::format("{} signal {}: not used", who, WTERMSIG(status))
+                              : std::format("{} ended by signal {}: not used", who, WTERMSIG(status));
     }
     const int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
     if (code == 127)
     {
-        return "Editor not found: not used";
+        return std::format("{} not found: not used", who);
     }
-    return std::format("Editor failed (status {}): not used", code);
+    if (code == 126)
+    {
+        return std::format("{} not executable: not used", who);
+    }
+    return run.configured ? std::format("{} exit {}: not used", who, code)
+                          : std::format("{} failed (status {}): not used", who, code);
 }
 
 // Runs the editor on `file` until it ends. Stopped, it is continued at once.
@@ -320,7 +334,7 @@ std::expected<void, std::string> run_editor(const EditorRun& run, const std::fil
     {
         return std::unexpected(loan.error());
     }
-    std::expected<pid_t, std::string> started = start_editor(run.command, file, run.terminal);
+    std::expected<pid_t, std::string> started = start_editor(run, file);
     if (!started)
     {
         return std::unexpected(started.error());
@@ -354,17 +368,17 @@ std::expected<void, std::string> run_editor(const EditorRun& run, const std::fil
             editor.collected();
             if (ending)
             {
-                return std::unexpected("Editor was ended: not used");
+                return std::unexpected(std::format("{} was ended: not used", subject(run)));
             }
             if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
             {
                 return {};
             }
-            return std::unexpected(describe_end(status));
+            return std::unexpected(describe_end(status, run));
         }
         if (result < 0 && errno != EINTR)
         {
-            return std::unexpected("Editor could not be waited for: not used");
+            return std::unexpected(std::format("{} could not be waited for: not used", subject(run)));
         }
         if (!ending && run.should_stop && run.should_stop())
         {
@@ -434,17 +448,25 @@ std::expected<std::string, std::string> read_saved(const std::filesystem::path& 
 
 } // namespace
 
-std::string choose_editor(std::string_view visual, std::string_view editor, std::string_view path)
+EditorChoice choose_editor(
+    std::string_view configured,
+    std::string_view visual,
+    std::string_view editor,
+    std::string_view path)
 {
+    if (!is_blank(configured))
+    {
+        return {.command = std::string(configured), .configured = true};
+    }
     if (!is_blank(visual))
     {
-        return std::string(visual);
+        return {.command = std::string(visual)};
     }
     if (!is_blank(editor))
     {
-        return std::string(editor);
+        return {.command = std::string(editor)};
     }
-    return executable_in(path, "nano") ? "nano" : "vi";
+    return {.command = executable_in(path, "nano") ? "nano" : "vi"};
 }
 
 std::expected<std::string, std::string> edit_text(const EditorRun& run, std::string_view text)

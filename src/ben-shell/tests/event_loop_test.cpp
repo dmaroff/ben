@@ -3287,6 +3287,8 @@ public:
                         core.set_review_editor(
                             ReviewEditorSetup{
                                 .command = *editor,
+                                // The test editors stand for the user's `review-editor` setting.
+                                .configured = true,
                                 .directory = dir_.path(),
                                 .terminal = EditorTerminal{.input = editor_null_.get(), .output = editor_null_.get()},
                                 .keyboard = &keyboard_gate_,
@@ -7252,6 +7254,8 @@ TEST(ReviewEditor, AFailingEditorLeavesTheTextAsItWasAndNothingIsSent)
         review.step.ask();
         ASSERT_TRUE(review.review_until("not used")) << review.step.shelf.session.shown();
         ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+        // The failure names the setting the editor came from, and no other editor took its place.
+        EXPECT_TRUE(review.step.shelf.screen.shows("review-editor", review.began)) << review.step.shelf.session.shown();
         EXPECT_TRUE(review.step.provider.troubleshootings().empty());
         EXPECT_EQ(review.step.shelf.session.shown().find("edited,", review.began), std::string::npos);
         EXPECT_TRUE(review.review_directories().empty());

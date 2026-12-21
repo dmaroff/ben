@@ -86,24 +86,51 @@ struct Editors
     }
 };
 
-TEST(ChooseEditor, VisualComesFirstThenEditorThenNanoThenVi)
+TEST(ChooseEditor, ConfiguredComesFirstThenVisualThenEditorThenNanoThenVi)
 {
     SessionDir bin = SessionDir::create().value();
-    EXPECT_EQ(choose_editor("code --wait", "emacs", ""), "code --wait");
-    EXPECT_EQ(choose_editor("", "emacs -nw", ""), "emacs -nw");
-    EXPECT_EQ(choose_editor("  \t", "\n", ""), "vi") << "blank values are not editors";
-    EXPECT_EQ(choose_editor("", "", bin.path().string()), "vi") << "no nano on the path";
+    EXPECT_EQ(choose_editor("", "code --wait", "emacs", "").command, "code --wait");
+    EXPECT_EQ(choose_editor("", "", "emacs -nw", "").command, "emacs -nw");
+    EXPECT_EQ(choose_editor("", "  \t", "\n", "").command, "vi") << "blank values are not editors";
+    EXPECT_EQ(choose_editor("", "", "", bin.path().string()).command, "vi") << "no nano on the path";
     const fs::path nano = bin.create_private_file("nano", "#!/bin/sh\n").value();
     ASSERT_EQ(::chmod(nano.c_str(), 0700), 0);
-    EXPECT_EQ(choose_editor("", "", "/nonexistent:" + bin.path().string()), "nano");
-    EXPECT_EQ(choose_editor("", "", ":" + std::string("/nonexistent")), "vi") << "an empty entry is not searched";
+    EXPECT_EQ(choose_editor("", "", "", "/nonexistent:" + bin.path().string()).command, "nano");
+    EXPECT_EQ(choose_editor("", "", "", ":" + std::string("/nonexistent")).command, "vi")
+        << "an empty entry is not searched";
+}
+
+TEST(ChooseEditor, TheReviewEditorSettingTakesPrecedenceOverEveryOtherEditor)
+{
+    SessionDir bin = SessionDir::create().value();
+    const fs::path nano = bin.create_private_file("nano", "#!/bin/sh\n").value();
+    ASSERT_EQ(::chmod(nano.c_str(), 0700), 0);
+
+    const EditorChoice chosen = choose_editor("code --wait", "emacs", "pico", bin.path().string());
+    EXPECT_EQ(chosen.command, "code --wait");
+    EXPECT_TRUE(chosen.configured);
+
+    for (const EditorChoice& other :
+         {choose_editor("", "emacs", "pico", bin.path().string()), choose_editor("", "", "pico", ""),
+          choose_editor("", "", "", bin.path().string()), choose_editor("", "", "", "")})
+    {
+        EXPECT_FALSE(other.configured) << other.command;
+    }
+    EXPECT_EQ(choose_editor("vim", "", "", "").command, "vim");
+}
+
+TEST(ChooseEditor, ABlankSettingIsNoSettingAndTheEnvironmentIsUsed)
+{
+    const EditorChoice chosen = choose_editor("  \t", "emacs", "", "");
+    EXPECT_EQ(chosen.command, "emacs");
+    EXPECT_FALSE(chosen.configured);
 }
 
 TEST(ChooseEditor, ANanoThatCannotBeRunIsNotChosen)
 {
     SessionDir bin = SessionDir::create().value();
     bin.create_private_file("nano", "#!/bin/sh\n").value(); // mode 0600: not executable
-    EXPECT_EQ(choose_editor("", "", bin.path().string()), "vi");
+    EXPECT_EQ(choose_editor("", "", "", bin.path().string()).command, "vi");
 }
 
 TEST(EditText, TheEditorIsRunWithItsArgumentsAndTheFileLast)
@@ -195,6 +222,95 @@ TEST(EditText, AMissingEditorIsSaidSoAndLeavesNothingBehind)
     ASSERT_FALSE(failed.has_value());
     EXPECT_NE(failed.error().find("not found"), std::string::npos) << failed.error();
     EXPECT_TRUE(editors.review_directories().empty());
+}
+
+TEST(EditText, AConfiguredEditorThatIsMissingIsReportedByNameAndNoTextIsReturned)
+{
+    // `edit_text` runs the one command it is given, so no other editor is ever tried in its place.
+    Editors editors;
+    EditorRun run = editors.run("no-such-configured-editor-for-ben-tests --wait");
+    run.configured = true;
+    const auto failed = edit_text(run, "old\n");
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error(), "review-editor not found: not used");
+    EXPECT_TRUE(editors.review_directories().empty());
+}
+
+TEST(EditText, AConfiguredEditorThatFailsIsReportedByNameAndItsTextIsNotTaken)
+{
+    Editors editors;
+    const std::string command = editors.script("printf changed > \"$1\"\nexit 4\n");
+    EditorRun run = editors.run(command);
+    run.configured = true;
+    const auto failed = edit_text(run, "old\n");
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error(), "review-editor exit 4: not used");
+    EXPECT_TRUE(editors.review_directories().empty());
+}
+
+TEST(EditText, AConfiguredEditorThatCannotBeExecutedIsReportedByName)
+{
+    Editors editors;
+    const fs::path file = editors.dir.create_private_file("not-executable", "#!/bin/sh\n").value(); // mode 0600
+    EditorRun run = editors.run(file.string());
+    run.configured = true;
+    const auto failed = edit_text(run, "old\n");
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error(), "review-editor not executable: not used");
+}
+
+TEST(EditText, AConfiguredEditorWithArgumentsAndQuotingRunsAndItsFileIsHandedOverSecurely)
+{
+    Editors editors;
+    const fs::path args = editors.where("args");
+    const std::string command =
+        editors.script("printf '%s\\n' \"$#\" \"$1\" \"$2\" > " + args.string() + "\nprintf 'new text\\n' > \"$3\"\n");
+    EditorRun run = editors.run(command + " --wait 'two words'");
+    run.configured = true;
+    const auto saved = edit_text(run, "old\n");
+    ASSERT_TRUE(saved.has_value()) << saved.error();
+    EXPECT_EQ(*saved, "new text\n");
+    EXPECT_EQ(read_all(args), "3\n--wait\ntwo words\n");
+    EXPECT_TRUE(editors.review_directories().empty());
+}
+
+TEST(EditText, AConfiguredEditorEndedBySignalIsReportedByName)
+{
+    Editors editors;
+    const std::string command = editors.script("printf changed > \"$1\"\nkill -TERM $$\nsleep 5\n");
+    EditorRun run = editors.run(command);
+    run.configured = true;
+    const auto failed = edit_text(run, "old\n");
+    ASSERT_FALSE(failed.has_value());
+    // Through the shell that runs the command, which may report the signal as 128 plus its number.
+    EXPECT_TRUE(
+        failed.error() == "review-editor signal 15: not used" || failed.error() == "review-editor exit 143: not used")
+        << failed.error();
+    EXPECT_LE(failed.error().size(), 39U) << "it must fit the shelf's notice";
+}
+
+TEST(EditText, AConfiguredEditorsFailuresAllFitTheShelfsNoticeAndEndWithNotUsed)
+{
+    Editors editors;
+    for (const std::string& command :
+         {std::string("no-such-configured-editor-for-ben-tests"), editors.script("exit 123456\n"),
+          editors.script("exit 255\n")})
+    {
+        EditorRun run = editors.run(command);
+        run.configured = true;
+        const auto failed = edit_text(run, "old\n");
+        ASSERT_FALSE(failed.has_value());
+        EXPECT_LE(failed.error().size(), 39U) << failed.error();
+        EXPECT_TRUE(failed.error().ends_with(": not used")) << failed.error();
+    }
+}
+
+TEST(EditText, AnEditorThatIsNotConfiguredIsNamedPlainly)
+{
+    Editors editors;
+    const auto failed = edit_text(editors.run("no-such-editor-for-ben-tests"), "old\n");
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error(), "Editor not found: not used");
 }
 
 TEST(EditText, AnEditorEndedBySignalIsNotTakenAsSaved)

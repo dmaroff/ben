@@ -1900,6 +1900,7 @@ std::expected<void, IoError> Core::review_in_editor()
     }
     const EditorRun run{
         .command = review_editor_->command,
+        .configured = review_editor_->configured,
         .directory = review_editor_->directory,
         .terminal = review_editor_->terminal,
         .should_stop = review_editor_->shell_gone};
