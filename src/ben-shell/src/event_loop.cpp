@@ -43,6 +43,14 @@ constexpr WindowSize kFallbackSize{.rows = 24, .columns = 80};
 // again after a resize, or while a toast is shown, to remove it. Only the signal watcher's
 // thread learns of a resize, and it does not write to the screen, so the core checks.
 constexpr std::chrono::milliseconds kResizeCheck{100};
+// How long a trailing `exit` line of bash's is held back, in case it is bash's own and the shell ends next. A
+// shell prints it and ends at once, unless an exit trap takes long, which only delays the line.
+constexpr std::chrono::milliseconds kExitLineHold{200};
+constexpr std::string_view kExitLine = "exit\r\n";
+// What readline writes when a line is accepted, after its own line ending: the cursor is then at the start
+// of an empty line, where the command's first output goes.
+constexpr std::string_view kLineAccepted = "\x1b[?2004l\r";
+constexpr std::size_t kDisplayedTail = 16;
 
 // Output that may wait for a command being typed before the rest of it is written at once.
 constexpr std::size_t kMaxOutputWhileTyping = 4096;
@@ -735,9 +743,28 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         const std::optional<readline::Clock::time_point> redraw_wait =
             awaited_redraw_ ? std::optional(awaited_redraw_->until) : std::nullopt;
         const PopStatus status = events.pop(
-            event, earliest(
-                       {line_access_.deadline(), handoff_.deadline(), model_escape, resize_check, toast_.deadline(),
-                        typing_.deadline(), redraw_wait, escape_toggle_until_, shelf_wait, shelf_escape}));
+            event,
+            earliest(
+                {line_access_.deadline(), handoff_.deadline(), model_escape, resize_check, toast_.deadline(),
+                 typing_.deadline(), redraw_wait, escape_toggle_until_, shelf_wait, shelf_escape, held_exit_until_}));
+        if (!held_exit_.empty())
+        {
+            // Bash's `exit` line is dropped only if the shell ends next; anything else, or the time passing,
+            // shows it as it was.
+            const bool shell_ended = status == PopStatus::Closed ||
+                                     (status == PopStatus::Value && std::holds_alternative<event::OutputClosed>(event));
+            if (shell_ended)
+            {
+                drop_exit_line();
+            }
+            else if (status == PopStatus::Value || readline::Clock::now() >= *held_exit_until_)
+            {
+                if (std::expected<void, IoError> released = release_exit_line(); !released)
+                {
+                    return released;
+                }
+            }
+        }
         if (status == PopStatus::Closed)
         {
             break;
@@ -775,7 +802,7 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 }
                 else
                 {
-                    handled = display(output->output.display);
+                    handled = display(hold_exit_line(output->output.display));
                 }
                 // The capture sees the output and the messages in the order bash wrote them.
                 const std::string_view shown = output->output.display;
@@ -2616,6 +2643,56 @@ std::expected<void, IoError> Core::show_toast(std::string_view message)
     return write_screen(toast_.show(message, screen_size(), readline::Clock::now()));
 }
 
+std::string_view Core::hold_exit_line(std::string_view output)
+{
+    if (!output.ends_with(kExitLine) || !held_exit_.empty() || typing_.active())
+    {
+        return output;
+    }
+    const std::string_view before = output.substr(0, output.size() - kExitLine.size());
+    // Only a line of its own: after a line ending, or where readline just accepted a line. Anything else, such as
+    // the echo of typed text after the prompt, is not bash's line.
+    std::string context = displayed_tail_;
+    context.append(before.substr(before.size() > kDisplayedTail ? before.size() - kDisplayedTail : 0));
+    if (!context.empty() && !context.ends_with('\n') && !context.ends_with(kLineAccepted))
+    {
+        return output;
+    }
+    held_exit_ = kExitLine;
+    held_exit_until_ = readline::Clock::now() + kExitLineHold;
+    return before;
+}
+
+std::expected<void, IoError> Core::release_exit_line()
+{
+    const std::string line = std::exchange(held_exit_, {});
+    held_exit_until_.reset();
+    return display(line);
+}
+
+void Core::drop_exit_line()
+{
+    held_exit_.clear();
+    held_exit_until_.reset();
+    // The cursor is where the line would have started, at the start of an empty line, though the last byte shown
+    // may be a carriage return.
+    if (!last_displayed_ || *last_displayed_ == '\r')
+    {
+        last_displayed_ = '\n';
+    }
+    displayed_tail_.clear();
+}
+
+void Core::note_displayed(std::string_view output)
+{
+    last_displayed_ = output.back();
+    displayed_tail_.append(output.substr(output.size() > kDisplayedTail ? output.size() - kDisplayedTail : 0));
+    if (displayed_tail_.size() > kDisplayedTail)
+    {
+        displayed_tail_.erase(0, displayed_tail_.size() - kDisplayedTail);
+    }
+}
+
 std::expected<void, IoError> Core::display(std::string_view output)
 {
     if (!shelf_ || output.empty())
@@ -2642,7 +2719,7 @@ std::expected<void, IoError> Core::present(std::string_view output)
     {
         // Output after a command being typed comes after all of it, in order: readline may
         // finish its redraw in a second write.
-        last_displayed_ = output.back();
+        note_displayed(output);
         typing_.append(output);
         // A command typed slowly never holds back much of a noisy program's output.
         if (typing_.waiting_bytes() > kMaxOutputWhileTyping)
@@ -2660,7 +2737,7 @@ std::expected<void, IoError> Core::present(std::string_view output)
     {
         return removed;
     }
-    last_displayed_ = output.back();
+    note_displayed(output);
     if (awaited_redraw_)
     {
         // Readline's redraw of the line with the placed command: typed out (SUG-12). Its

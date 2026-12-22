@@ -798,6 +798,17 @@ private:
     // Displays bash's output on the screen, after removing the toast and the thinking line;
     // the thinking line is drawn again after it while a request is pending.
     [[nodiscard]] std::expected<void, IoError> display(std::string_view output);
+    // Bash prints `exit` itself, on a line of its own, when an interactive shell ends: after the line the user
+    // typed, or after Ctrl+D. Ben says it is exiting, so that line is not shown. It cannot be known to be that
+    // line until the shell ends, so `hold_exit_line` keeps back a trailing `exit` line (returning the rest of
+    // `output` to display now) for a moment; `release_exit_line` shows it when anything else happens first, as
+    // it is then output of the user's own, and `drop_exit_line` forgets it when the shell ends next. The
+    // capture has the bytes as bash wrote them whatever is shown.
+    [[nodiscard]] std::string_view hold_exit_line(std::string_view output);
+    [[nodiscard]] std::expected<void, IoError> release_exit_line();
+    void drop_exit_line();
+    // Remembers what was displayed: its last byte and its last few.
+    void note_displayed(std::string_view output);
     // Writes all of `bytes` to the screen.
     [[nodiscard]] std::expected<void, IoError> write_screen(std::string_view bytes) const;
     // Authenticates a payload once, then updates the prompt state, gives it to `Handoff`,
@@ -907,6 +918,11 @@ private:
     // The last byte of bash's output displayed, to tell whether the cursor is at the start
     // of a line.
     std::optional<char> last_displayed_;
+    // The last few bytes of it, to tell where a line that bash is about to write would start.
+    std::string displayed_tail_;
+    // Bash's own `exit` line, held back for a moment (`hold_exit_line`) and until when.
+    std::string held_exit_;
+    std::optional<readline::Clock::time_point> held_exit_until_;
     std::optional<LineOutcome> outcome_;
     // The AI shortcut request awaiting a reply, the number of the last one sent, and how the
     // last one ended.
