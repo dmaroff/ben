@@ -10,9 +10,9 @@
 // when it is not blank), then `nano` if it is on `PATH`, then `vi`. The choice is made once, from
 // what is set, and never revisited: an editor that cannot be run, or that fails, is reported, and
 // no other editor is tried in its place, so the text is never opened where the user did not choose. The command may
-// hold arguments (`code --wait`) and quoting: it is run as
-// `/bin/sh -c '<editor> "$1"' ben-editor <file>`, as Git does, so the file name is never
-// parsed as part of a command.
+// hold arguments (`code --wait`) and quoting. No shell reads it: `split_editor_command` splits it into
+// words, the first is the program, found on `PATH` and started directly, and the file is the last
+// argument. `$`, backticks, `~`, `;`, pipes and the like are ordinary characters, never evaluated.
 //
 // The file. A directory of its own (`0700`) is created inside the private session directory,
 // and the text is written to a new file in it (`0600`, never through an existing file or link).

@@ -271,9 +271,9 @@ std::string_view trimmed(std::string_view text)
 }
 
 // What an editor command must be to be saved: some text, one line of printable UTF-8, not very
-// long. Nothing more is asked, so any command a shell can run is kept: `vim`, `code --wait`,
-// `emacsclient -t`, `"/opt/my editor/bin/ed" -w`, `EDITOR_OPT=1 vi`. The editor is looked for only
-// when Review runs it, so one that is installed later, or a shell function, is not refused here.
+// long, and one that splits into a program and arguments (Ben starts the program itself and gives no
+// shell the text): `vim`, `code --wait`, `emacsclient -t`, `"/opt/my editor/bin/ed" -w`. The editor is
+// looked for only when Review runs it, so one that is installed later is not refused here.
 std::expected<void, std::string> check_review_editor(std::string_view value)
 {
     const std::string_view command = trimmed(value);
@@ -299,6 +299,11 @@ std::expected<void, std::string> check_review_editor(std::string_view value)
     if (control)
     {
         return std::unexpected("`review-editor` must be one line, with no control characters");
+    }
+    // Ben starts the editor itself, so a command that cannot be split into words could never be run.
+    if (const auto words = ben::shell::split_editor_command(command); !words)
+    {
+        return std::unexpected(std::format("`review-editor` is not a valid command: {}", words.error()));
     }
     return {};
 }

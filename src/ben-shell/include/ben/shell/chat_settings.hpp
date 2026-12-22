@@ -11,11 +11,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <iosfwd>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace ben::shell
 {
@@ -153,6 +155,14 @@ inline constexpr std::uint16_t kMinShelfRows = 3;
 // for all of it at once.
 inline constexpr std::chrono::milliseconds kDefaultCommandInsertDelay{15};
 inline constexpr std::chrono::milliseconds kMaxCommandInsertDelay{1000};
+
+// The words of an editor command line: the program, then its arguments. Ben starts the program itself and
+// never gives the text to a shell, so nothing in it is evaluated. Blanks separate words. Single quotes
+// keep everything between them. Inside double quotes a backslash only protects `"` and `\`. Outside
+// quotes a backslash protects the next character. Every other character, `$`, a backtick, `~`, `;`, `|`,
+// `*` and the rest, is an ordinary character of its word. An unclosed quote, a backslash at the end or no
+// word at all is an error.
+[[nodiscard]] std::expected<std::vector<std::string>, std::string> split_editor_command(std::string_view command);
 
 struct ChatSettings
 {

@@ -1,5 +1,7 @@
 #include "review_editor.hpp"
 
+#include "ben/shell/chat_settings.hpp"
+
 #include "ben/ai.hpp"
 #include "file_descriptor.hpp"
 #include "session_dir.hpp"
@@ -42,7 +44,7 @@ std::string read_all(const fs::path& path)
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-// Editors are shell scripts here: `sh <script> <file>`, as `sh -c '<command> "$1"'` runs them.
+// Editors are shell scripts here, run as `sh <script> <file>`: Ben starts `sh` itself and gives it the file.
 struct Editors
 {
     SessionDir dir = SessionDir::create().value();
@@ -271,6 +273,80 @@ TEST(EditText, AConfiguredEditorWithArgumentsAndQuotingRunsAndItsFileIsHandedOve
     ASSERT_TRUE(saved.has_value()) << saved.error();
     EXPECT_EQ(*saved, "new text\n");
     EXPECT_EQ(read_all(args), "3\n--wait\ntwo words\n");
+    EXPECT_TRUE(editors.review_directories().empty());
+}
+
+TEST(SplitEditorCommand, SplitsOnBlanksAndHonoursQuotesAndBackslashes)
+{
+    using Words = std::vector<std::string>;
+    EXPECT_EQ(split_editor_command("vim").value(), Words{"vim"});
+    EXPECT_EQ(split_editor_command("  code \t --wait  ").value(), (Words{"code", "--wait"}));
+    EXPECT_EQ(split_editor_command("\"/opt/my editor/ed\" -w").value(), (Words{"/opt/my editor/ed", "-w"}));
+    EXPECT_EQ(split_editor_command("'/opt/my editor/ed' -w").value(), (Words{"/opt/my editor/ed", "-w"}));
+    EXPECT_EQ(split_editor_command("/opt/my\\ editor/ed").value(), Words{"/opt/my editor/ed"});
+    EXPECT_EQ(split_editor_command("ed 'a \"b\" \\c'").value(), (Words{"ed", "a \"b\" \\c"}));
+    EXPECT_EQ(split_editor_command("ed \"a \\\" \\\\ \\n\"").value(), (Words{"ed", "a \" \\ \\n"}));
+    EXPECT_EQ(split_editor_command("ed \"\" ''").value(), (Words{"ed", "", ""})) << "empty quotes are empty words";
+    EXPECT_EQ(split_editor_command("ed a'b c'\"d e\"f").value(), (Words{"ed", "ab cd ef"}));
+}
+
+TEST(SplitEditorCommand, NothingIsExpandedOrInterpreted)
+{
+    using Words = std::vector<std::string>;
+    EXPECT_EQ(
+        split_editor_command("ed $HOME ${X} $(id) `id` ~ ~/f * ? [a] ; | & > < # !").value(),
+        (Words{
+            "ed", "$HOME", "${X}", "$(id)", "`id`", "~", "~/f", "*", "?", "[a]", ";", "|", "&", ">", "<", "#", "!"}));
+    EXPECT_EQ(split_editor_command("X=1 vim").value(), (Words{"X=1", "vim"})) << "no environment prefix";
+    EXPECT_EQ(split_editor_command("ed 'a;b' \"$(id)\"").value(), (Words{"ed", "a;b", "$(id)"}));
+}
+
+TEST(SplitEditorCommand, RefusesWhatCannotBeSplit)
+{
+    for (const std::string_view bad : {"", "   ", "ed 'open", "ed \"open", "ed \\", "ed \"a\\", "\"\"", "'' x"})
+    {
+        EXPECT_FALSE(split_editor_command(bad).has_value()) << bad;
+    }
+}
+
+TEST(EditText, TheEditorIsStartedDirectlyAndNoShellEvaluatesTheCommand)
+{
+    Editors editors;
+    const fs::path spaced = editors.where("my editors");
+    ASSERT_TRUE(fs::create_directory(spaced));
+    const fs::path record = editors.where("record");
+    const fs::path marker = editors.where("marker");
+    const fs::path program = spaced / "ed";
+    {
+        std::ofstream script(program);
+        script << "#!/bin/sh\nprintf '[%s]' \"$1\" \"$2\" \"$3\" \"$4\" \"$5\" \"$6\" > " << record.string()
+               << "\nprintf 'new text\\n' > \"$7\"\n";
+    }
+    ASSERT_EQ(::chmod(program.c_str(), 0700), 0);
+    const std::string command = "\"" + program.string() + "\" '$(touch " + marker.string() + ")' ';touch " +
+                                marker.string() + "' '`touch " + marker.string() + "`' $HOME ~/x *";
+    EditorRun run = editors.run(command);
+    run.configured = true;
+    const auto saved = edit_text(run, "old\n");
+    ASSERT_TRUE(saved.has_value()) << saved.error();
+    EXPECT_EQ(*saved, "new text\n");
+    EXPECT_EQ(
+        read_all(record), "[$(touch " + marker.string() + ")][;touch " + marker.string() + "][`touch " +
+                              marker.string() + "`][$HOME][~/x][*]");
+    EXPECT_FALSE(fs::exists(marker)) << "a shell evaluated the setting";
+}
+
+TEST(EditText, ACommandWithAnUnclosedQuoteIsReportedAndNothingRuns)
+{
+    Editors editors;
+    const fs::path marker = editors.where("marker");
+    EditorRun run = editors.run("sh -c 'touch " + marker.string());
+    run.configured = true;
+    const auto failed = edit_text(run, "old\n");
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error(), "review-editor is not a valid command: not used");
+    EXPECT_LE(failed.error().size(), 48U);
+    EXPECT_FALSE(fs::exists(marker));
     EXPECT_TRUE(editors.review_directories().empty());
 }
 

@@ -1,5 +1,7 @@
 #include "review_editor.hpp"
 
+#include "ben/shell/chat_settings.hpp"
+
 #include "file_descriptor.hpp"
 #include "io_error.hpp"
 #include "prepared_context.hpp"
@@ -262,12 +264,18 @@ std::string_view subject(const EditorRun& run)
 }
 
 // Starts the editor in a group of its own, with the terminal as its standard streams and nothing
-// else of Ben's descriptors.
+// else of Ben's descriptors. The program is started directly, found on PATH as a shell would find it,
+// and the file is its last argument. No shell reads the command.
 std::expected<pid_t, std::string> start_editor(const EditorRun& run, const std::filesystem::path& file)
 {
-    const std::string& command = run.command;
     const EditorTerminal& terminal = run.terminal;
-    std::vector<std::string> arguments{"sh", "-c", command + " \"$1\"", "ben-editor", file.string()};
+    std::expected<std::vector<std::string>, std::string> words = split_editor_command(run.command);
+    if (!words)
+    {
+        return std::unexpected(std::format("{} is not a valid command: not used", subject(run)));
+    }
+    std::vector<std::string> arguments = std::move(*words);
+    arguments.push_back(file.string());
     std::vector<char*> argv;
     for (std::string& argument : arguments)
     {
@@ -297,7 +305,15 @@ std::expected<pid_t, std::string> start_editor(const EditorRun& run, const std::
     posix_spawn_file_actions_addclosefrom_np(actions.get(), STDERR_FILENO + 1);
 
     pid_t pid = -1;
-    const int spawned = ::posix_spawn(&pid, "/bin/sh", actions.get(), attributes.get(), argv.data(), environ);
+    const int spawned = ::posix_spawnp(&pid, argv.front(), actions.get(), attributes.get(), argv.data(), environ);
+    if (spawned == ENOENT || spawned == ENOTDIR)
+    {
+        return std::unexpected(std::format("{} not found: not used", subject(run)));
+    }
+    if (spawned == EACCES)
+    {
+        return std::unexpected(std::format("{} not executable: not used", subject(run)));
+    }
     if (spawned != 0)
     {
         return std::unexpected(std::format("{} could not be started: not used", subject(run)));

@@ -955,7 +955,7 @@ TEST(ReviewEditorSetting, ItIsAnOptionalPropertyNamedReviewEditor)
     EXPECT_FALSE(is_optional(Property::AiShortcut));
 }
 
-TEST(ReviewEditorSetting, EveryCommandAShellCanRunIsAccepted)
+TEST(ReviewEditorSetting, EveryCommandThatSplitsIntoAProgramAndArgumentsIsAccepted)
 {
     const std::vector<std::string> accepted = {
         "vim",
@@ -966,11 +966,11 @@ TEST(ReviewEditorSetting, EveryCommandAShellCanRunIsAccepted)
         "/usr/bin/vim",
         "\"/opt/my editor/bin/ed\" -w",
         "'/opt/my editor/bin/ed' -w",
-        "EDITOR_OPT=1 vi",
+        "/opt/my\\ editor/ed -w",
         "env TERM=xterm-256color vim -u NONE",
         "my-wrapper.sh --flag=\"a b\"",
         "editor-\xC3\xA9",
-        "vi # a comment the shell ignores",
+        "ed '$(not run)' ';' '|'",
         "not-installed-yet",
         std::string(kMaxReviewEditorBytes, 'v'),
     };
@@ -992,6 +992,10 @@ TEST(ReviewEditorSetting, ABlankLongBinaryOrMultiLineCommandIsRefusedWithAReason
         {"vi\tm", "`review-editor` must be one line, with no control characters"},
         {"vim\x1b[2J", "`review-editor` must be one line, with no control characters"},
         {"vim\x7f", "`review-editor` must be one line, with no control characters"},
+        {"\"/opt/my editor/ed -w", "`review-editor` is not a valid command: a double quote is not closed"},
+        {"ed 'unclosed", "`review-editor` is not a valid command: a single quote is not closed"},
+        {"ed \\", "`review-editor` is not a valid command: a backslash ends the command"},
+        {"\"\" -w", "`review-editor` is not a valid command: the command names no program"},
     };
     for (const auto& [command, message] : refused)
     {
