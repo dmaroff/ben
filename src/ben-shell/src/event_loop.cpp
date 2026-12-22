@@ -1677,8 +1677,10 @@ std::string Core::draw_thinking(WindowSize size)
 
 std::expected<void, IoError> Core::choice_input(std::string_view bytes)
 {
-    // Escape or the AI shortcut cancels, as for any pending request (ASK-8); Tab switches and
-    // Enter confirms. Nothing else is taken, and nothing is forwarded to bash or replayed.
+    // Escape or the AI shortcut cancels, as for any pending request (ASK-8); Tab and either arrow
+    // switch and Enter confirms, each alone in its read: a read that holds anything more, such as an
+    // arrow and Enter together, is discarded, so no run of keys can select and confirm at once.
+    // Nothing else is taken, and nothing is forwarded to bash or replayed.
     if (paste_.in_paste())
     {
         return {};
@@ -1687,7 +1689,8 @@ std::expected<void, IoError> Core::choice_input(std::string_view bytes)
     {
         return cancel_choice();
     }
-    if (bytes == "\t")
+    // The arrows as a terminal sends them in its normal and in its application cursor mode.
+    if (bytes == "\t" || bytes == "\x1b[C" || bytes == "\x1bOC" || bytes == "\x1b[D" || bytes == "\x1bOD")
     {
         choice_->toggle();
         return write_screen(draw_thinking(screen_size()));

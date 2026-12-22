@@ -34,7 +34,7 @@ Route route_submission(const Submission& submission)
 ChoiceLine choice_line(const ConversationChoice& choice)
 {
     // The selected option has brackets, so that it shows without colour; the other has blanks
-    // in their place, so that nothing moves when Tab is pressed.
+    // in their place, so that nothing moves when the selection does.
     const std::string continuing = choice.start_new ? " Continue " : "[Continue]";
     const std::string starting = choice.start_new ? "[Start new]" : " Start new ";
     ChoiceLine line{.text = "Conversation: "};
@@ -45,7 +45,7 @@ ChoiceLine choice_line(const ConversationChoice& choice)
     line.text += starting;
     line.selected_begin = choice.start_new ? start_at : continue_at;
     line.selected_end = line.selected_begin + (choice.start_new ? starting.size() : continuing.size());
-    line.text += "   Tab switches, Enter confirms, Esc cancels";
+    line.text += "   Tab/←/→ selects · Enter confirms · Esc cancels";
     return line;
 }
 

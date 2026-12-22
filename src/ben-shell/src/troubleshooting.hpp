@@ -79,6 +79,8 @@ struct ConversationChoice
     // The classification asked for session history: the Send step follows (S6d).
     bool wants_history = false;
 
+    // Tab, the right arrow and the left arrow: with two options the next and the previous are the same
+    // one, so each key goes to the other, and either way round wraps.
     void toggle() noexcept
     {
         start_new = !start_new;

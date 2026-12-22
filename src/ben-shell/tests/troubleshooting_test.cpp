@@ -106,7 +106,8 @@ TEST(ConversationChoiceLine, ContinueIsTheDefaultAndTheSelectedOptionIsMarked)
         switched.text.substr(switched.selected_begin, switched.selected_end - switched.selected_begin), "[Start new]");
     // Nothing moves when Tab is pressed, apart from the brackets.
     EXPECT_EQ(switched.text.size(), line.text.size());
-    EXPECT_NE(switched.text.find("Tab switches, Enter confirms, Esc cancels"), std::string::npos);
+    EXPECT_NE(switched.text.find("Tab/←/→ selects · Enter confirms · Esc cancels"), std::string::npos);
+    EXPECT_EQ(switched.text.find("Tab switches"), std::string::npos);
 
     choice.toggle();
     EXPECT_FALSE(choice.start_new);
