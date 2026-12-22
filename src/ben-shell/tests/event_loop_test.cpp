@@ -6762,6 +6762,109 @@ TEST(SendStep, SendTransmitsTheApprovedContextExactlyOnce)
     step.expect_nothing_ran();
 }
 
+// The shelf's highlight of the selected option of the Send step, as it is drawn.
+std::string highlighted(std::string_view option)
+{
+    return "\x1b[7m[" + std::string(option) + "]\x1b[27m";
+}
+
+TEST(SendStep, TabAndTheRightArrowAdvanceTheLeftArrowGoesBackAndBothWrapRound)
+{
+    SendStep step;
+    step.ask();
+    const auto expect_selected = [&step](std::string_view keys, std::string_view option)
+    {
+        const std::string drawn = step.shelf.screen.press(keys);
+        EXPECT_NE(drawn.find(highlighted(option)), std::string::npos)
+            << option << " after " << ::testing::PrintToString(std::string(keys)) << ": "
+            << ::testing::PrintToString(drawn);
+    };
+    // Cancel is selected first. Forward round: Send, Review, Cancel, and Send again.
+    expect_selected("\x1b[C", "Send");
+    expect_selected("\x1b[C", "Review");
+    expect_selected("\x1b[C", "Cancel");
+    expect_selected("\t", "Send");
+    expect_selected("\t", "Review");
+    // Back round: Send, then Cancel from Send, Review, Send.
+    expect_selected("\x1b[D", "Send");
+    expect_selected("\x1b[D", "Cancel");
+    expect_selected("\x1b[D", "Review");
+    expect_selected("\x1b[D", "Send");
+    // The same arrows with the terminal in application cursor mode.
+    expect_selected("\x1bOC", "Review");
+    expect_selected("\x1bOD", "Send");
+    expect_selected("\x1bOD", "Cancel");
+    EXPECT_TRUE(step.provider.troubleshootings().empty()) << "moving the selection sends nothing";
+    // Cancel is selected again: Enter ends the step and sends nothing.
+    step.shelf.screen.press("\r");
+    step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    expect_line(step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, TheRightArrowFromTheDefaultSelectsSendAndEnterSendsTheContextOnce)
+{
+    SendStep step;
+    step.ask();
+    const std::string drawn = step.shelf.screen.press("\x1b[C");
+    EXPECT_NE(drawn.find(highlighted("Send")), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_TRUE(step.provider.troubleshootings().empty()) << "choosing Send is not sending";
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(1));
+    ASSERT_TRUE(step.shelf.screen.shows("Look at the output.", step.from));
+    step.shelf.screen.settle(700ms);
+    const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 1U);
+    ASSERT_TRUE(sent[0].context().has_value());
+    EXPECT_NE(sent[0].context()->text().find("Command: echo ctx\"\"marker\n"), std::string::npos);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, AnArrowThatIsNotAloneInItsReadSelectsAndConfirmsNothing)
+{
+    SendStep step;
+    step.ask();
+    // Keys that arrive together, other arrows and modified arrows are discarded: Cancel stays selected, so no run of
+    // keys can select Send and confirm it at once.
+    for (const std::string_view keys :
+         {"\x1b[C\r", "\x1b[C\n", "\x1b[D\x1b[D", "\t\x1b[C", "\x1b[C\x1b[C", "\x1b[1;5C", "\x1b[1;2D", "\x1b[Z",
+          "\x1b[A", "\x1b[B", "\x1b[C\t\r"})
+    {
+        const std::string drawn = step.shelf.screen.press(keys);
+        EXPECT_EQ(drawn.find("[Send]"), std::string::npos) << ::testing::PrintToString(std::string(keys));
+        EXPECT_EQ(drawn.find("[Review]"), std::string::npos) << ::testing::PrintToString(std::string(keys));
+    }
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    step.shelf.screen.press("\r");
+    step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(step.provider.troubleshootings().empty()) << "Enter confirmed Cancel";
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    expect_line(step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, EscapeAndTheShortcutStillCancelAfterTheSelectionMoved)
+{
+    for (const std::string_view key : {std::string_view("\x1b"), kAsk})
+    {
+        SendStep step;
+        step.ask();
+        step.shelf.screen.press("\x1b[C");
+        step.shelf.screen.press(key);
+        step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(step.provider.troubleshootings().empty());
+        ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+        expect_line(step.shelf.session, kRequestLine, std::nullopt);
+        clear_line(step.shelf.session);
+        step.expect_nothing_ran();
+    }
+}
+
 TEST(SendStep, TheViewerKeyNeverSendsAndClosingTheViewerReturnsToCancel)
 {
     SendStep step;
@@ -6870,6 +6973,9 @@ TEST(SendStep, KeysTypedAheadOrOtherwiseCannotChooseSendAndNoneReachesBash)
     shelf.screen.press("\t");
     shelf.screen.press("\r");
     shelf.screen.press("\t\r");
+    shelf.screen.press("\x1b[C");
+    shelf.screen.press("\x1b[D");
+    shelf.screen.press("\x1b[C\r");
     provider.release();
     ASSERT_TRUE(shelf.screen.shows("[Cancel]", from)) << ::testing::PrintToString(session.shown().substr(from));
     EXPECT_EQ(session.shown().find("[Send]", from), std::string::npos);
@@ -7236,6 +7342,39 @@ TEST(ReviewEditor, ReviewWithoutChangesChangesNothingAndTheSameTextIsSentOnSend)
     review.send();
     EXPECT_EQ(review.sent_context(), review.original());
     EXPECT_FALSE(review.original().empty());
+    // The document is the executions and nothing else: no introduction, no numbering, no `$` prompt.
+    const std::string original = review.original();
+    EXPECT_TRUE(original.starts_with("Command: echo ctx\"\"marker\nDirectory: ")) << original;
+    EXPECT_NE(original.find("\nExit status: 0\nOutput (1 line):\n    ctxmarker\n"), std::string::npos) << original;
+    for (const std::string_view boilerplate : {"Recent commands", "oldest first", "square brackets", "[1]", "$ echo"})
+    {
+        EXPECT_EQ(original.find(boilerplate), std::string::npos) << boilerplate;
+    }
+    review.step.shelf.screen.settle(700ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, TheViewerTheEditorAndTheRequestAllCarryTheSameDocument)
+{
+    ReviewStep review{""};
+    review.step.ask();
+    // What the viewer shows before Review: the document, in a box, with nothing of Ben's added to it.
+    const std::string viewed = read_whole_viewer(review.step);
+    EXPECT_NE(viewed.find("CONTEXT TO SEND"), std::string::npos);
+    EXPECT_NE(viewed.find("Command: echo ctx\"\"marker"), std::string::npos) << ::testing::PrintToString(viewed);
+    EXPECT_NE(viewed.find("Exit status: 0"), std::string::npos);
+    EXPECT_NE(viewed.find("    ctxmarker"), std::string::npos);
+    for (const std::string_view boilerplate : {"Recent commands", "oldest first", "square brackets", "[1]"})
+    {
+        EXPECT_EQ(viewed.find(boilerplate), std::string::npos) << boilerplate;
+    }
+    review.step.shelf.screen.press("\x1b");
+    ASSERT_TRUE(review.review_until("No changes saved")) << review.step.shelf.session.shown();
+    review.send();
+    // The editor was given the document, and the request carries those bytes and no more.
+    EXPECT_EQ(review.sent_context(), review.original());
+    EXPECT_TRUE(review.original().starts_with("Command: echo ctx\"\"marker\n"));
     review.step.shelf.screen.settle(700ms);
     clear_line(review.step.shelf.session);
     review.step.expect_nothing_ran();

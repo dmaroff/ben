@@ -1823,8 +1823,9 @@ void Core::scroll_to_context_start()
 
 std::expected<void, IoError> Core::offer_input(std::string_view bytes)
 {
-    // Escape or the AI shortcut cancels, as for any pending request (ASK-8). Tab moves the
-    // selection and Enter confirms it, each alone in its read: a read that holds anything more,
+    // Escape or the AI shortcut cancels, as for any pending request (ASK-8). Tab and the right
+    // arrow move the selection forward, the left arrow back, round the three options in both
+    // directions, and Enter confirms it, each alone in its read: a read that holds anything more,
     // such as Tab and Enter together, is discarded, so no run of keys can select and confirm
     // Send at once. Nothing is forwarded to bash or replayed.
     if (paste_.in_paste())
@@ -1837,9 +1838,15 @@ std::expected<void, IoError> Core::offer_input(std::string_view bytes)
     }
     // A key says what Review's notice said was read: it goes, and the line is drawn without it.
     const bool had_notice = !std::exchange(offer_->notice, {}).empty();
-    if (bytes == "\t")
+    // The arrows as a terminal sends them in its normal and in its application cursor mode.
+    if (bytes == "\t" || bytes == "\x1b[C" || bytes == "\x1bOC")
     {
         offer_->choice.next();
+        return write_screen(draw_thinking(screen_size()));
+    }
+    if (bytes == "\x1b[D" || bytes == "\x1bOD")
+    {
+        offer_->choice.previous();
         return write_screen(draw_thinking(screen_size()));
     }
     if (bytes == "\r" || bytes == "\n")

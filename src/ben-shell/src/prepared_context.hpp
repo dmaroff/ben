@@ -6,7 +6,11 @@
 // sends nothing. Its `text` is the one document the user previews and, after Send, the bytes
 // that leave: no one regenerates, alters or expands it afterwards. It holds, per execution, the
 // command, the directories, the exit status and the output, never the user name, the host
-// name or any time (D-56).
+// name or any time (D-56). Nothing comes before the first execution, no introduction or
+// explanation: how to read the text is in Ben's fixed instructions, not in the text. Each execution
+// is `Command:`, `Directory:`, `Exit status:` and `Output:` lines, and a blank line separates
+// one from the next. Every line of Ben's own, labels and notes, starts at the left edge and every line of output is
+// indented four spaces, so a line of output never reads as a label or a note.
 //
 // Everything in it is untrusted data (SEC-10): control and invisible characters are removed, so
 // what is shown is what is sent; each value that looks like a secret is replaced by a marker, and

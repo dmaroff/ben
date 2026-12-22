@@ -122,11 +122,11 @@ ChoiceLine context_choice_line(
     add(Option::Cancel, "Cancel", true);
     if (!detail.empty())
     {
-        line.text += std::format("   {}   Tab switches, Enter confirms, Esc cancels", detail);
+        line.text += std::format("   {}   Tab/←/→ selects · Enter confirms · Esc cancels", detail);
         return line;
     }
     line.text += std::format(
-        "   {} {}, {}   Tab switches, Enter confirms, Esc cancels", executions,
+        "   {} {}, {}   Tab/←/→ selects · Enter confirms · Esc cancels", executions,
         executions == 1 ? "command" : "commands", context_size(bytes));
     return line;
 }

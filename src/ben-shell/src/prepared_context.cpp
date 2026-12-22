@@ -16,20 +16,14 @@ namespace ben::shell
 namespace
 {
 
-// What the label `[N] ` before an execution may take, for N up to 999.
-constexpr std::size_t kLabelReserve = 8;
+// The blank line that separates one execution from the next.
+constexpr std::size_t kSeparatorReserve = 1;
 // What the notes at the end may take: at most three lines of under 90 bytes each.
 constexpr std::size_t kFooterReserve = 256;
 // A cut moves to a line boundary when one lies this near (D-49).
 constexpr std::size_t kLineSearch = 1024;
 // Added to what an output must shrink by, to cover an omission line that grew.
 constexpr std::size_t kShrinkMargin = 64;
-
-constexpr std::string_view kPreamble =
-    "Recent commands in this terminal session, oldest first.\n"
-    "Output is standard output and standard error together, as text.\n"
-    "Notes in [square brackets] were added by Ben: they mark text that was left out, redacted or withheld.\n";
-constexpr std::string_view kNoRelevance = "No command matched the request, so these are the most recent ones.\n";
 
 // Characters that show nothing, and so can split a word the eye reads whole, or hide text: soft hyphen, the
 // combining grapheme joiner, Hangul and Braille fillers, Mongolian free variation selectors, zero-width
@@ -106,7 +100,7 @@ enum class OutputState
 struct Prepared
 {
     std::size_t index = 0;
-    // From the command line to the last note before the output.
+    // From the `Command:` line to the last note before the output.
     std::string header{};
     OutputState state = OutputState::None;
     // The output, cleaned and redacted. Only for `Present`.
@@ -126,27 +120,37 @@ Prepared prepare_execution(std::size_t index, const SelectableExecution& executi
     Prepared prepared{.index = index};
     const Redaction command = redact_sensitive(clean_for_context(execution.command, prepared.removed));
     prepared.redactions += command.count;
+    // The lines of a command that has several are lined up under the first.
+    constexpr std::string_view kCommandLabel = "Command:";
     bool first = true;
     for (const std::string_view line : lines_of(command.text))
     {
-        prepared.header += first ? "$ " : "        ";
+        if (first)
+        {
+            prepared.header += kCommandLabel;
+            prepared.header += line.empty() ? "" : " ";
+        }
+        else
+        {
+            prepared.header.append(kCommandLabel.size() + 1, ' ');
+        }
         prepared.header += line;
         prepared.header += '\n';
         first = false;
     }
     if (first)
     {
-        prepared.header = "$ \n";
+        prepared.header = std::string(kCommandLabel) + "\n";
     }
     prepared.header +=
-        "    directory: " + shown_path(execution.working_directory, home, prepared.removed, prepared.redactions) + "\n";
+        "Directory: " + shown_path(execution.working_directory, home, prepared.removed, prepared.redactions) + "\n";
     if (!execution.final_working_directory.empty() && execution.final_working_directory != execution.working_directory)
     {
-        prepared.header += "    directory afterwards: " +
+        prepared.header += "Directory afterwards: " +
                            shown_path(execution.final_working_directory, home, prepared.removed, prepared.redactions) +
                            "\n";
     }
-    prepared.header += "    exit status: " + (execution.exit_code ? std::to_string(*execution.exit_code) : "unknown");
+    prepared.header += "Exit status: " + (execution.exit_code ? std::to_string(*execution.exit_code) : "unknown");
     // The statuses of a pipeline, when they say more than the last one.
     std::string pipe;
     for (const char c : execution.pipe_status)
@@ -163,7 +167,7 @@ Prepared prepare_execution(std::size_t index, const SelectableExecution& executi
     prepared.header += '\n';
     if (execution.used_full_screen)
     {
-        prepared.header += "    [full-screen program: its screen is not included]\n";
+        prepared.header += "[full-screen program: its screen is not included]\n";
     }
 
     if (execution.output_evicted)
@@ -186,11 +190,11 @@ Prepared prepare_execution(std::size_t index, const SelectableExecution& executi
         prepared.original_size = static_cast<std::uint64_t>(std::max<std::int64_t>(execution.output->original_size, 0));
         if (execution.output->attribution == models::OutputAttribution::Uncertain)
         {
-            prepared.after = "    [output may include other output: a background job or a prompt hook]\n";
+            prepared.after = "[output may include other output: a background job or a prompt hook]\n";
         }
         else if (execution.output->attribution == models::OutputAttribution::Unattributable)
         {
-            prepared.after = "    [output not attributable: the command did not end normally]\n";
+            prepared.after = "[output not attributable: the command did not end normally]\n";
         }
     }
     return prepared;
@@ -253,14 +257,14 @@ std::string block_of(const Prepared& prepared, std::size_t cap)
         case OutputState::None:
             if (block.find("[full-screen program") == std::string::npos)
             {
-                block += "    no output\n";
+                block += "Output: none\n";
             }
             return block;
         case OutputState::Evicted:
-            block += "    [output removed to save memory]\n";
+            block += "Output: [output removed to save memory]\n";
             return block;
         case OutputState::Withheld:
-            block += "    [output withheld: the command may print credentials]\n";
+            block += "Output: [output withheld: the command may print credentials]\n";
             return block;
         case OutputState::Present:
             break;
@@ -289,7 +293,7 @@ std::string block_of(const Prepared& prepared, std::size_t cap)
     {
         label += "; shown in part";
     }
-    block += "    output (" + label + "):\n" + indented(shown, 6) + prepared.after;
+    block += "Output (" + label + "):\n" + indented(shown, 4) + prepared.after;
     return block;
 }
 
@@ -332,17 +336,11 @@ PreparedContext prepare_context(
     std::size_t max_bytes)
 {
     PreparedContext result{.relevance_found = ranking.relevance_found};
-    std::string preamble(kPreamble);
-    if (!ranking.relevance_found)
-    {
-        preamble += kNoRelevance;
-    }
-    preamble += '\n';
-    if (ranking.candidates.empty() || max_bytes <= preamble.size() + kFooterReserve + kLabelReserve)
+    if (ranking.candidates.empty() || max_bytes <= kFooterReserve + kSeparatorReserve)
     {
         return result;
     }
-    std::size_t remaining = max_bytes - preamble.size() - kFooterReserve;
+    std::size_t remaining = max_bytes - kFooterReserve;
 
     struct Chosen
     {
@@ -357,11 +355,11 @@ PreparedContext prepare_context(
         {
             continue;
         }
-        if (remaining <= kLabelReserve)
+        if (remaining <= kSeparatorReserve)
         {
             break;
         }
-        const std::size_t available = remaining - kLabelReserve;
+        const std::size_t available = remaining - kSeparatorReserve;
         // A command larger than the room is skipped before it is scanned; the scan is for what will be shown.
         if (executions[candidate.index].command.size() > available)
         {
@@ -397,7 +395,7 @@ PreparedContext prepare_context(
         {
             continue;
         }
-        remaining -= block.size() + kLabelReserve;
+        remaining -= block.size() + kSeparatorReserve;
         used[candidate.index] = true;
         chosen.push_back({.prepared = std::move(prepared), .block = std::move(block)});
     }
@@ -412,11 +410,15 @@ PreparedContext prepare_context(
             return left.prepared.index < right.prepared.index;
         });
 
-    std::string body = preamble;
-    std::size_t number = 0;
+    // The document is the executions and nothing before them: a blank line between one and the next.
+    std::string body;
     for (const Chosen& entry : chosen)
     {
-        body += std::format("[{}] ", ++number) + entry.block;
+        if (!body.empty())
+        {
+            body += '\n';
+        }
+        body += entry.block;
         result.redactions += entry.prepared.redactions;
         result.removed_characters += entry.prepared.removed;
         result.withheld += entry.prepared.state == OutputState::Withheld ? 1U : 0U;
@@ -429,6 +431,11 @@ PreparedContext prepare_context(
     std::string text = std::move(final_pass.text);
     result.executions = chosen.size();
     result.left_out = ranking.candidates.size() - chosen.size();
+    // Notes about the whole text come after a blank line, so they are not taken for part of the last output.
+    if (result.left_out > 0 || result.redactions > 0 || result.removed_characters > 0)
+    {
+        text += '\n';
+    }
     if (result.left_out > 0)
     {
         text += std::format(

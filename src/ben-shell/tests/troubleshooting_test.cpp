@@ -156,6 +156,38 @@ TEST(ContextChoiceStep, TabGoesRoundTheOptionsInTheOrderTheyAreDrawn)
     EXPECT_EQ(choice.selected, Option::Send);
 }
 
+TEST(ContextChoiceStep, TheLeftArrowGoesBackRoundTheOptionsAndWrapsFromSendToCancel)
+{
+    ContextChoice choice{.selected = Option::Send};
+    choice.previous();
+    EXPECT_EQ(choice.selected, Option::Cancel) << "back from the first option wraps to the last";
+    choice.previous();
+    EXPECT_EQ(choice.selected, Option::Review);
+    choice.previous();
+    EXPECT_EQ(choice.selected, Option::Send);
+    // Forward and back undo each other from every option.
+    for (const Option start : {Option::Send, Option::Review, Option::Cancel})
+    {
+        ContextChoice moved{.selected = start};
+        moved.next();
+        moved.previous();
+        EXPECT_EQ(moved.selected, start);
+        moved.previous();
+        moved.next();
+        EXPECT_EQ(moved.selected, start);
+    }
+}
+
+TEST(ContextChoiceStep, TheHelpNamesTheKeysThatSelectConfirmAndCancel)
+{
+    const std::string help = "Tab/\xE2\x86\x90/\xE2\x86\x92 selects \xC2\xB7 Enter confirms \xC2\xB7 Esc cancels";
+    EXPECT_EQ(help, "Tab/←/→ selects · Enter confirms · Esc cancels");
+    EXPECT_TRUE(context_choice_line({}, 3, 900, false).text.ends_with("   3 commands, 900 bytes   " + help));
+    EXPECT_TRUE(
+        context_choice_line({}, 3, 900, false, "edited, 900 bytes").text.ends_with("   edited, 900 bytes   " + help));
+    EXPECT_EQ(context_choice_line({}, 3, 900, false).text.find("Tab switches"), std::string::npos);
+}
+
 TEST(ContextChoiceStep, TheLineMarksTheSelectedOptionAndKeepsTheOptionsFirst)
 {
     for (const Option selected : {Option::Send, Option::Review, Option::Cancel})
@@ -170,9 +202,10 @@ TEST(ContextChoiceStep, TheLineMarksTheSelectedOptionAndKeepsTheOptionsFirst)
         EXPECT_LE(line.text.find("Cancel") + std::string_view("Cancel]").size(), ben::shell::kMinContextChoiceColumns)
             << line.text;
         EXPECT_NE(line.text.find("7 commands, 18 KiB"), std::string::npos);
+        // Everything before the help is ASCII: only the help has the arrows and the middle dot.
         EXPECT_TRUE(
             std::ranges::all_of(
-                line.text,
+                line.text.substr(0, line.text.find("Tab/")),
                 [](char byte)
                 {
                     return byte >= 0x20 && byte < 0x7F;
@@ -204,7 +237,7 @@ TEST(ContextChoiceStep, AfterReviewTheLineSaysWhatBenChangedInTheEditedTextAndKe
         << "a notice comes before everything";
     const ben::shell::ChoiceLine line =
         context_choice_line({.selected = Option::Cancel}, 3, 900, false, "edited, 900 bytes");
-    EXPECT_TRUE(line.text.starts_with("History:  Send    Review   [Cancel]   edited, 900 bytes   Tab switches"));
+    EXPECT_TRUE(line.text.starts_with("History:  Send    Review   [Cancel]   edited, 900 bytes   Tab/"));
     EXPECT_EQ(line.text.find("3 commands"), std::string::npos);
     EXPECT_EQ(line.text.substr(line.selected_begin, line.selected_end - line.selected_begin), "[Cancel]");
 }

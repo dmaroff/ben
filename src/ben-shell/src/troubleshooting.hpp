@@ -85,7 +85,7 @@ struct ConversationChoice
     }
 };
 
-// The one line that shows the choice, and the part of it that is selected. Plain ASCII.
+// The one line that shows the choice, and the part of it that is selected. The selected part is ASCII.
 struct ChoiceLine
 {
     std::string text{};
@@ -109,11 +109,20 @@ struct ContextChoice
     // Cancel is the default, so a stray Enter sends nothing (decision 2).
     Option selected = Option::Cancel;
 
-    // Tab: the options in the order they are drawn, Send, Review, Cancel, and round again.
+    // Tab and the right arrow: the options in the order they are drawn, Send, Review, Cancel, and
+    // round again.
     void next() noexcept
     {
         selected = selected == Option::Send     ? Option::Review
                    : selected == Option::Review ? Option::Cancel
+                                                : Option::Send;
+    }
+
+    // The left arrow: the same order backwards, from Send round to Cancel.
+    void previous() noexcept
+    {
+        selected = selected == Option::Send     ? Option::Cancel
+                   : selected == Option::Cancel ? Option::Review
                                                 : Option::Send;
     }
 };
@@ -129,7 +138,8 @@ inline constexpr std::size_t kMinContextChoiceColumns = 40;
 // colour, and its position. The options come first, so a narrow terminal cuts only the counts and
 // the help. `executions` and `bytes` describe the text to send. While `viewing` the line says
 // that nothing is being sent, as the keys are the viewer's. A non-empty `detail` takes the place of
-// the counts, for what the counts no longer say (`context_detail`). Plain ASCII.
+// the counts, for what the counts no longer say (`context_detail`). The options and counts are ASCII;
+// only the help at the end has the arrows and the middle dot, each one column wide.
 [[nodiscard]] ChoiceLine context_choice_line(
     const ContextChoice& choice,
     std::size_t executions,
