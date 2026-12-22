@@ -133,12 +133,29 @@ std::expected<RawModeGuard, IoError> RawModeGuard::enable_on(int descriptor)
     {
         return std::unexpected(last_os_error());
     }
-    return RawModeGuard(FileDescriptor(), descriptor, original);
+    return RawModeGuard(FileDescriptor(), descriptor, original, raw);
 }
 
 RawModeGuard::RawModeGuard(RawModeGuard&& other) noexcept
-    : owned_(std::move(other.owned_)), descriptor_(std::exchange(other.descriptor_, -1)), original_(other.original_)
+    : owned_(std::move(other.owned_)), descriptor_(std::exchange(other.descriptor_, -1)), original_(other.original_),
+      raw_(other.raw_)
 {
+}
+
+void RawModeGuard::use_original() const noexcept
+{
+    if (descriptor_ >= 0)
+    {
+        ::tcsetattr(descriptor_, TCSADRAIN, &original_);
+    }
+}
+
+void RawModeGuard::use_raw() const noexcept
+{
+    if (descriptor_ >= 0)
+    {
+        ::tcsetattr(descriptor_, TCSADRAIN, &raw_);
+    }
 }
 
 RawModeGuard::~RawModeGuard()

@@ -317,4 +317,20 @@ std::vector<std::string> SessionHistory::recall()
     return std::move(*requests);
 }
 
+std::optional<PreparedContext> SessionHistory::prepare_context(std::string_view request, std::string_view home)
+{
+    if (stopped_)
+    {
+        return std::nullopt;
+    }
+    const std::expected<std::vector<SelectableExecution>, data::DataError> executions =
+        data::bash_execution_repository::recent(database_, session_id_);
+    if (!executions)
+    {
+        stopped_ = true;
+        return std::nullopt;
+    }
+    return ben::shell::prepare_context(*executions, rank_executions(*executions, request), home);
+}
+
 } // namespace ben::shell

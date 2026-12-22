@@ -3,6 +3,10 @@
 # session directory and token, the core event loop, line access and prompt state.
 add_library(ben-shell STATIC
     src/chat_settings.cpp
+    src/context_selection.cpp
+    src/prepared_context.cpp
+    src/review_editor.cpp
+    src/sensitive_data.cpp
     src/command_line.cpp
     src/utf8.cpp
     src/file_descriptor.cpp
@@ -68,6 +72,10 @@ target_compile_options(ben-shell PRIVATE
 
 add_executable(ben-shell-tests
     tests/chat_settings_test.cpp
+    tests/context_selection_test.cpp
+    tests/prepared_context_test.cpp
+    tests/review_editor_test.cpp
+    tests/sensitive_data_test.cpp
     tests/command_line_test.cpp
     tests/bash_version_test.cpp
     tests/filter_test.cpp
@@ -102,7 +110,9 @@ add_executable(ben-shell-tests
 )
 # The tests also cover the private parts, such as the message filter.
 target_include_directories(ben-shell-tests PRIVATE src ${CMAKE_CURRENT_BINARY_DIR}/generated)
-target_compile_definitions(ben-shell-tests PRIVATE BEN_INTEGRATION_SCRIPT_FILE="${BEN_INTEGRATION_SCRIPT_FILE}")
+target_compile_definitions(
+    ben-shell-tests PRIVATE BEN_INTEGRATION_SCRIPT_FILE="${BEN_INTEGRATION_SCRIPT_FILE}"
+    BEN_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_compile_options(ben-shell-tests PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>
 )

@@ -14,6 +14,8 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +24,7 @@
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "file_descriptor.hpp"
 #include "session_dir.hpp"
@@ -197,6 +200,68 @@ private:
     std::optional<OutputReader> reader_;
 };
 
+// What a terminal would show of `output`: escape sequences removed, a carriage return moving back to the start
+// of the line so that what follows overwrites it, one string per line, and no empty line at the end.
+std::vector<std::string> visible_lines(const std::string& output)
+{
+    std::vector<std::string> lines{""};
+    std::size_t column = 0;
+    for (std::size_t at = 0; at < output.size(); ++at)
+    {
+        const char byte = output[at];
+        if (byte == '\x1b')
+        {
+            // `ESC [` then parameters, then a final letter or `~`; or `ESC` and one more character.
+            if (at + 1 < output.size() && output[at + 1] == '[')
+            {
+                at += 2;
+                while (at < output.size() && !std::isalpha(static_cast<unsigned char>(output[at])) && output[at] != '~')
+                {
+                    ++at;
+                }
+            }
+            else
+            {
+                ++at;
+            }
+        }
+        else if (byte == '\r')
+        {
+            column = 0;
+        }
+        else if (byte == '\n')
+        {
+            lines.emplace_back();
+            column = 0;
+        }
+        else
+        {
+            std::string& line = lines.back();
+            if (column < line.size())
+            {
+                line[column] = byte;
+            }
+            else
+            {
+                line += byte;
+            }
+            ++column;
+        }
+    }
+    while (!lines.empty() && lines.back().empty())
+    {
+        lines.pop_back();
+    }
+    return lines;
+}
+
+// Whether a line of its own says only `exit`, as bash prints it when the shell ends.
+bool shows_bash_exit_line(const std::string& output)
+{
+    const std::vector<std::string> lines = visible_lines(output);
+    return std::ranges::find(lines, std::string("exit")) != lines.end();
+}
+
 TEST(Run, BashRunsInsideBenAndExitingRestoresTheTerminal)
 {
     RunningBen ben;
@@ -209,10 +274,102 @@ TEST(Run, BashRunsInsideBenAndExitingRestoresTheTerminal)
 
     ben.type("exit\r");
     EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
-    // Bash printed `exit` and a new line, so the message starts on a line of its own.
-    EXPECT_NE(ben.output().find("exit\r\nExiting Ben...\r\n"), std::string::npos) << ben.output();
+    // Bash's own `exit` line is not shown, and the message follows the typed command on the next line.
+    const std::vector<std::string> lines = visible_lines(ben.output());
+    ASSERT_GE(lines.size(), 2U) << ben.output();
+    EXPECT_TRUE(lines[lines.size() - 2].ends_with("$ exit")) << ben.output();
+    EXPECT_EQ(lines.back(), "Exiting Ben...") << ben.output();
     EXPECT_TRUE(ben.terminal_restored());
     EXPECT_FALSE(ben.left_temporary_files()) << "the session directory is removed";
+}
+
+// Bash itself prints `exit` when an interactive shell ends, after the line the user typed (or after Ctrl+D). Ben
+// does not show that line: the typed command stays, and only Ben's own message follows it.
+TEST(Run, ExitShowsOnlyTheTypedCommandAndBensMessage)
+{
+    for (const std::string_view command : {"exit\r", "exit 3\r", "  exit  \r"})
+    {
+        RunningBen ben;
+        ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+        ben.type(command);
+        EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
+        EXPECT_FALSE(shows_bash_exit_line(ben.output())) << command << ": " << ben.output();
+        const std::vector<std::string> lines = visible_lines(ben.output());
+        ASSERT_GE(lines.size(), 2U) << ben.output();
+        EXPECT_TRUE(lines[lines.size() - 2].contains("$ ")) << ben.output();
+        EXPECT_TRUE(lines[lines.size() - 2].contains("exit")) << "the user's own entry stays: " << ben.output();
+        EXPECT_EQ(lines.back(), "Exiting Ben...") << ben.output();
+        EXPECT_TRUE(ben.terminal_restored());
+        EXPECT_FALSE(ben.left_temporary_files());
+    }
+}
+
+TEST(Run, ExitAfterAnotherCommandKeepsThatCommandsOutput)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    ben.type("echo kept-$((40+2)); exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
+    const std::vector<std::string> lines = visible_lines(ben.output());
+    EXPECT_NE(std::ranges::find(lines, std::string("kept-42")), lines.end()) << ben.output();
+    EXPECT_FALSE(shows_bash_exit_line(ben.output())) << ben.output();
+    EXPECT_EQ(lines.back(), "Exiting Ben...") << ben.output();
+}
+
+TEST(Run, CtrlDEndsTheSessionWithoutBashsExitLine)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    ben.type("\x04");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
+    EXPECT_FALSE(shows_bash_exit_line(ben.output())) << ben.output();
+    const std::vector<std::string> lines = visible_lines(ben.output());
+    EXPECT_EQ(lines.back(), "Exiting Ben...") << ben.output();
+    EXPECT_TRUE(ben.terminal_restored());
+    EXPECT_FALSE(ben.left_temporary_files());
+}
+
+TEST(Run, ACommandThatPrintsExitIsShownAndTheSessionGoesOn)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    ben.type("echo exit\r");
+    // Bash's output, not its own message: the shell does not end, so it is shown.
+    ASSERT_TRUE(ben.wait_for("\rexit\r\n")) << ben.output();
+    ben.type("echo still-here-$((40+2))\r");
+    ASSERT_TRUE(ben.wait_for("still-here-42\r\n")) << ben.output();
+    EXPECT_TRUE(shows_bash_exit_line(ben.output())) << ben.output();
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
+}
+
+TEST(Run, ALineOfExitThatIsFollowedByMoreOutputIsNotHeldBackForLong)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    // The line is shown within a moment, well before the command ends: the shell is not ending.
+    ben.type("echo exit; sleep 3\r");
+    EXPECT_TRUE(ben.wait_for("\rexit\r\n", 1500ms)) << ben.output();
+    ben.type("\x03");
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
+}
+
+TEST(Run, ExitRefusedBecauseOfAStoppedJobShowsBashsLineAndTheWarning)
+{
+    RunningBen ben;
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    // `exit` with a stopped job: bash prints `exit`, then warns and stays, so its line is real output to show.
+    ben.type("sleep 300 & kill -STOP $!\r");
+    ASSERT_TRUE(ben.wait_for("Stopped")) << ben.output();
+    ASSERT_TRUE(ben.wait_for("$ ")) << ben.output();
+    const std::size_t before = ben.output().size();
+    ben.type("exit\r");
+    ASSERT_TRUE(ben.wait_for("There are stopped jobs.")) << ben.output();
+    EXPECT_TRUE(shows_bash_exit_line(ben.output().substr(before))) << ben.output().substr(before);
+    ben.type("exit\r");
+    EXPECT_EQ(ben.wait_for_exit(), 0) << ben.output();
 }
 
 TEST(Run, TheMessageStartsOnANewLineAfterAnUnfinishedLine)

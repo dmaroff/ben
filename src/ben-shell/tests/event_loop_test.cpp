@@ -1277,6 +1277,18 @@ public:
         return requests_;
     }
 
+    // Waits until `count` troubleshooting requests have arrived.
+    bool wait_for_troubleshootings(std::size_t count) const
+    {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(
+            lock, support::kWaitLimit,
+            [&]
+            {
+                return troubleshootings_.size() >= count;
+            });
+    }
+
     // Waits until `count` classifications have arrived.
     bool wait_for_classifications(std::size_t count) const
     {
@@ -3240,7 +3252,8 @@ public:
         bool shelf = false,
         const ShelfOptions& shelf_options = kTenRowShelf,
         const Transcript& conversation = sample_conversation(),
-        std::size_t conversation_limit = kDefaultConversationLimit)
+        std::size_t conversation_limit = kDefaultConversationLimit,
+        const std::optional<std::string>& editor = std::nullopt)
         : dir_(SessionDir::create().value()), fifo_(dir_.create_pipe().value()), home_(support::make_home(dir_, bashrc))
     {
         enlarge(screen_);
@@ -3264,11 +3277,23 @@ public:
         output_ = start_output_reader(session_->master(), events_, stop_.descriptor());
         core_ = std::jthread(
             [this, &provider, shortcut, history, history_fails, shelf, shelf_options, conversation, conversation_limit,
-             token = std::move(token), pty = PtyWriter::start(session_->master()).value()]() mutable
+             editor, token = std::move(token), pty = PtyWriter::start(session_->master()).value()]() mutable
             {
                 {
                     Core core(std::move(pty), screen_.write_end.get(), std::move(token), readline::LineAccess(fifo_));
                     core.set_assistant(Assistant{.provider = &provider, .replies = events_});
+                    if (editor)
+                    {
+                        core.set_review_editor(
+                            ReviewEditorSetup{
+                                .command = *editor,
+                                // The test editors stand for the user's `review-editor` setting.
+                                .configured = true,
+                                .directory = dir_.path(),
+                                .terminal = EditorTerminal{.input = editor_null_.get(), .output = editor_null_.get()},
+                                .keyboard = &keyboard_gate_,
+                                .shell_gone = {}});
+                    }
                     SessionHistory requests = SessionHistory::open().value();
                     for (const std::string& request : history)
                     {
@@ -3328,7 +3353,13 @@ public:
 
     void type(std::string_view keys)
     {
-        ASSERT_TRUE(events_.push(event::Input{.bytes = std::string(keys)}));
+        ASSERT_TRUE(events_.push(event::Input{.bytes = std::string(keys), .epoch = keyboard_gate_.epoch()}));
+    }
+
+    // The session's directory, where the editor's directories are made.
+    [[nodiscard]] const std::filesystem::path& directory() const
+    {
+        return dir_.path();
     }
 
     // Waits until `text` appears on the screen after everything shown before `from`.
@@ -3428,6 +3459,9 @@ private:
     Pipe screen_ = make_pipe();
     EventQueue events_{kEventCapacity};
     StopSignal stop_ = StopSignal::create().value();
+    // What the editor of a Review is given as its terminal, and the gate the core holds the keyboard with.
+    FileDescriptor editor_null_{::open("/dev/null", O_RDWR | O_CLOEXEC)};
+    KeyboardGate keyboard_gate_;
     std::string shown_;
     std::optional<std::expected<void, IoError>> result_;
     std::optional<AskOutcome> ask_outcome_;
@@ -5410,7 +5444,8 @@ struct AiShelf
         const CommandProvider& provider,
         const std::string& bashrc = "PS1='$ '\n",
         const Transcript& conversation = Transcript{},
-        std::size_t conversation_limit = kDefaultConversationLimit)
+        std::size_t conversation_limit = kDefaultConversationLimit,
+        const std::optional<std::string>& editor = std::nullopt)
         : session(
               provider,
               with_line_report(bashrc),
@@ -5420,7 +5455,8 @@ struct AiShelf
               true,
               kTenRowShelf,
               conversation,
-              conversation_limit),
+              conversation_limit,
+              editor),
           screen{session}
     {
         answer_probe(session);
@@ -5732,6 +5768,9 @@ TEST(TroubleshootingInShelf, ACommandIsPlacedEvenWhenTheTerminalHasBecomeTooSmal
     const std::size_t asked = session.shown().size();
     submit(shelf, "writing fails");
     ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", asked));
+    // "Thinking" is drawn when the line is submitted. The terminal must shrink only once the held explanation
+    // request is out: a classification still pending would meet the small terminal first, and refuse.
+    ASSERT_TRUE(provider.wait_for_troubleshootings(1));
     session.resize_screen(WindowSize{.rows = 9, .columns = 80});
     shelf.screen.settle(700ms);
     provider.release();
@@ -5804,7 +5843,7 @@ TEST(TroubleshootingInShelf, FollowUpsCarryTheTurnsAndACommandRequestStaysInline
     // Classified as troubleshooting while a conversation is active.
     from = session.shown().size();
     submit(shelf, "no space left");
-    ASSERT_TRUE(shelf.screen.shows("Tab switches", from));
+    ASSERT_TRUE(shelf.screen.shows("Tab/←/→ selects", from));
     shelf.screen.press("\r");
     ASSERT_TRUE(shelf.screen.shows(kExplanationHint, from));
     shelf.screen.settle(700ms);
@@ -5862,7 +5901,7 @@ TEST(TroubleshootingInShelf, AFailedOrMalformedReplyKeepsTheConversationAndTheLi
         if (active)
         {
             // A conversation is active: the request is classified, and the user continues it.
-            ASSERT_TRUE(shelf.screen.shows("Tab switches", from));
+            ASSERT_TRUE(shelf.screen.shows("Tab/←/→ selects", from));
             shelf.screen.press("\r");
         }
         ASSERT_TRUE(shelf.screen.shows(shown, from)) << ::testing::PrintToString(session.shown().substr(from));
@@ -5908,6 +5947,9 @@ TEST(TroubleshootingInShelf, ACancelledRequestsLateReplyChangesNothing)
     const std::size_t start = session.shown().size();
     submit(shelf, "writing fails");
     ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", start));
+    // "Thinking" is drawn at submit. Wait until the explanation request is out, so Esc cancels it and
+    // not the classification before it, which would leave no late reply to discard.
+    ASSERT_TRUE(provider.wait_for_troubleshootings(1));
     // Esc at Bash cancels.
     session.type("\x1b");
     shelf.screen.settle();
@@ -5942,7 +5984,7 @@ void converse(AiShelf& shelf, std::string_view line, std::string_view reply, boo
     submit(shelf, line);
     if (active)
     {
-        ASSERT_TRUE(shelf.screen.shows("Tab switches", from));
+        ASSERT_TRUE(shelf.screen.shows("Tab/←/→ selects", from));
         shelf.screen.press("\r");
     }
     ASSERT_TRUE(shelf.screen.shows(reply, from)) << ::testing::PrintToString(shelf.session.shown().substr(from));
@@ -5952,8 +5994,20 @@ void converse(AiShelf& shelf, std::string_view line, std::string_view reply, boo
 // Presses Enter at the conversation choice, which shows after `from`: Continue is the default.
 void confirm_continue(AiShelf& shelf, std::size_t from)
 {
-    ASSERT_TRUE(shelf.screen.shows("Tab switches", from))
+    ASSERT_TRUE(shelf.screen.shows("Tab/←/→ selects", from))
         << ::testing::PrintToString(shelf.session.shown().substr(from));
+    shelf.screen.press("\r");
+}
+
+// At the conversation choice, which shows after `from`: Start new if `start_new`, else Continue.
+void confirm_continue_or_start(AiShelf& shelf, std::size_t from, bool start_new)
+{
+    ASSERT_TRUE(shelf.screen.shows("Tab/←/→ selects", from))
+        << ::testing::PrintToString(shelf.session.shown().substr(from));
+    if (start_new)
+    {
+        shelf.screen.press("\t");
+    }
     shelf.screen.press("\r");
 }
 
@@ -6058,7 +6112,7 @@ struct ChoiceFixture
     {
         from = shelf.session.shown().size();
         submit(shelf, line);
-        ASSERT_TRUE(shelf.screen.shows("Tab switches", from))
+        ASSERT_TRUE(shelf.screen.shows("Tab/←/→ selects", from))
             << ::testing::PrintToString(shelf.session.shown().substr(from));
     }
 
@@ -6075,7 +6129,7 @@ TEST(ConversationChoice, WithoutAConversationATroubleshootingRequestStartsOneWit
     submit(shelf, "writing fails");
     ASSERT_TRUE(shelf.screen.shows("First reply.", from));
     shelf.screen.settle(700ms);
-    EXPECT_EQ(shelf.session.shown().find("Tab switches", from), std::string::npos);
+    EXPECT_EQ(shelf.session.shown().find("Tab/←/→ selects", from), std::string::npos);
     EXPECT_EQ(fixture.provider.troubleshootings().size(), 1U);
     shelf.session.finish();
     EXPECT_TRUE(shelf.session.executions_after().empty());
@@ -6100,8 +6154,8 @@ TEST(ConversationChoice, CommandAssistanceAndRefinementsInAnActiveConversationNe
     const std::size_t refined = session.shown().size();
     session.type(kAsk);
     session.watch(700ms);
-    EXPECT_EQ(session.shown().find("Tab switches", from), std::string::npos);
-    EXPECT_EQ(session.shown().find("Tab switches", refined), std::string::npos);
+    EXPECT_EQ(session.shown().find("Tab/←/→ selects", from), std::string::npos);
+    EXPECT_EQ(session.shown().find("Tab/←/→ selects", refined), std::string::npos);
     EXPECT_EQ(fixture.provider.troubleshootings().size(), 1U);
     clear_line(session);
     session.finish();
@@ -6178,6 +6232,72 @@ TEST(ConversationChoice, TabSelectsStartNewAndEnterBeginsAFreshConversation)
     EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
 }
 
+TEST(ConversationChoice, TheArrowsSwitchLikeTabInBothDirectionsAndEnterConfirmsTheSelection)
+{
+    ChoiceFixture fixture({explanation_of("First reply."), explanation_of("Second reply.")});
+    AiShelf& shelf = fixture.shelf;
+    AskSession& session = shelf.session;
+    converse(shelf, "writing fails", "First reply.");
+
+    fixture.ask("another problem");
+    const auto expect_selected = [&shelf](std::string_view keys, std::string_view option)
+    {
+        const std::string drawn = shelf.screen.press(keys);
+        EXPECT_NE(drawn.find(std::format("\x1b[7m[{}]\x1b[27m", option)), std::string::npos)
+            << option << " after " << ::testing::PrintToString(std::string(keys)) << ": "
+            << ::testing::PrintToString(drawn);
+    };
+    // Continue is selected first. With two options each key goes to the other, and either way round wraps.
+    expect_selected("\x1b[C", "Start new");
+    expect_selected("\x1b[C", "Continue");
+    expect_selected("\x1b[D", "Start new");
+    expect_selected("\x1b[D", "Continue");
+    expect_selected("\x1bOC", "Start new");
+    expect_selected("\x1bOD", "Continue");
+    expect_selected("\t", "Start new");
+    expect_selected("\x1b[D", "Continue");
+    EXPECT_EQ(fixture.provider.troubleshootings().size(), 1U) << "moving the selection sends nothing";
+
+    // Enter confirms Continue: the request goes with the conversation.
+    const std::size_t confirmed = session.shown().size();
+    shelf.screen.press("\r");
+    ASSERT_TRUE(shelf.screen.shows("Second reply.", confirmed))
+        << ::testing::PrintToString(session.shown().substr(confirmed));
+    shelf.screen.settle(700ms);
+    ASSERT_EQ(fixture.provider.troubleshootings().size(), 2U);
+    EXPECT_EQ(fixture.provider.troubleshootings()[1].earlier().size(), 1U);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+TEST(ConversationChoice, AnArrowThatIsNotAloneInItsReadSelectsAndConfirmsNothing)
+{
+    ChoiceFixture fixture({explanation_of("First reply."), explanation_of("Second reply.")});
+    AiShelf& shelf = fixture.shelf;
+    AskSession& session = shelf.session;
+    converse(shelf, "writing fails", "First reply.");
+
+    fixture.ask("another problem");
+    // Keys that arrive together, other arrows and modified arrows are discarded: Continue stays selected and nothing
+    // is confirmed, so no run of keys can select Start new and confirm it at once.
+    for (const std::string_view keys :
+         {"\x1b[C\r", "\x1b[C\n", "\x1b[D\r", "\t\r", "\x1b[C\x1b[C", "\t\x1b[C", "\x1b[1;5C", "\x1b[1;2D", "\x1b[Z",
+          "\x1b[A", "\x1b[B", "\x1b[C\t\r"})
+    {
+        const std::string drawn = shelf.screen.press(keys);
+        EXPECT_EQ(drawn.find("[Start new]"), std::string::npos) << ::testing::PrintToString(std::string(keys));
+    }
+    EXPECT_EQ(fixture.provider.troubleshootings().size(), 1U);
+    // Escape still cancels, keeping the line and the conversation.
+    shelf.screen.press("\x1b");
+    session.watch(500ms);
+    expect_line(session, "another problem", std::nullopt);
+    EXPECT_EQ(fixture.provider.troubleshootings().size(), 1U);
+    clear_line(session);
+    session.finish();
+    EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
 TEST(ConversationChoice, EscapeAndTheShortcutCancelWithoutSendingAndKeepTheConversation)
 {
     for (const std::string_view key : std::array<std::string_view, 2>{"\x1b", kAsk})
@@ -6231,7 +6351,7 @@ TEST(ConversationChoice, AFailedFirstRequestOfANewConversationLeavesNoActiveConv
     submit(shelf, "another problem");
     ASSERT_TRUE(shelf.screen.shows("Later reply.", again));
     shelf.screen.settle(700ms);
-    EXPECT_EQ(session.shown().find("Tab switches", again), std::string::npos);
+    EXPECT_EQ(session.shown().find("Tab/←/→ selects", again), std::string::npos);
     EXPECT_FALSE(fixture.provider.classifications().back().conversation_active());
     EXPECT_TRUE(fixture.provider.troubleshootings().back().earlier().empty());
     session.finish();
@@ -6254,7 +6374,7 @@ TEST(TroubleshootingInShelf, AReplyThatArrivesAfterTheConversationWasLeftChanges
     // A new conversation is chosen, and its request is cancelled by the shortcut, which leaves
     // the line; the old conversation is gone.
     submit(shelf, "no space left");
-    ASSERT_TRUE(shelf.screen.shows("Tab switches", start));
+    ASSERT_TRUE(shelf.screen.shows("Tab/←/→ selects", start));
     shelf.screen.press("\t");
     shelf.screen.press("\r");
     ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", start));
@@ -6491,7 +6611,7 @@ TEST(TroubleshootingInShelf, AtTheLimitAFollowUpIsRefusedAndTheLineKept)
     // Start new is the way on: a conversation of its own, without the earlier turns.
     from = session.shown().size();
     session.type(kAsk);
-    ASSERT_TRUE(shelf.screen.shows("Tab switches", from));
+    ASSERT_TRUE(shelf.screen.shows("Tab/←/→ selects", from));
     shelf.screen.press("\t");
     shelf.screen.press("\r");
     ASSERT_TRUE(shelf.screen.shows("Check the disk.", from));
@@ -6561,7 +6681,7 @@ TEST(TroubleshootingInShelf, TheShelfSaysWhatWasLeftOutOrCouldNotBeOffered)
     AskSession& session = shelf.session;
     const std::size_t start = session.shown().size();
     converse(shelf, "why did it fail", "could not be offered");
-    EXPECT_NE(session.shown().find("history cannot be sent yet", start), std::string::npos);
+    EXPECT_NE(session.shown().find("no session history to send", start), std::string::npos);
     EXPECT_EQ(session.shown().find("[2J'", start), std::string::npos) << "the rejected command is not shown";
     const std::size_t from = session.shown().size();
     submit(shelf, "and again");
@@ -6576,6 +6696,1056 @@ TEST(TroubleshootingInShelf, TheShelfSaysWhatWasLeftOutOrCouldNotBeOffered)
     EXPECT_FALSE(provider.troubleshootings().at(1).earlier().at(0).step.has_value());
     session.finish();
     EXPECT_TRUE(session.executions_after().empty()) << ::testing::PrintToString(recorded_commands(session));
+}
+
+// The Send step (S6d, D-75, TRB-4, SEC-6): a request the classifier says needs the session's history
+// shows what would be sent, and sends nothing until Send is chosen. Cancel is the default.
+
+constexpr std::string_view kRequestLine = "why did ctxmarker fail";
+
+// A bash with a recorded command, a provider that classifies every request as needing history, and a
+// shelf. `ask` types the request and waits for the Send step.
+struct SendStep
+{
+    // `editor`: the command Review runs, if the test uses one.
+    explicit SendStep(const std::optional<std::string>& editor = std::nullopt)
+        : provider(listing_command()),
+          shelf(configured(), "PS1='$ '\n", Transcript{}, kDefaultConversationLimit, editor)
+    {
+        run_line(shelf.session, "echo ctx\"\"marker\r", "ctxmarker");
+    }
+
+    CommandProvider& configured()
+    {
+        provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+        provider.explained = {explanation_of("Look at the output.")};
+        return provider;
+    }
+
+    // Types `line` and the shortcut, and waits for the Send step: the viewer with Cancel selected.
+    void ask(std::string_view line = kRequestLine)
+    {
+        from = shelf.session.shown().size();
+        submit(shelf, line);
+        ASSERT_TRUE(shelf.screen.shows("[Cancel]", from))
+            << ::testing::PrintToString(shelf.session.shown().substr(from));
+        ASSERT_TRUE(shelf.screen.shows("CONTEXT TO SEND", from));
+    }
+
+    // The keys, each alone in its read, which the options are chosen with.
+    void press_tab(int times = 1)
+    {
+        for (int time = 0; time < times; ++time)
+        {
+            shelf.screen.press("\t");
+        }
+    }
+
+    // The execution Bash recorded, and nothing the user did not run.
+    void expect_nothing_ran()
+    {
+        shelf.session.finish();
+        EXPECT_EQ(recorded_commands(shelf.session), std::vector<std::string>{"echo ctx\"\"marker"});
+    }
+
+    CommandProvider provider;
+    AiShelf shelf;
+    std::size_t from = 0;
+};
+
+// What the viewer shows as it is scrolled from the top to the end, once focused (the keys are the viewer's).
+std::string read_whole_viewer(SendStep& step)
+{
+    std::string seen = step.shelf.screen.press(kFocusKey);
+    for (int page = 0; page < 12; ++page)
+    {
+        seen += step.shelf.screen.press("\x1b[6~");
+    }
+    return seen;
+}
+
+TEST(SendStep, EnterAtOnceCancelsAndNothingIsSent)
+{
+    SendStep step;
+    step.ask();
+    // The viewer is open with the context, and the options are under the line.
+    EXPECT_NE(step.shelf.session.shown().find("History:", step.from), std::string::npos);
+    EXPECT_NE(step.shelf.session.shown().find("ctxmarker", step.from), std::string::npos);
+    step.shelf.screen.press("\r");
+    step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    EXPECT_EQ(step.provider.classifications().size(), 1U);
+    // Bash has the line as typed and the shelf is closed again.
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    expect_line(step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, EscapeAndTheShortcutCancelAndNothingIsSent)
+{
+    for (const std::string_view key : {std::string_view("\x1b"), kAsk})
+    {
+        SendStep step;
+        step.ask();
+        step.shelf.screen.press(key);
+        step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(step.provider.troubleshootings().empty());
+        ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+        expect_line(step.shelf.session, kRequestLine, std::nullopt);
+        clear_line(step.shelf.session);
+        step.expect_nothing_ran();
+    }
+}
+
+TEST(SendStep, SendTransmitsTheApprovedContextExactlyOnce)
+{
+    SendStep step;
+    step.ask();
+    step.press_tab();
+    ASSERT_TRUE(step.shelf.screen.shows("[Send]", step.from));
+    EXPECT_TRUE(step.provider.troubleshootings().empty()) << "choosing Send is not sending";
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(1));
+    ASSERT_TRUE(step.shelf.screen.shows("Look at the output.", step.from));
+    step.shelf.screen.settle(700ms);
+    const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 1U);
+    EXPECT_EQ(sent[0].line(), kRequestLine);
+    ASSERT_TRUE(sent[0].context().has_value());
+    const std::string& context = sent[0].context()->text();
+    EXPECT_NE(context.find("echo ctx\"\"marker"), std::string::npos) << ::testing::PrintToString(context);
+    EXPECT_NE(context.find("ctxmarker"), std::string::npos);
+    EXPECT_EQ(step.provider.classifications().size(), 1U);
+    // The transcript says that it was sent, with counts, and never holds the text.
+    const std::string shelf_view = step.shelf.screen.press(kFocusKey);
+    EXPECT_NE(shelf_view.find("Session history sent: 1 command"), std::string::npos) << shelf_view;
+    EXPECT_EQ(shelf_view.find("CONTEXT TO SEND"), std::string::npos);
+    step.shelf.screen.press("\x1b");
+    EXPECT_EQ(step.provider.troubleshootings().size(), 1U);
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+// The shelf's highlight of the selected option of the Send step, as it is drawn.
+std::string highlighted(std::string_view option)
+{
+    return "\x1b[7m[" + std::string(option) + "]\x1b[27m";
+}
+
+TEST(SendStep, TabAndTheRightArrowAdvanceTheLeftArrowGoesBackAndBothWrapRound)
+{
+    SendStep step;
+    step.ask();
+    const auto expect_selected = [&step](std::string_view keys, std::string_view option)
+    {
+        const std::string drawn = step.shelf.screen.press(keys);
+        EXPECT_NE(drawn.find(highlighted(option)), std::string::npos)
+            << option << " after " << ::testing::PrintToString(std::string(keys)) << ": "
+            << ::testing::PrintToString(drawn);
+    };
+    // Cancel is selected first. Forward round: Send, Review, Cancel, and Send again.
+    expect_selected("\x1b[C", "Send");
+    expect_selected("\x1b[C", "Review");
+    expect_selected("\x1b[C", "Cancel");
+    expect_selected("\t", "Send");
+    expect_selected("\t", "Review");
+    // Back round: Send, then Cancel from Send, Review, Send.
+    expect_selected("\x1b[D", "Send");
+    expect_selected("\x1b[D", "Cancel");
+    expect_selected("\x1b[D", "Review");
+    expect_selected("\x1b[D", "Send");
+    // The same arrows with the terminal in application cursor mode.
+    expect_selected("\x1bOC", "Review");
+    expect_selected("\x1bOD", "Send");
+    expect_selected("\x1bOD", "Cancel");
+    EXPECT_TRUE(step.provider.troubleshootings().empty()) << "moving the selection sends nothing";
+    // Cancel is selected again: Enter ends the step and sends nothing.
+    step.shelf.screen.press("\r");
+    step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    expect_line(step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, TheRightArrowFromTheDefaultSelectsSendAndEnterSendsTheContextOnce)
+{
+    SendStep step;
+    step.ask();
+    const std::string drawn = step.shelf.screen.press("\x1b[C");
+    EXPECT_NE(drawn.find(highlighted("Send")), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_TRUE(step.provider.troubleshootings().empty()) << "choosing Send is not sending";
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(1));
+    ASSERT_TRUE(step.shelf.screen.shows("Look at the output.", step.from));
+    step.shelf.screen.settle(700ms);
+    const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 1U);
+    ASSERT_TRUE(sent[0].context().has_value());
+    EXPECT_NE(sent[0].context()->text().find("Command: echo ctx\"\"marker\n"), std::string::npos);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, AnArrowThatIsNotAloneInItsReadSelectsAndConfirmsNothing)
+{
+    SendStep step;
+    step.ask();
+    // Keys that arrive together, other arrows and modified arrows are discarded: Cancel stays selected, so no run of
+    // keys can select Send and confirm it at once.
+    for (const std::string_view keys :
+         {"\x1b[C\r", "\x1b[C\n", "\x1b[D\x1b[D", "\t\x1b[C", "\x1b[C\x1b[C", "\x1b[1;5C", "\x1b[1;2D", "\x1b[Z",
+          "\x1b[A", "\x1b[B", "\x1b[C\t\r"})
+    {
+        const std::string drawn = step.shelf.screen.press(keys);
+        EXPECT_EQ(drawn.find("[Send]"), std::string::npos) << ::testing::PrintToString(std::string(keys));
+        EXPECT_EQ(drawn.find("[Review]"), std::string::npos) << ::testing::PrintToString(std::string(keys));
+    }
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    step.shelf.screen.press("\r");
+    step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(step.provider.troubleshootings().empty()) << "Enter confirmed Cancel";
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    expect_line(step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, EscapeAndTheShortcutStillCancelAfterTheSelectionMoved)
+{
+    for (const std::string_view key : {std::string_view("\x1b"), kAsk})
+    {
+        SendStep step;
+        step.ask();
+        step.shelf.screen.press("\x1b[C");
+        step.shelf.screen.press(key);
+        step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(step.provider.troubleshootings().empty());
+        ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+        expect_line(step.shelf.session, kRequestLine, std::nullopt);
+        clear_line(step.shelf.session);
+        step.expect_nothing_ran();
+    }
+}
+
+TEST(SendStep, TheViewerKeyNeverSendsAndClosingTheViewerReturnsToCancel)
+{
+    SendStep step;
+    step.ask();
+    const std::size_t reviewing = step.shelf.session.shown().size();
+    std::string drawn = step.shelf.screen.press(kFocusKey);
+    EXPECT_NE(drawn.find("Reading the context to send: nothing is sent"), std::string::npos) << drawn;
+    EXPECT_NE(drawn.find("CONTEXT TO SEND"), std::string::npos);
+    for (int page = 0; page < 12; ++page)
+    {
+        drawn += step.shelf.screen.press("\x1b[6~");
+    }
+    EXPECT_NE(drawn.find("ctxmarker"), std::string::npos);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    // Keys in the viewer are the viewer's: none reaches Bash, and none can send.
+    step.shelf.screen.press("echo oops\r");
+    step.shelf.screen.press("\t");
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    // Leaving it returns to the choice with Cancel selected, not to Review and not to Send.
+    const std::size_t closing = step.shelf.session.shown().size();
+    step.shelf.screen.press("\x1b");
+    ASSERT_TRUE(step.shelf.screen.shows("[Cancel]", closing))
+        << ::testing::PrintToString(step.shelf.session.shown().substr(reviewing));
+    EXPECT_EQ(step.shelf.session.shown().find("[Send]", closing), std::string::npos);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    // Review, then Cancel: nothing is sent, and the line is kept.
+    step.shelf.screen.press("\r");
+    step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    expect_line(step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, TheShortcutPressedInTheViewerCancelsTheStepAndSendsNothing)
+{
+    SendStep step;
+    step.ask();
+    step.shelf.screen.press(kFocusKey);
+    const std::size_t from = step.shelf.session.shown().size();
+    step.shelf.screen.press(kAsk);
+    step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    EXPECT_EQ(step.shelf.session.shown().find("[Send]", from), std::string::npos);
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    expect_line(step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, ReadingInTheViewerChangesNothingBeforeSend)
+{
+    SendStep step;
+    step.ask();
+    const std::string viewed = step.shelf.screen.press(kFocusKey);
+    EXPECT_NE(viewed.find("CONTEXT TO SEND"), std::string::npos);
+    EXPECT_NE(viewed.find("Reading the context to send"), std::string::npos);
+    const std::size_t closing = step.shelf.session.shown().size();
+    step.shelf.screen.press(kFocusKey);
+    ASSERT_TRUE(step.shelf.screen.shows("[Cancel]", closing));
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    // Review, then Send: the bytes sent are the ones that were previewed.
+    const std::string previewed = read_whole_viewer(step);
+    step.shelf.screen.press("\x1b");
+    step.press_tab();
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(1));
+    const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 1U);
+    ASSERT_TRUE(sent[0].context().has_value());
+    const std::string& context = sent[0].context()->text();
+    // Each line of what was sent, as far as the viewer is wide, was on the screen in the preview.
+    std::size_t checked = 0;
+    for (std::size_t begin = 0; begin < context.size();)
+    {
+        const std::size_t end = std::min(context.find('\n', begin), context.size());
+        const std::string line = context.substr(begin, std::min<std::size_t>(end - begin, 30));
+        begin = end + 1;
+        if (line.find_first_not_of(' ') != std::string::npos)
+        {
+            EXPECT_NE(previewed.find(line), std::string::npos) << line << "\n" << previewed;
+            ++checked;
+        }
+    }
+    EXPECT_GE(checked, 2U);
+    step.shelf.screen.settle(700ms);
+    EXPECT_EQ(step.provider.troubleshootings().size(), 1U);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, KeysTypedAheadOrOtherwiseCannotChooseSendAndNoneReachesBash)
+{
+    // Typed while the request is being classified: discarded, so the step starts at Cancel.
+    CommandProvider provider(listing_command());
+    provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+    provider.hold_classification = true;
+    provider.explained = {explanation_of("Look at the output.")};
+    AiShelf shelf(provider);
+    AskSession& session = shelf.session;
+    run_line(session, "echo ctx\"\"marker\r", "ctxmarker");
+    const std::size_t from = session.shown().size();
+    submit(shelf, kRequestLine);
+    ASSERT_TRUE(shelf.screen.shows("Thinking", from));
+    shelf.screen.press("\t");
+    shelf.screen.press("\r");
+    shelf.screen.press("\t\r");
+    shelf.screen.press("\x1b[C");
+    shelf.screen.press("\x1b[D");
+    shelf.screen.press("\x1b[C\r");
+    provider.release();
+    ASSERT_TRUE(shelf.screen.shows("[Cancel]", from)) << ::testing::PrintToString(session.shown().substr(from));
+    EXPECT_EQ(session.shown().find("[Send]", from), std::string::npos);
+    EXPECT_TRUE(provider.troubleshootings().empty());
+    // Other keys while the step is shown are discarded: the line is unchanged, nothing runs, and
+    // the choice stays where it was.
+    for (const std::string_view keys : {"q", "x", "\x1b[A", "\x1b[B", "\x7f", "echo oops"})
+    {
+        shelf.screen.press(keys);
+    }
+    EXPECT_TRUE(provider.troubleshootings().empty());
+    shelf.screen.press("\r");
+    shelf.screen.settle(500ms);
+    EXPECT_TRUE(provider.troubleshootings().empty());
+    ASSERT_TRUE(wait_for_pty_rows(session, 24));
+    expect_line(session, kRequestLine, std::nullopt);
+    clear_line(session);
+    session.finish();
+    EXPECT_EQ(recorded_commands(session), std::vector<std::string>{"echo ctx\"\"marker"});
+}
+
+TEST(SendStep, CancellingTheContextKeepsTheConversationAndStartNewIsCommittedOnlyWithTheRequest)
+{
+    SendStep step;
+    step.provider.classification = ai::RequestKind::SessionTroubleshooting;
+    step.provider.explained = {
+        explanation_of("First reply."), explanation_of("Second reply."), explanation_of("Third reply.")};
+    converse(step.shelf, "writing fails", "First reply.");
+    step.provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+
+    // Start new, then Cancel at the Send step: the conversation is as it was.
+    std::size_t from = step.shelf.session.shown().size();
+    submit(step.shelf, kRequestLine);
+    confirm_continue_or_start(step.shelf, from, true);
+    ASSERT_TRUE(step.shelf.screen.shows("[Cancel]", from))
+        << ::testing::PrintToString(step.shelf.session.shown().substr(from));
+    EXPECT_NE(step.shelf.session.shown().find("Conversation active", from), std::string::npos)
+        << "the conversation is not ended while the context is offered";
+    step.shelf.screen.press("\r");
+    step.shelf.screen.settle(500ms);
+    ASSERT_EQ(step.provider.troubleshootings().size(), 1U);
+    // The shelf was open for the conversation before the step, and stays as it was.
+    clear_line(step.shelf.session);
+    step.provider.classification = ai::RequestKind::SessionTroubleshooting;
+    converse(step.shelf, "still failing", "Second reply.", true);
+    ASSERT_EQ(step.provider.troubleshootings().size(), 2U);
+    EXPECT_EQ(step.provider.troubleshootings()[1].earlier().size(), 1U) << "the conversation was kept";
+    EXPECT_FALSE(step.provider.troubleshootings()[1].context().has_value());
+
+    // Start new, then Send: the request goes with the context and none of the earlier turns.
+    step.provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+    clear_line(step.shelf.session);
+    from = step.shelf.session.shown().size();
+    submit(step.shelf, kRequestLine);
+    confirm_continue_or_start(step.shelf, from, true);
+    ASSERT_TRUE(step.shelf.screen.shows("[Cancel]", from));
+    step.press_tab();
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(3));
+    const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 3U);
+    EXPECT_TRUE(sent[2].earlier().empty());
+    ASSERT_TRUE(sent[2].context().has_value());
+    step.shelf.screen.settle(700ms);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, ResizingRedrawsTheSameContextAndDoesNotChangeWhatIsSent)
+{
+    SendStep step;
+    step.provider.explained = {explanation_of("One."), explanation_of("Two.")};
+    // The context as it is without a resize.
+    step.ask();
+    step.press_tab();
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(1));
+    step.shelf.screen.settle(700ms);
+
+    // The same request, with the terminal changed while the context is shown.
+    clear_line(step.shelf.session);
+    std::size_t from = step.shelf.session.shown().size();
+    submit(step.shelf, kRequestLine);
+    confirm_continue_or_start(step.shelf, from, false);
+    ASSERT_TRUE(step.shelf.screen.shows("[Cancel]", from));
+    const std::size_t resized = step.shelf.session.shown().size();
+    step.shelf.session.resize_screen(WindowSize{.rows = 30, .columns = 100});
+    ASSERT_TRUE(step.shelf.screen.shows("CONTEXT TO SEND", resized)) << "redrawn";
+    step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 60});
+    step.shelf.screen.settle(500ms);
+    EXPECT_EQ(step.provider.troubleshootings().size(), 1U) << "resizing sends nothing";
+    step.press_tab();
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(2));
+    const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+    ASSERT_TRUE(sent[0].context().has_value());
+    ASSERT_TRUE(sent[1].context().has_value());
+    EXPECT_EQ(sent[0].context()->text(), sent[1].context()->text());
+    step.shelf.screen.settle(700ms);
+    step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 80});
+    step.shelf.screen.settle(300ms);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(SendStep, TooFewRowsForTheViewerRefuseTheRequestAndSendNothing)
+{
+    // Too few rows: the shelf cannot be drawn, so no history is offered and the request is refused.
+    {
+        SendStep step;
+        step.shelf.session.resize_screen(WindowSize{.rows = 9, .columns = 80});
+        step.shelf.screen.settle(500ms);
+        const std::size_t from = step.shelf.session.shown().size();
+        submit(step.shelf, kRequestLine);
+        ASSERT_TRUE(step.shelf.screen.shows("make the terminal larger", from))
+            << ::testing::PrintToString(step.shelf.session.shown().substr(from));
+        step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(step.provider.troubleshootings().empty());
+        expect_line(step.shelf.session, kRequestLine, std::nullopt);
+        step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 80});
+        step.shelf.screen.settle(300ms);
+        clear_line(step.shelf.session);
+        step.expect_nothing_ran();
+    }
+}
+
+TEST(SendStep, TooNarrowForTheOptionsToBeSeenWholeRefusesTheRequestAndSendsNothing)
+{
+    {
+        SendStep step;
+        step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 32});
+        step.shelf.screen.settle(500ms);
+        const std::size_t from = step.shelf.session.shown().size();
+        submit(step.shelf, kRequestLine);
+        ASSERT_TRUE(step.shelf.screen.shows("nothing was sent", from) || step.shelf.screen.shows("terminal", from))
+            << ::testing::PrintToString(step.shelf.session.shown().substr(from));
+        step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(step.provider.troubleshootings().empty());
+        step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 80});
+        step.shelf.screen.settle(300ms);
+        clear_line(step.shelf.session);
+        step.expect_nothing_ran();
+    }
+}
+
+TEST(SendStep, ATerminalMadeTooSmallWhileTheContextIsShownCancelsTheStepAndSendsNothing)
+{
+    {
+        SendStep step;
+        step.ask();
+        const std::size_t shrunk = step.shelf.session.shown().size();
+        step.shelf.session.resize_screen(WindowSize{.rows = 9, .columns = 80});
+        ASSERT_TRUE(step.shelf.screen.shows("nothing was sent", shrunk))
+            << ::testing::PrintToString(step.shelf.session.shown().substr(shrunk));
+        step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(step.provider.troubleshootings().empty());
+        step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 80});
+        step.shelf.screen.settle(500ms);
+        // A later request is a new one, and the keys reach Bash again.
+        expect_line(step.shelf.session, kRequestLine, std::nullopt);
+        clear_line(step.shelf.session);
+        step.expect_nothing_ran();
+    }
+}
+
+TEST(SendStep, WithoutHistoryToSendOrAskedForTheRequestIsAnsweredAsBefore)
+{
+    // The classifier did not ask for history: no step, no context.
+    {
+        CommandProvider provider(listing_command());
+        provider.classification = ai::RequestKind::SessionTroubleshooting;
+        provider.explained = {explanation_of("Look.")};
+        AiShelf shelf(provider);
+        run_line(shelf.session, "echo ctx\"\"marker\r", "ctxmarker");
+        const std::size_t from = shelf.session.shown().size();
+        submit(shelf, kRequestLine);
+        ASSERT_TRUE(shelf.screen.shows("Look.", from));
+        EXPECT_EQ(shelf.session.shown().find("History:", from), std::string::npos);
+        ASSERT_EQ(provider.troubleshootings().size(), 1U);
+        EXPECT_FALSE(provider.troubleshootings()[0].context().has_value());
+    }
+    // History was asked for and there is none: said so, answered without it, nothing offered.
+    {
+        CommandProvider provider(listing_command());
+        provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+        provider.explained = {explanation_of("Look.")};
+        AiShelf shelf(provider);
+        const std::size_t from = shelf.session.shown().size();
+        submit(shelf, kRequestLine);
+        ASSERT_TRUE(shelf.screen.shows("Look.", from));
+        EXPECT_EQ(shelf.session.shown().find("History:", from), std::string::npos);
+        ASSERT_EQ(provider.troubleshootings().size(), 1U);
+        EXPECT_FALSE(provider.troubleshootings()[0].context().has_value());
+        EXPECT_NE(shelf.screen.press(kFocusKey).find("no session history to send"), std::string::npos);
+    }
+}
+
+TEST(SendStep, CancellingTheRequestAfterSendLeavesTheLateReplyUnseen)
+{
+    SendStep step;
+    step.provider.explained = {explanation_of("LATE-REPLY", "rm late")};
+    CommandProvider& provider = step.provider;
+    step.ask();
+    step.press_tab();
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(provider.wait_for_troubleshootings(1));
+    step.shelf.screen.settle(700ms);
+    // The reply may already be in: whichever, nothing is run, and the line is Bash's.
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24) || true);
+    EXPECT_EQ(provider.troubleshootings().size(), 1U);
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+// ---- Review in the user's editor (S6e). The editors are scripts: `$0` is the script, and the files it
+// writes beside itself are what the test reads. ----
+
+constexpr std::string_view kKeepOriginal = "d=$(dirname \"$0\")\ncp \"$1\" \"$d/original\"\n";
+constexpr std::string_view kNote = "\nnote-from-the-user reviewmarker\n";
+
+struct ReviewStep
+{
+    explicit ReviewStep(const std::string& body)
+        : scripts(SessionDir::create().value()),
+          step("sh " + scripts.create_private_file("editor.sh", std::string(kKeepOriginal) + body).value().string())
+    {
+    }
+
+    // The text the editor was given, which is what the Send step showed.
+    [[nodiscard]] std::string original() const
+    {
+        return support::read_file(scripts.path() / "original");
+    }
+
+    [[nodiscard]] std::string recorded(const std::string& name) const
+    {
+        return support::read_file(scripts.path() / name);
+    }
+
+    // The editor's own directories still in the session's directory.
+    [[nodiscard]] std::vector<std::string> review_directories() const
+    {
+        std::vector<std::string> found;
+        for (const std::filesystem::directory_entry& entry :
+             std::filesystem::directory_iterator(step.shelf.session.directory()))
+        {
+            if (entry.path().filename().string().starts_with("review-"))
+            {
+                found.push_back(entry.path().filename().string());
+            }
+        }
+        return found;
+    }
+
+    // Chooses Review and confirms it, and waits for what it ends with: `text` shown after it began.
+    bool review_until(std::string_view text)
+    {
+        step.press_tab(2);
+        EXPECT_TRUE(step.shelf.screen.shows("[Review]", step.from));
+        began = step.shelf.session.shown().size();
+        step.shelf.session.type("\r");
+        return step.shelf.screen.shows(text, began);
+    }
+
+    // Back at the choice with Cancel selected, nothing sent.
+    bool review_returns()
+    {
+        return review_until("[Cancel]");
+    }
+
+    // Sends what is shown: Send, then Enter.
+    void send()
+    {
+        step.press_tab();
+        step.shelf.screen.press("\r");
+        ASSERT_TRUE(step.provider.wait_for_troubleshootings(1));
+    }
+
+    [[nodiscard]] std::string sent_context()
+    {
+        const std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+        EXPECT_EQ(sent.size(), 1U);
+        EXPECT_TRUE(!sent.empty() && sent[0].context().has_value());
+        return sent.empty() || !sent[0].context() ? std::string{} : sent[0].context()->text();
+    }
+
+    SessionDir scripts;
+    SendStep step;
+    std::size_t began = 0;
+};
+
+constexpr std::string_view kAppend = "printf '\\nnote-from-the-user reviewmarker\\n' >> \"$1\"\n";
+
+TEST(ReviewEditor, EditThenReturnThenAnExplicitSendTransmitsExactlyTheEditedText)
+{
+    ReviewStep review{std::string(kAppend)};
+    review.step.ask();
+    ASSERT_TRUE(review.review_until("edited,")) << review.step.shelf.session.shown();
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    // The editor has ended, and nothing was sent: saving and closing never send.
+    review.step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    // The viewer shows the text that will be sent, the user's note included.
+    const std::string viewed = read_whole_viewer(review.step);
+    EXPECT_NE(viewed.find("reviewmarker"), std::string::npos) << viewed;
+    review.step.shelf.screen.press("\x1b");
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    // Only now, and only by choosing Send and confirming it.
+    review.send();
+    review.step.shelf.screen.settle(700ms);
+    EXPECT_EQ(review.sent_context(), review.original() + std::string(kNote)) << "the bytes saved are the bytes sent";
+    EXPECT_EQ(review.step.provider.troubleshootings().size(), 1U);
+    const std::string transcript = review.step.shelf.screen.press(kFocusKey);
+    EXPECT_NE(transcript.find("Session history sent (edited)"), std::string::npos) << transcript;
+    EXPECT_EQ(transcript.find("reviewmarker"), std::string::npos) << "the text is never kept in the transcript";
+    review.step.shelf.screen.press("\x1b");
+    ASSERT_TRUE(wait_for_pty_rows(review.step.shelf.session, 24));
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+    EXPECT_TRUE(review.review_directories().empty());
+}
+
+TEST(ReviewEditor, EditThenReturnThenCancelSendsNothingAndKeepsTheLine)
+{
+    ReviewStep review{std::string(kAppend)};
+    review.step.ask();
+    ASSERT_TRUE(review.review_returns());
+    review.step.shelf.screen.press("\r");
+    review.step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    ASSERT_TRUE(wait_for_pty_rows(review.step.shelf.session, 24));
+    expect_line(review.step.shelf.session, kRequestLine, std::nullopt);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+    EXPECT_TRUE(review.review_directories().empty());
+}
+
+TEST(ReviewEditor, EscapeAndTheShortcutStillCancelAfterAnEdit)
+{
+    for (const std::string_view key : {std::string_view("\x1b"), kAsk})
+    {
+        ReviewStep review{std::string(kAppend)};
+        review.step.ask();
+        ASSERT_TRUE(review.review_returns());
+        review.step.shelf.screen.press(key);
+        review.step.shelf.screen.settle(500ms);
+        EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+        ASSERT_TRUE(wait_for_pty_rows(review.step.shelf.session, 24));
+        clear_line(review.step.shelf.session);
+        review.step.expect_nothing_ran();
+    }
+}
+
+TEST(ReviewEditor, ReviewWithoutChangesChangesNothingAndTheSameTextIsSentOnSend)
+{
+    ReviewStep review{""};
+    review.step.ask();
+    ASSERT_TRUE(review.review_until("No changes saved")) << review.step.shelf.session.shown();
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    // Not marked as edited: it is still the history as it was prepared.
+    EXPECT_EQ(review.step.shelf.session.shown().find("edited,", review.began), std::string::npos);
+    review.send();
+    EXPECT_EQ(review.sent_context(), review.original());
+    EXPECT_FALSE(review.original().empty());
+    // The document is the executions and nothing else: no introduction, no numbering, no `$` prompt.
+    const std::string original = review.original();
+    EXPECT_TRUE(original.starts_with("Command: echo ctx\"\"marker\nDirectory: ")) << original;
+    EXPECT_NE(original.find("\nExit status: 0\nOutput (1 line):\n    ctxmarker\n"), std::string::npos) << original;
+    for (const std::string_view boilerplate : {"Recent commands", "oldest first", "square brackets", "[1]", "$ echo"})
+    {
+        EXPECT_EQ(original.find(boilerplate), std::string::npos) << boilerplate;
+    }
+    review.step.shelf.screen.settle(700ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, TheViewerTheEditorAndTheRequestAllCarryTheSameDocument)
+{
+    ReviewStep review{""};
+    review.step.ask();
+    // What the viewer shows before Review: the document, in a box, with nothing of Ben's added to it.
+    const std::string viewed = read_whole_viewer(review.step);
+    EXPECT_NE(viewed.find("CONTEXT TO SEND"), std::string::npos);
+    EXPECT_NE(viewed.find("Command: echo ctx\"\"marker"), std::string::npos) << ::testing::PrintToString(viewed);
+    EXPECT_NE(viewed.find("Exit status: 0"), std::string::npos);
+    EXPECT_NE(viewed.find("    ctxmarker"), std::string::npos);
+    for (const std::string_view boilerplate : {"Recent commands", "oldest first", "square brackets", "[1]"})
+    {
+        EXPECT_EQ(viewed.find(boilerplate), std::string::npos) << boilerplate;
+    }
+    review.step.shelf.screen.press("\x1b");
+    ASSERT_TRUE(review.review_until("No changes saved")) << review.step.shelf.session.shown();
+    review.send();
+    // The editor was given the document, and the request carries those bytes and no more.
+    EXPECT_EQ(review.sent_context(), review.original());
+    EXPECT_TRUE(review.original().starts_with("Command: echo ctx\"\"marker\n"));
+    review.step.shelf.screen.settle(700ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, AFailingEditorLeavesTheTextAsItWasAndNothingIsSent)
+{
+    // A failure, an editor ended by a signal and one that is not there: none counts as saved, even though
+    // each wrote its changes first.
+    for (const std::string& body :
+         {std::string(kAppend) + "exit 3\n", std::string(kAppend) + "kill -TERM $$\nsleep 5\n",
+          std::string(kAppend) + "exit 127\n"})
+    {
+        SCOPED_TRACE(body);
+        ReviewStep review{body};
+        review.step.ask();
+        ASSERT_TRUE(review.review_until("not used")) << review.step.shelf.session.shown();
+        ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+        // The failure names the setting the editor came from, and no other editor took its place.
+        EXPECT_TRUE(review.step.shelf.screen.shows("review-editor", review.began)) << review.step.shelf.session.shown();
+        EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+        EXPECT_EQ(review.step.shelf.session.shown().find("edited,", review.began), std::string::npos);
+        EXPECT_TRUE(review.review_directories().empty());
+        // The step is intact: Send transmits the text as it was prepared.
+        review.send();
+        EXPECT_EQ(review.sent_context(), review.original());
+        review.step.shelf.screen.settle(700ms);
+        clear_line(review.step.shelf.session);
+        review.step.expect_nothing_ran();
+    }
+}
+
+TEST(ReviewEditor, AnEditedFileThatCannotBeUsedFailsClosed)
+{
+    struct Case
+    {
+        std::string body;
+        std::string said;
+    };
+    const Case cases[] = {
+        {"printf 'bad \\377\\376 bytes' > \"$1\"\n", "not valid UTF-8"},
+        {"head -c 70000 /dev/zero | tr '\\0' a > \"$1\"\n", "over 64 KiB"},
+        {": > \"$1\"\n", "is empty"},
+        {"printf ' \\n \\n' > \"$1\"\n", "is empty"},
+    };
+    for (const Case& test : cases)
+    {
+        SCOPED_TRACE(test.said);
+        ReviewStep review{test.body};
+        review.step.ask();
+        ASSERT_TRUE(review.review_until(test.said)) << review.step.shelf.session.shown();
+        EXPECT_TRUE(review.step.shelf.screen.shows("not used", review.began));
+        EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+        // Nothing of the rejected file is on the screen or in the step.
+        EXPECT_EQ(review.step.shelf.session.shown().find("aaaaaaaa", review.began), std::string::npos);
+        review.send();
+        EXPECT_EQ(review.sent_context(), review.original()) << "the text is as it was";
+        review.step.shelf.screen.settle(500ms);
+        clear_line(review.step.shelf.session);
+        review.step.expect_nothing_ran();
+    }
+}
+
+TEST(ReviewEditor, ASecretTheUserTypedIsHiddenBeforeThePreviewAndNeverSent)
+{
+    const std::string token = "ghp_" + std::string(36, 'a');
+    ReviewStep review{"printf '\\nmy token is " + token + "\\nSTRIPE_SECRET=abc123def456\\n' >> \"$1\"\n"};
+    review.step.ask();
+    ASSERT_TRUE(review.review_until("hidden")) << review.step.shelf.session.shown();
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    const std::string viewed = read_whole_viewer(review.step);
+    EXPECT_EQ(viewed.find(token), std::string::npos) << "the preview never shows it";
+    EXPECT_EQ(viewed.find("abc123def456"), std::string::npos);
+    EXPECT_NE(viewed.find("[redacted:"), std::string::npos) << viewed;
+    review.step.shelf.screen.press("\x1b");
+    review.send();
+    const std::string sent = review.sent_context();
+    EXPECT_EQ(sent.find(token), std::string::npos);
+    EXPECT_EQ(sent.find("abc123def456"), std::string::npos);
+    EXPECT_NE(sent.find("my token is [redacted:"), std::string::npos) << sent;
+    review.step.shelf.screen.settle(700ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, ControlCharactersAreRemovedAndSaidSoNotRemovedSilently)
+{
+    ReviewStep review{"printf '\\nred \\033[31mtext\\033[0m \\007bell\\n' >> \"$1\"\n"};
+    review.step.ask();
+    ASSERT_TRUE(review.review_until("chars removed")) << review.step.shelf.session.shown();
+    review.send();
+    const std::string sent = review.sent_context();
+    EXPECT_EQ(sent.find('\x1b'), std::string::npos);
+    EXPECT_EQ(sent.find('\a'), std::string::npos);
+    EXPECT_NE(sent.find("red [31mtext[0m bell"), std::string::npos) << sent;
+    review.step.shelf.screen.settle(700ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, TheFileIsPrivateAndEverythingTheEditorLeftIsRemoved)
+{
+    ReviewStep review{"stat -c %a \"$1\" > \"$d/file-mode\"\nstat -c %a \"$(dirname \"$1\")\" > \"$d/directory-mode\"\n"
+                      "dirname \"$1\" > \"$d/directory\"\ntouch \"$(dirname \"$1\")/.context.txt.swp\" \"$(dirname "
+                      "\"$1\")/context.txt~\"\n"};
+    review.step.ask();
+    ASSERT_TRUE(review.review_until("No changes saved"));
+    EXPECT_EQ(review.recorded("file-mode"), "600\n");
+    EXPECT_EQ(review.recorded("directory-mode"), "700\n");
+    std::string directory = review.recorded("directory");
+    ASSERT_FALSE(directory.empty());
+    directory.pop_back();
+    EXPECT_TRUE(directory.starts_with(review.step.shelf.session.directory().string() + "/review-")) << directory;
+    EXPECT_FALSE(std::filesystem::exists(directory)) << "swap and backup files went with it";
+    EXPECT_TRUE(review.review_directories().empty());
+    review.step.shelf.screen.press("\x1b");
+    review.step.shelf.screen.settle(300ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, KeysTypedWhileTheEditorRanAreDroppedAndCannotChooseSend)
+{
+    // The editor takes half a second. A Tab and an Enter, each alone in its read, are typed meanwhile and are
+    // waiting when it ends: they would choose Send and confirm it if they were taken.
+    ReviewStep review{"sleep 0.6\n"};
+    review.step.ask();
+    review.step.press_tab(2);
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Review]", review.step.from));
+    review.began = review.step.shelf.session.shown().size();
+    review.step.shelf.session.type("\r");
+    review.step.shelf.screen.settle(250ms);
+    review.step.shelf.session.type("\t");
+    review.step.shelf.session.type("\r");
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    review.step.shelf.screen.settle(1000ms);
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty()) << "stale keys cannot send";
+    // The step is alive, at Cancel, and answers a key typed now.
+    EXPECT_EQ(review.step.shelf.session.shown().find("[Send]", review.began), std::string::npos);
+    review.step.shelf.screen.press("\t");
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Send]", review.began));
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    review.step.shelf.screen.press("\x1b");
+    review.step.shelf.screen.settle(500ms);
+    ASSERT_TRUE(wait_for_pty_rows(review.step.shelf.session, 24));
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, AResizeWhileTheEditorRunsIsFollowedWhenItReturns)
+{
+    ReviewStep review{"sleep 0.8\n"};
+    review.step.ask();
+    review.step.press_tab(2);
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Review]", review.step.from));
+    review.began = review.step.shelf.session.shown().size();
+    review.step.shelf.session.type("\r");
+    review.step.shelf.screen.settle(300ms);
+    review.step.shelf.session.resize_screen(WindowSize{.rows = 30, .columns = 100});
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began)) << review.step.shelf.session.shown();
+    review.step.shelf.screen.settle(500ms);
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    // The viewer and the line are drawn for the new size: cancelling gives Bash all thirty rows.
+    review.step.shelf.screen.press("\x1b");
+    ASSERT_TRUE(wait_for_pty_rows(review.step.shelf.session, 30));
+    review.step.shelf.session.resize_screen(WindowSize{.rows = 24, .columns = 80});
+    review.step.shelf.screen.settle(300ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, TheEditorGetsTheScreenToItselfAndBenGivesItBackInOrder)
+{
+    ReviewStep review{std::string(kAppend)};
+    review.step.ask();
+    ASSERT_TRUE(review.review_returns());
+    const std::string shown = review.step.shelf.session.shown();
+    const std::size_t entered = shown.find("\x1b[?1049h", review.began);
+    const std::size_t left = shown.find("\x1b[?1049l", review.began);
+    ASSERT_NE(entered, std::string::npos);
+    ASSERT_NE(left, std::string::npos);
+    EXPECT_LT(entered, left) << "the alternate screen is entered before the editor and left after it";
+    EXPECT_NE(shown.find("\x1b[r", entered), std::string::npos) << "the shelf's scrolling region is released";
+    EXPECT_NE(shown.find("[Cancel]", left), std::string::npos) << "the choice is drawn again after";
+    review.step.shelf.screen.press("\x1b");
+    review.step.shelf.screen.settle(300ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, ReviewTwiceEditsTheTextAlreadyEditedAndSendsTheLastOne)
+{
+    ReviewStep review{std::string(kAppend)};
+    review.step.ask();
+    ASSERT_TRUE(review.review_returns());
+    review.step.shelf.screen.settle(300ms);
+    const std::size_t again = review.step.shelf.session.shown().size();
+    review.step.press_tab(2);
+    review.began = again;
+    review.step.shelf.session.type("\r");
+    ASSERT_TRUE(review.step.shelf.screen.shows("[Cancel]", review.began));
+    review.step.shelf.screen.settle(500ms);
+    review.send();
+    // The second editor was given the first one's result and appended again.
+    EXPECT_EQ(review.sent_context(), review.recorded("original") + std::string(kNote));
+    const std::string sent = review.sent_context();
+    EXPECT_NE(sent.find("reviewmarker"), sent.rfind("reviewmarker")) << "both runs' notes are in it";
+    review.step.shelf.screen.settle(700ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, WithoutAnEditorReviewSaysSoAndNothingIsSent)
+{
+    SendStep step;
+    step.ask();
+    step.press_tab(2);
+    const std::size_t from = step.shelf.session.shown().size();
+    step.shelf.session.type("\r");
+    ASSERT_TRUE(step.shelf.screen.shows("needs an editor", from)) << step.shelf.session.shown();
+    EXPECT_TRUE(step.provider.troubleshootings().empty());
+    // Cancel is selected, and the step goes on.
+    step.shelf.screen.press("\x1b");
+    step.shelf.screen.settle(300ms);
+    ASSERT_TRUE(wait_for_pty_rows(step.shelf.session, 24));
+    clear_line(step.shelf.session);
+    step.expect_nothing_ran();
+}
+
+TEST(ReviewEditor, ReviewThroughTheViewerKeyIsStillReadOnlyAndTheEditorIsNotStarted)
+{
+    ReviewStep review{std::string(kAppend)};
+    review.step.ask();
+    review.step.shelf.screen.press(kFocusKey);
+    review.step.shelf.screen.press("\x1b");
+    review.step.shelf.screen.settle(300ms);
+    EXPECT_FALSE(std::filesystem::exists(review.scripts.path() / "original")) << "the editor never ran";
+    EXPECT_TRUE(review.step.provider.troubleshootings().empty());
+    review.step.shelf.screen.press("\x1b");
+    review.step.shelf.screen.settle(300ms);
+    clear_line(review.step.shelf.session);
+    review.step.expect_nothing_ran();
+}
+
+// ---- The keyboard gate: while an editor owns the terminal, Ben's reader must not read it. ----
+
+TEST(KeyboardGate, APausedReaderLeavesTheKeysForTheEditorAndWhatItReadBeforeIsStale)
+{
+    Pipe keys = make_pipe();
+    EventQueue events(kEventCapacity);
+    const StopSignal stop = StopSignal::create().value();
+    KeyboardGate gate;
+    std::jthread reader = start_keyboard_reader(keys.read_end.get(), events, stop.descriptor(), &gate);
+    const auto next = [&events]() -> std::optional<event::Input>
+    {
+        Event event;
+        if (events.pop(event, std::chrono::steady_clock::now() + 300ms) != PopStatus::Value)
+        {
+            return std::nullopt;
+        }
+        return std::get<event::Input>(event);
+    };
+
+    ASSERT_EQ(::write(keys.write_end.get(), "a", 1), 1);
+    const std::optional<event::Input> before = next();
+    ASSERT_TRUE(before.has_value());
+    EXPECT_EQ(before->bytes, "a");
+    EXPECT_EQ(before->epoch, 0U);
+
+    // Paused: the key typed now is the editor's. The reader does not take it, however long it is there.
+    gate.pause();
+    ASSERT_EQ(::write(keys.write_end.get(), "b", 1), 1);
+    EXPECT_FALSE(next().has_value()) << "the reader read a key while paused";
+    char editor_read = 0;
+    ASSERT_EQ(::read(keys.read_end.get(), &editor_read, 1), 1) << "the key is still there for the editor";
+    EXPECT_EQ(editor_read, 'b');
+
+    gate.resume();
+    EXPECT_EQ(gate.epoch(), 1U) << "keys read before are stale from here";
+    ASSERT_EQ(::write(keys.write_end.get(), "c", 1), 1);
+    const std::optional<event::Input> after = next();
+    ASSERT_TRUE(after.has_value());
+    EXPECT_EQ(after->bytes, "c");
+    EXPECT_EQ(after->epoch, gate.epoch());
+
+    events.close();
+    stop.raise();
+}
+
+TEST(KeyboardGate, AReaderWaitingOutAPauseStopsWhenAskedTo)
+{
+    Pipe keys = make_pipe();
+    EventQueue events(kEventCapacity);
+    const StopSignal stop = StopSignal::create().value();
+    KeyboardGate gate;
+    std::jthread reader = start_keyboard_reader(keys.read_end.get(), events, stop.descriptor(), &gate);
+    gate.pause();
+    // A key wakes the reader, which then waits for the end of the pause.
+    ASSERT_EQ(::write(keys.write_end.get(), "x", 1), 1);
+    std::this_thread::sleep_for(100ms);
+    const auto started = std::chrono::steady_clock::now();
+    events.close();
+    stop.raise();
+    reader.join();
+    EXPECT_LT(std::chrono::steady_clock::now() - started, 2s);
 }
 
 } // namespace

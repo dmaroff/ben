@@ -61,13 +61,13 @@ public:
         return pid_;
     }
 
+    // Whether bash has exited, without collecting its status. Safe to call from any thread.
+    [[nodiscard]] bool has_exited() const;
+
 private:
     ShellSession(FileDescriptor master, pid_t pid) : master_(std::move(master)), pid_(pid)
     {
     }
-
-    // Whether bash has exited, without collecting its status.
-    [[nodiscard]] bool has_exited() const;
 
     FileDescriptor master_;
     // -1 once moved from.

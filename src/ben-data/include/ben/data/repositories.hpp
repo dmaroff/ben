@@ -170,6 +170,41 @@ struct NewExecution
 // `output_evicted`.
 [[nodiscard]] std::expected<void, DataError> evict(Database& database, std::int64_t session_id, Limits limits = {});
 
+// One recorded execution as read back for troubleshooting context (S6a). It has no user name,
+// host name or time: they are never part of what Ben prepares to send (D-56). Output is the
+// text as stored, which is already sanitized and bounded.
+struct StoredExecution
+{
+    std::string command{};
+    std::string working_directory{};
+    // Empty when Bash did not report it.
+    std::string final_working_directory{};
+    // Nothing when the exit status is unknown (HIST-19).
+    std::optional<int> exit_code{};
+    // `PIPESTATUS`, its numbers separated by spaces; empty when unknown.
+    std::string pipe_status{};
+    bool used_full_screen = false;
+    // Set when the output was removed to keep memory bounded (HIST-4).
+    bool output_evicted = false;
+
+    struct StoredOutput
+    {
+        std::string text{};
+        bool is_truncated = false;
+        std::int64_t original_size = 0;
+        models::OutputAttribution attribution = models::OutputAttribution::Unattributable;
+    };
+    // Nothing when the command produced none, or when it was evicted.
+    std::optional<StoredOutput> output{};
+};
+
+// The session's newest `limit` executions, oldest first. Never more than HIST-4's 100 are
+// stored, so `limit` only narrows. Reads; changes nothing (HIST-11).
+[[nodiscard]] std::expected<std::vector<StoredExecution>, DataError> recent(
+    Database& database,
+    std::int64_t session_id,
+    std::int64_t limit = Limits{}.max_executions);
+
 } // namespace bash_execution_repository
 
 } // namespace ben::data

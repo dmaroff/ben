@@ -258,6 +258,72 @@ std::expected<Appearance, std::string> parse_appearance(const toml::node& node)
     return appearance;
 }
 
+// The command without the blanks around it.
+std::string_view trimmed(std::string_view text)
+{
+    constexpr std::string_view kBlanks = " \t";
+    const std::size_t begin = text.find_first_not_of(kBlanks);
+    if (begin == std::string_view::npos)
+    {
+        return {};
+    }
+    return text.substr(begin, text.find_last_not_of(kBlanks) + 1 - begin);
+}
+
+// What an editor command must be to be saved: some text, one line of printable UTF-8, not very
+// long, and one that splits into a program and arguments (Ben starts the program itself and gives no
+// shell the text): `vim`, `code --wait`, `emacsclient -t`, `"/opt/my editor/bin/ed" -w`. The editor is
+// looked for only when Review runs it, so one that is installed later is not refused here.
+std::expected<void, std::string> check_review_editor(std::string_view value)
+{
+    const std::string_view command = trimmed(value);
+    if (command.empty())
+    {
+        return std::unexpected("`review-editor` needs an editor command, such as `vim` or `code --wait`");
+    }
+    if (command.size() > kMaxReviewEditorBytes)
+    {
+        return std::unexpected(std::format("`review-editor` may be at most {} bytes", kMaxReviewEditorBytes));
+    }
+    if (!ben::ai::is_valid_utf8(command))
+    {
+        return std::unexpected("`review-editor` must be valid UTF-8");
+    }
+    const bool control = std::ranges::any_of(
+        command,
+        [](char character)
+        {
+            const auto byte = static_cast<unsigned char>(character);
+            return byte < 0x20 || byte == 0x7f;
+        });
+    if (control)
+    {
+        return std::unexpected("`review-editor` must be one line, with no control characters");
+    }
+    // Ben starts the editor itself, so a command that cannot be split into words could never be run.
+    if (const auto words = ben::shell::split_editor_command(command); !words)
+    {
+        return std::unexpected(std::format("`review-editor` is not a valid command: {}", words.error()));
+    }
+    return {};
+}
+
+// `text` as the inside of a TOML basic string. Only the backslash and the quote need escaping: no
+// saved value holds a control character.
+std::string toml_escaped(std::string_view text)
+{
+    std::string escaped;
+    for (const char character : text)
+    {
+        if (character == '\\' || character == '"')
+        {
+            escaped += '\\';
+        }
+        escaped += character;
+    }
+    return escaped;
+}
+
 } // namespace
 
 std::string_view name(Property property)
@@ -270,8 +336,15 @@ std::string_view name(Property property)
             return "default-model";
         case Property::AiShortcut:
             return "ai-shortcut";
+        case Property::ReviewEditor:
+            return "review-editor";
     }
     std::unreachable();
+}
+
+bool is_optional(Property property)
+{
+    return property == Property::ReviewEditor;
 }
 
 std::optional<Property> property_from_name(std::string_view text)
@@ -308,6 +381,8 @@ std::expected<void, std::string> check(Property property, std::string_view value
                 return {};
             }
             return std::unexpected(std::format("`ai-shortcut` must be one of: {}", ben::shell::ai_shortcut_names()));
+        case Property::ReviewEditor:
+            return check_review_editor(value);
     }
     std::unreachable();
 }
@@ -317,6 +392,10 @@ std::optional<std::string> normalized(Property property, std::string_view value)
     if (!check(property, value))
     {
         return std::nullopt;
+    }
+    if (property == Property::ReviewEditor)
+    {
+        return std::string(trimmed(value));
     }
     if (property != Property::AiShortcut)
     {
@@ -683,6 +762,45 @@ std::expected<void, ConfigError> ConfigFile::set(Property property, std::string_
     return {};
 }
 
+std::expected<void, ConfigError> ConfigFile::clear(Property property)
+{
+    if (!is_optional(property))
+    {
+        return std::unexpected(
+            config_error::Value{
+                .message = std::format(
+                    "`{}` is required, so it cannot be cleared. Run `ben set {}`", name(property), name(property))});
+    }
+    const std::optional<Setting>& setting = settings_.at(std::to_underlying(property));
+    if (!setting)
+    {
+        return {};
+    }
+    // The whole line, key and any comment after the value included.
+    std::string text = text_;
+    const std::size_t previous_newline = text.rfind('\n', setting->begin);
+    std::size_t begin = previous_newline == std::string::npos ? 0 : previous_newline + 1;
+    if (begin == 0 && text.starts_with(kByteOrderMark))
+    {
+        begin = kByteOrderMark.size();
+    }
+    const std::size_t next_newline = text.find('\n', setting->end);
+    text.erase(begin, next_newline == std::string::npos ? std::string::npos : next_newline + 1 - begin);
+    // Checked again as a whole file, so a save can never write one that will not load.
+    std::expected<ConfigFile, ConfigError> updated = parse(path_, std::move(text));
+    if (!updated)
+    {
+        return std::unexpected(updated.error());
+    }
+    if (auto saved = save(updated->text_); !saved)
+    {
+        return saved;
+    }
+    *this = std::move(*updated);
+    exists_ = true;
+    return {};
+}
+
 std::string ConfigFile::edited(Property property, std::string_view value) const
 {
     // Lines end as the file's first line does.
@@ -716,8 +834,8 @@ std::string ConfigFile::edited(Property property, std::string_view value) const
         after_last = text.size();
     }
 
-    // Saved values hold only letters, digits and `-._+`, so they need no escaping.
-    const std::string quoted = std::format("\"{}\"", value);
+    // Every setting but `review-editor` holds only letters, digits and `-._+`, which need no escaping.
+    const std::string quoted = std::format("\"{}\"", toml_escaped(value));
     if (const std::optional<Setting>& setting = settings_.at(std::to_underlying(property)))
     {
         text.replace(setting->begin, setting->end - setting->begin, quoted);

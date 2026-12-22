@@ -1,5 +1,6 @@
 #include "ben/data/repositories.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <initializer_list>
 #include <string>
@@ -468,6 +469,93 @@ std::expected<void, DataError> evict(Database& database, std::int64_t session_id
         }
     }
     return savepoint->commit();
+}
+
+namespace
+{
+
+// The attribution `to_string` named, or the most cautious one if the text is not a known name.
+models::OutputAttribution attribution_from_text(const std::optional<std::string>& text)
+{
+    for (const models::OutputAttribution attribution : models::kAllOutputAttributions)
+    {
+        if (text && *text == models::to_string(attribution))
+        {
+            return attribution;
+        }
+    }
+    return models::OutputAttribution::Unattributable;
+}
+
+} // namespace
+
+std::expected<std::vector<StoredExecution>, DataError> recent(
+    Database& database,
+    std::int64_t session_id,
+    std::int64_t limit)
+{
+    std::expected<Statement, DataError> statement = database.connection().prepare(
+        "SELECT e.command, e.working_directory, e.final_working_directory, e.exit_code, e.pipe_status,\n"
+        "       e.used_full_screen, e.output_evicted,\n"
+        "       o.output, o.is_truncated, o.original_size, o.attribution\n"
+        "FROM bash_execution e\n"
+        "JOIN shell_interaction si ON si.id = e.interaction_id\n"
+        "LEFT JOIN bash_output o ON o.execution_id = e.id\n"
+        "WHERE si.session_id = ?1\n"
+        "ORDER BY si.sequence_number DESC\n"
+        "LIMIT ?2");
+    if (!statement)
+    {
+        return std::unexpected(std::move(statement.error()));
+    }
+    if (auto bound = statement->bind(1, session_id); !bound)
+    {
+        return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = statement->bind(2, limit); !bound)
+    {
+        return std::unexpected(std::move(bound.error()));
+    }
+    std::vector<StoredExecution> executions;
+    while (true)
+    {
+        std::expected<bool, DataError> row = statement->step();
+        if (!row)
+        {
+            return std::unexpected(std::move(row.error()));
+        }
+        if (!*row)
+        {
+            break;
+        }
+        StoredExecution execution{
+            .command = statement->column_text(0).value_or(""),
+            .working_directory = statement->column_text(1).value_or(""),
+            .final_working_directory = statement->column_text(2).value_or(""),
+            .exit_code = std::nullopt,
+            .pipe_status = statement->column_text(4).value_or(""),
+            .used_full_screen = statement->column_int64(5) != 0,
+            .output_evicted = statement->column_int64(6) != 0,
+            .output = std::nullopt,
+        };
+        // A NULL exit code reads as 0, so it is told apart by the text form.
+        if (statement->column_text(3))
+        {
+            execution.exit_code = static_cast<int>(statement->column_int64(3));
+        }
+        if (const std::optional<std::string> text = statement->column_text(7); text)
+        {
+            execution.output = StoredExecution::StoredOutput{
+                .text = *text,
+                .is_truncated = statement->column_int64(8) != 0,
+                .original_size = statement->column_int64(9),
+                .attribution = attribution_from_text(statement->column_text(10))};
+        }
+        executions.push_back(std::move(execution));
+    }
+    // Newest first was needed for the limit; the context is read oldest first.
+    std::ranges::reverse(executions);
+    return executions;
 }
 
 } // namespace bash_execution_repository

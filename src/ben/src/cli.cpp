@@ -25,7 +25,7 @@ template <class... Lambdas> struct Overloaded : Lambdas...
 
 // The property names, for messages. Unlike `property_names()`, it includes `api-key`,
 // which is not kept in the settings file.
-constexpr std::string_view kPropertyNames = "provider, default-model, ai-shortcut, api-key";
+constexpr std::string_view kPropertyNames = "provider, default-model, ai-shortcut, review-editor, api-key";
 
 constexpr std::string_view kNotSet = "<Not Set>";
 constexpr std::string_view kCancelled = "cancelled; nothing was saved.";
@@ -109,6 +109,31 @@ std::expected<void, ConfigError> set(
     return {};
 }
 
+// Removes the saved value of an optional setting. A saved value that is invalid is removed too, as that
+// is how it is repaired; a setting that is not saved is reported and nothing is written.
+std::expected<void, ConfigError> clear(Property property, const std::filesystem::path& path, std::ostream& output)
+{
+    std::expected<ConfigFile, ConfigError> file = ConfigFile::load_to_replace(path, property);
+    if (!file)
+    {
+        return std::unexpected(file.error());
+    }
+    const bool saved = file->get(property) || file->invalid_value(property);
+    if (std::expected<void, ConfigError> cleared = file->clear(property); !cleared)
+    {
+        return cleared;
+    }
+    if (saved)
+    {
+        output << "Cleared " << name(property) << " in " << path.string() << ".\n";
+    }
+    else
+    {
+        output << name(property) << " was not set; nothing was changed.\n";
+    }
+    return {};
+}
+
 // A value from the settings file, as TOML text, for a menu's title: control characters,
 // which a multi-line string may hold, become `?`, and a long value is cut short.
 std::string shown_value(std::string_view text)
@@ -148,7 +173,7 @@ std::expected<Command, std::string> parse(const std::vector<std::string>& argume
     }
     std::size_t count = arguments.size();
     std::string_view first = count > 0 ? std::string_view(arguments[0]) : std::string_view();
-    bool get_or_set = first == "get" || first == "set";
+    bool get_or_set = first == "get" || first == "set" || first == "unset";
 
     if (count == 0)
     {
@@ -166,12 +191,25 @@ std::expected<Command, std::string> parse(const std::vector<std::string>& argume
     {
         return std::unexpected(std::format("a property is needed. Properties: {}", kPropertyNames));
     }
-    if (!get_or_set || count > 3 || (first == "get" && count == 3))
+    if (!get_or_set || count > 3 || (first != "set" && count == 3))
     {
         return std::unexpected("unexpected arguments");
     }
 
     const std::string& name = arguments[1];
+    if (first == "unset")
+    {
+        if (name == "api-key")
+        {
+            return std::unexpected("`api-key` is kept in the credential store, and `ben unset` does not remove it");
+        }
+        std::expected<Property, std::string> optional = property(name);
+        if (!optional)
+        {
+            return std::unexpected(optional.error());
+        }
+        return command::Unset{.property = *optional};
+    }
     if (name == "api-key")
     {
         if (first == "get")
@@ -271,6 +309,12 @@ std::expected<ben::shell::ChatSettings, std::vector<std::string>> launch_setting
         .shelf_height = file->shelf_height().value_or(ben::shell::kDefaultShelfRows),
         .conversation_limit = file->conversation_limit().value_or(ben::shell::kDefaultConversationLimit),
         .command_insert_delay = file->command_insert_delay().value_or(ben::shell::kDefaultCommandInsertDelay),
+        .review_editor = file->get(Property::ReviewEditor)
+                             .transform(
+                                 [](std::string_view editor)
+                                 {
+                                     return std::string(editor);
+                                 }),
     };
 }
 
@@ -505,6 +549,10 @@ int configure(
             [&](const command::Set& set_command) -> Result
             {
                 return set(set_command.property, set_command.value, path, input, output);
+            },
+            [&](const command::Unset& unset_command) -> Result
+            {
+                return clear(unset_command.property, path, output);
             },
             // The caller's commands: nothing to do here.
             [](const command::Launch&) -> Result

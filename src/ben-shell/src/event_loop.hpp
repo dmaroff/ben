@@ -105,6 +105,16 @@
 // reply, whenever it comes, is not for the pending request and is ignored, and the worker is
 // joined then. So a new request can start at once, while a cancelled one is still ending.
 //
+// Review in the user's editor (S6e). In the Send step, Review runs the editor on a private copy of the
+// context (`review_editor.hpp`) on the core thread, which waits for it: the keyboard reader is paused
+// (`KeyboardGate`) so it cannot take the editor's keys, the terminal has the settings it had before Ben's
+// raw mode, and the editor is the terminal's foreground group until it ends. Bash's output queues
+// meanwhile. When it returns, what was saved is checked and prepared again (control characters removed,
+// secrets replaced by markers, both counted and said), shown whole in the viewer, and the choice is back at
+// Cancel. Keys read before the editor ran are dropped, so none chosen for the old screen can choose Send
+// on the new one. Nothing is sent by editing, saving or closing the editor, and `send_offer` is still the
+// only place that approves a context. Any failure leaves the text as it was.
+//
 // The core owns its worker threads and joins them when it is destroyed, after restoring the
 // shell's screen: no thread outlives the core.
 //
@@ -129,6 +139,7 @@
 #include "readline/message.hpp"
 #include "readline/prompt.hpp"
 #include "request_line.hpp"
+#include "review_editor.hpp"
 #include "session_history.hpp"
 #include "session_token.hpp"
 #include "shelf.hpp"
@@ -139,10 +150,14 @@
 #include "transcript_view.hpp"
 #include "troubleshooting.hpp"
 
+#include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -159,10 +174,12 @@ inline constexpr std::size_t kEventCapacity = 64;
 namespace event
 {
 
-// Bytes typed by the user, unchanged.
+// Bytes typed by the user, unchanged. `epoch` is the keyboard gate's epoch when they were read; a
+// core with a gate drops bytes read before the editor ran (see `KeyboardGate`).
 struct Input
 {
     std::string bytes;
+    std::uint64_t epoch = 0;
 };
 
 // A chunk of bash's output: the bytes to display, and the payloads of Ben's messages.
@@ -222,11 +239,45 @@ using Event = std::variant<
     event::ModelsListed>;
 using EventQueue = Queue<Event>;
 
+// Lets the core take the keyboard away from the keyboard reader while an editor owns the
+// terminal (S6e). The reader reads only while it is not paused, and does the whole read under the
+// gate's lock, so once `pause` returns, no read is in progress and none will start before
+// `resume`: the editor's keys can never be consumed by Ben. Bytes the reader read before the
+// pause are already on their way to the core, and carry the old epoch; `resume` starts a new
+// one, so the core can tell them from what is typed afterwards and drop them.
+class KeyboardGate
+{
+public:
+    // Core thread. Returns once the reader is out of the keyboard.
+    void pause();
+    // Core thread. The reader may read again; what it read before is stale.
+    void resume();
+    // The current epoch, which `event::Input` carries from the read.
+    [[nodiscard]] std::uint64_t epoch() const
+    {
+        return epoch_.load();
+    }
+
+    // Reader thread: runs `read` with the epoch, under the gate, unless it is paused: then waits
+    // for `resume` or for `stop`. Returns false when `stop` was raised.
+    [[nodiscard]] bool read_unpaused(int stop, const std::function<void(std::uint64_t epoch)>& read);
+
+private:
+    std::mutex mutex_;
+    std::condition_variable resumed_;
+    bool paused_ = false;
+    std::atomic<std::uint64_t> epoch_{0};
+};
+
 // Starts the thread that reads the keyboard `keyboard` and sends what it reads to `events`.
 // It ends at the end of the input, when `events` is closed, or when `stop` (a
-// `StopSignal`'s descriptor) is raised. Throws `std::system_error` if the thread cannot be
-// started.
-[[nodiscard]] std::jthread start_keyboard_reader(int keyboard, EventQueue& events, int stop);
+// `StopSignal`'s descriptor) is raised. With a `gate`, which must outlive the thread, it does not
+// read while the gate is paused. Throws `std::system_error` if the thread cannot be started.
+[[nodiscard]] std::jthread start_keyboard_reader(
+    int keyboard,
+    EventQueue& events,
+    int stop,
+    KeyboardGate* gate = nullptr);
 
 // Starts the thread that reads bash's output from the non-blocking `output`, separates Ben's
 // messages from it, and sends it to `events`. When the output ends, it sends any bytes still
@@ -383,6 +434,23 @@ struct ModelSession
     Charset charset = Charset::Utf8;
 };
 
+// What Review in the user's editor needs (S6e). Borrowed parts must outlive the core.
+struct ReviewEditorSetup
+{
+    // The editor command line, as `choose_editor` returns it.
+    std::string command;
+    // Whether the `review-editor` setting named it (`EditorChoice::configured`).
+    bool configured = false;
+    // The private session directory, where the editor's own directory is made.
+    std::filesystem::path directory;
+    // What the editor is given as its terminal.
+    EditorTerminal terminal;
+    // Taken away from the keyboard reader while the editor runs; null where nothing else reads.
+    KeyboardGate* keyboard = nullptr;
+    // True once the shell has gone, which ends the editor. May be empty.
+    std::function<bool()> shell_gone;
+};
+
 // The core: owns everything written to bash and to the screen, the session token, the line
 // requests, the prompt state and the worker threads.
 class Core
@@ -446,6 +514,10 @@ public:
     // Lets Alt+M show and change the model. Without it, a confirmed Alt+M rings the bell.
     // Call before `run`.
     void set_model_session(ModelSession session);
+
+    // Lets Review in the Send step open the user's editor (S6e). Without it, Review says so and
+    // sends nothing. Call before `run`.
+    void set_review_editor(ReviewEditorSetup setup);
 
     // The session's machine fingerprint, with the platform facts collected when the session
     // started. Without it, every fact is `unknown`. Its Bash version is replaced by the
@@ -586,9 +658,35 @@ private:
     // Starts command generation for the pending request on the ask worker.
     [[nodiscard]] std::expected<void, IoError> start_answer();
     // Sends the pending request as a troubleshooting request and shows it in the shelf, or says
-    // why it cannot and leaves the line (D-63, TRB-19, TRB-26). `wants_history`: the request
-    // was classified as needing the session's history.
-    [[nodiscard]] std::expected<void, IoError> start_troubleshooting(bool wants_history);
+    // why it cannot and leaves the line (D-63, TRB-19, TRB-26). `context`: what the user approved with
+    // Send, which only `send_offer` supplies. `history_note`: what to say under the reply about
+    // the session history, empty where the request did not ask for it.
+    [[nodiscard]] std::expected<void, IoError> start_troubleshooting(
+        std::optional<ai::AuthorizedContext> context = std::nullopt,
+        std::string history_note = {});
+    // Refuses the pending request: nothing more is sent, the line stays as typed, and `message` is shown.
+    [[nodiscard]] std::expected<void, IoError> refuse_ask(std::string message);
+    // The step after the classifier asked for session history, and any Continue or Start new choice
+    // (S6d, D-75): prepares the context and offers it. With none to offer, the request goes on without
+    // it, and says so. `start_new` is carried out only when the request is sent.
+    [[nodiscard]] std::expected<void, IoError> offer_context(bool start_new);
+    // A key read while the Send step is shown, and what it confirms or cancels.
+    [[nodiscard]] std::expected<void, IoError> offer_input(std::string_view bytes);
+    [[nodiscard]] std::expected<void, IoError> confirm_offer();
+    // Review (S6e): the context in the user's editor, then back to the choice at Cancel with what was
+    // saved, prepared again and shown whole. Sends nothing; a failure leaves the text as it was.
+    [[nodiscard]] std::expected<void, IoError> review_in_editor();
+    // Moves the viewer to the first row of the context to send.
+    void scroll_to_context_start();
+    // Shows `text`, prepared from the editor's file, as the context to send, and returns to Cancel.
+    [[nodiscard]] std::expected<void, IoError> show_edited_context(EditedText edited);
+    // Sends the request with exactly the context that was shown: the only place that approves one.
+    [[nodiscard]] std::expected<void, IoError> send_offer();
+    [[nodiscard]] std::expected<void, IoError> cancel_offer();
+    // The viewer returns to Bash while the Send step is shown: the choice is back at Cancel.
+    [[nodiscard]] std::expected<void, IoError> close_viewer_of_offer();
+    // Returns the keyboard to Bash and the shelf to how it was before the Send step.
+    [[nodiscard]] std::expected<void, IoError> close_viewer_after_offer(bool opened_shelf);
     // Shows the reply in the shelf and, where it can be seen, clears the request from the line
     // (TRB-25); a failure leaves the conversation and the line (TRB-24). A reply for a
     // cancelled request only ends its worker: it changes nothing else.
@@ -700,6 +798,17 @@ private:
     // Displays bash's output on the screen, after removing the toast and the thinking line;
     // the thinking line is drawn again after it while a request is pending.
     [[nodiscard]] std::expected<void, IoError> display(std::string_view output);
+    // Bash prints `exit` itself, on a line of its own, when an interactive shell ends: after the line the user
+    // typed, or after Ctrl+D. Ben says it is exiting, so that line is not shown. It cannot be known to be that
+    // line until the shell ends, so `hold_exit_line` keeps back a trailing `exit` line (returning the rest of
+    // `output` to display now) for a moment; `release_exit_line` shows it when anything else happens first, as
+    // it is then output of the user's own, and `drop_exit_line` forgets it when the shell ends next. The
+    // capture has the bytes as bash wrote them whatever is shown.
+    [[nodiscard]] std::string_view hold_exit_line(std::string_view output);
+    [[nodiscard]] std::expected<void, IoError> release_exit_line();
+    void drop_exit_line();
+    // Remembers what was displayed: its last byte and its last few.
+    void note_displayed(std::string_view output);
     // Writes all of `bytes` to the screen.
     [[nodiscard]] std::expected<void, IoError> write_screen(std::string_view bytes) const;
     // Authenticates a payload once, then updates the prompt state, gives it to `Handoff`,
@@ -790,6 +899,7 @@ private:
     void record_request_end(const RequestEnd& end);
     // The model dialog's settings and what it may change, and the dialog while it is shown.
     std::optional<ModelSession> model_session_;
+    std::optional<ReviewEditorSetup> review_editor_;
     std::optional<ModelDialog> model_dialog_;
     // The terminal's size when the dialog was last drawn. It is drawn again when that changes.
     WindowSize model_dialog_size_;
@@ -808,6 +918,11 @@ private:
     // The last byte of bash's output displayed, to tell whether the cursor is at the start
     // of a line.
     std::optional<char> last_displayed_;
+    // The last few bytes of it, to tell where a line that bash is about to write would start.
+    std::string displayed_tail_;
+    // Bash's own `exit` line, held back for a moment (`hold_exit_line`) and until when.
+    std::string held_exit_;
+    std::optional<readline::Clock::time_point> held_exit_until_;
     std::optional<LineOutcome> outcome_;
     // The AI shortcut request awaiting a reply, the number of the last one sent, and how the
     // last one ended.
@@ -876,6 +991,27 @@ private:
     // Shown while a troubleshooting request waits for the user to continue the conversation or
     // start a new one. The request stays pending, and nothing has been sent (TRB-27).
     std::optional<ConversationChoice> choice_;
+    // The Send step (S6d, D-75): the prepared context, held exactly as shown in the viewer and
+    // sent only if the user confirms Send. The request stays pending, nothing has been sent, and
+    // no key reaches bash. Never stored in the transcript, logged or changed.
+    struct ContextOffer
+    {
+        ContextChoice choice{};
+        // A new conversation was chosen: the old one ends when the request is sent, not before.
+        bool start_new = false;
+        // The viewer was closed when the step began, and is closed again if it is cancelled.
+        bool opened_shelf = false;
+        std::size_t executions = 0;
+        std::string text{};
+        // The user saved changes in the editor: `text` is what was prepared from the saved file, and
+        // the counts say what that did. `executions` no longer describes it.
+        bool edited = false;
+        std::size_t redactions = 0;
+        std::size_t removed_characters = 0;
+        // Shown in the choice line in place of the counts until the next key: why Review changed nothing.
+        std::string notice{};
+    };
+    std::optional<ContextOffer> offer_;
     // A reply not yet brought into view.
     std::optional<std::uint64_t> unseen_reply_;
     // To show once the shelf has left the screen.

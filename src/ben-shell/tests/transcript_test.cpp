@@ -894,4 +894,103 @@ TEST(TranscriptInTmux, ALongReplyWrapsInsideItsBoxAndNeverOverflowsASmallTermina
     }
 }
 
+// The context preview of the Send step (S6d, D-75)
+
+TEST(ContextPreview, IsABoxAfterTheExchangesHoldingTheTextAsItIsAndNeverEntersTheTranscript)
+{
+    const Transcript transcript = one_exchange();
+    const std::string text = "[1] $ make\n      cc: error:   unknown option\n\n[2] $ ls  -l\n";
+    const std::vector<TranscriptRow> without = layout_transcript(transcript, 60, true);
+    const std::vector<TranscriptRow> with = layout_transcript(transcript, 60, true, text);
+    ASSERT_GT(with.size(), without.size());
+    // What was there is unchanged, and the box follows after a gap.
+    EXPECT_TRUE(
+        std::equal(
+            without.begin(), without.end(), with.begin(),
+            [](const auto& a, const auto& b)
+            {
+                return a.text == b.text;
+            }));
+    EXPECT_EQ(with[without.size()].style, RowStyle::Gap);
+    EXPECT_NE(with[without.size() + 1].text.find("CONTEXT TO SEND"), std::string::npos);
+    // The text keeps its blanks and its empty line: it is read as it will be sent.
+    std::string drawn;
+    for (std::size_t index = without.size(); index < with.size(); ++index)
+    {
+        ASSERT_EQ(
+            with[index].exchange, index == without.size() ? with[index].exchange : ben::shell::kContextPreviewExchange);
+        if (with[index].content_end > with[index].content_begin || with[index].content_begin > 0)
+        {
+            drawn +=
+                with[index].text.substr(with[index].content_begin, with[index].content_end - with[index].content_begin);
+            drawn += '\n';
+        }
+    }
+    EXPECT_NE(drawn.find("cc: error:   unknown option"), std::string::npos) << drawn;
+    EXPECT_NE(drawn.find("[2] $ ls  -l"), std::string::npos);
+    // None of it is in the transcript, which the layout only read.
+    EXPECT_EQ(transcript.exchanges().size(), 1U);
+}
+
+TEST(ContextPreview, IsDrawnCompleteOnEveryWidthAndWithoutABoxWhereThereIsNoRoom)
+{
+    const std::string text = "0123456789abcdefghij0123456789abcdefghij 0123456789 end-of-it";
+    for (const std::size_t width : {5U, 8U, 11U, 12U, 20U, 33U, 80U})
+    {
+        for (const bool utf8 : {true, false})
+        {
+            std::string joined;
+            for (const TranscriptRow& row : layout_transcript(Transcript{}, width, utf8, text))
+            {
+                if (row.exchange != ben::shell::kContextPreviewExchange || row.style != RowStyle::Request)
+                {
+                    continue;
+                }
+                joined += row.content_begin > 0
+                              ? row.text.substr(row.content_begin, row.content_end - row.content_begin)
+                              : row.text;
+                // A box never ends a word with a blank of its own.
+            }
+            std::string squeezed;
+            std::ranges::copy_if(
+                joined, std::back_inserter(squeezed),
+                [](char byte)
+                {
+                    return byte != ' ';
+                });
+            std::string expected;
+            std::ranges::copy_if(
+                text, std::back_inserter(expected),
+                [](char byte)
+                {
+                    return byte != ' ';
+                });
+            EXPECT_EQ(squeezed, expected) << "width " << width;
+        }
+    }
+}
+
+TEST(ContextPreview, ShowsOnTheShelfAndIsGoneWithoutIt)
+{
+    const Transcript transcript = one_exchange();
+    TranscriptScroll scroll;
+    ShelfAppearance appearance;
+    const std::vector<std::string> with =
+        render_shelf(transcript, scroll, appearance, 30, 60, "SECRET-LOOKING-PREVIEW");
+    const std::vector<std::string> without = render_shelf(transcript, scroll, appearance, 30, 60);
+    const auto shows = [](const std::vector<std::string>& lines, std::string_view text)
+    {
+        return std::ranges::any_of(
+            lines,
+            [text](const std::string& line)
+            {
+                return line.contains(text);
+            });
+    };
+    EXPECT_TRUE(shows(with, "CONTEXT TO SEND"));
+    EXPECT_TRUE(shows(with, "SECRET-LOOKING-PREVIEW"));
+    EXPECT_FALSE(shows(without, "CONTEXT TO SEND"));
+    EXPECT_FALSE(shows(without, "SECRET-LOOKING-PREVIEW"));
+}
+
 } // namespace

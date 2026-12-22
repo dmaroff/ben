@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <expected>
 #include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace ben::shell
 {
@@ -21,6 +23,80 @@ std::ostream& operator<<(std::ostream& stream, ChatProvider provider)
             return stream << "Local";
     }
     std::unreachable();
+}
+
+std::expected<std::vector<std::string>, std::string> split_editor_command(std::string_view command)
+{
+    std::vector<std::string> words;
+    std::string word;
+    bool in_word = false;
+    for (std::size_t i = 0; i < command.size(); ++i)
+    {
+        const char character = command[i];
+        if (character == ' ' || character == '\t')
+        {
+            if (in_word)
+            {
+                words.push_back(std::move(word));
+                word.clear();
+                in_word = false;
+            }
+        }
+        else if (character == '\'')
+        {
+            const std::size_t end = command.find('\'', i + 1);
+            if (end == std::string_view::npos)
+            {
+                return std::unexpected("a single quote is not closed");
+            }
+            word.append(command.substr(i + 1, end - i - 1));
+            in_word = true;
+            i = end;
+        }
+        else if (character == '"')
+        {
+            bool closed = false;
+            for (++i; i < command.size(); ++i)
+            {
+                if (command[i] == '"')
+                {
+                    closed = true;
+                    break;
+                }
+                const bool protects =
+                    command[i] == '\\' && i + 1 < command.size() && (command[i + 1] == '"' || command[i + 1] == '\\');
+                word += protects ? command[++i] : command[i];
+            }
+            if (!closed)
+            {
+                return std::unexpected("a double quote is not closed");
+            }
+            in_word = true;
+        }
+        else if (character == '\\')
+        {
+            if (++i == command.size())
+            {
+                return std::unexpected("a backslash ends the command");
+            }
+            word += command[i];
+            in_word = true;
+        }
+        else
+        {
+            word += character;
+            in_word = true;
+        }
+    }
+    if (in_word)
+    {
+        words.push_back(std::move(word));
+    }
+    if (words.empty() || words.front().empty())
+    {
+        return std::unexpected("the command names no program");
+    }
+    return words;
 }
 
 namespace

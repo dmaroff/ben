@@ -59,9 +59,10 @@ struct ModelEditing
 
 // Checks bash's version, starts bash with the integration script in a private session
 // directory, puts the terminal in raw mode and relays keys and output until bash exits or a
-// SIGTERM or SIGHUP stops it. Then restores the terminal and prints `Exiting Ben...`. The
-// error is the message for the user; the terminal is restored and bash stopped on every
-// path.
+// SIGTERM or SIGHUP stops it. Then restores the terminal and prints `Exiting Ben...`. The `exit` line
+// that bash itself prints when an interactive shell ends is not shown, so that the message follows the
+// line the user typed. The error is the message for the user; the terminal is restored and bash stopped
+// on every path.
 //
 // `settings` are checked before bash starts (CFG-1). They decide what bash inherits, who
 // answers the AI shortcut, and what the model dialog shows; `editing` lets the dialog

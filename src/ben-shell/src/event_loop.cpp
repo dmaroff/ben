@@ -5,12 +5,14 @@
 #include "terminal.hpp"
 
 #include <poll.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <format>
 #include <initializer_list>
 #include <system_error>
@@ -41,6 +43,14 @@ constexpr WindowSize kFallbackSize{.rows = 24, .columns = 80};
 // again after a resize, or while a toast is shown, to remove it. Only the signal watcher's
 // thread learns of a resize, and it does not write to the screen, so the core checks.
 constexpr std::chrono::milliseconds kResizeCheck{100};
+// How long a trailing `exit` line of bash's is held back, in case it is bash's own and the shell ends next. A
+// shell prints it and ends at once, unless an exit trap takes long, which only delays the line.
+constexpr std::chrono::milliseconds kExitLineHold{200};
+constexpr std::string_view kExitLine = "exit\r\n";
+// What readline writes when a line is accepted, after its own line ending: the cursor is then at the start
+// of an empty line, where the command's first output goes.
+constexpr std::string_view kLineAccepted = "\x1b[?2004l\r";
+constexpr std::size_t kDisplayedTail = 16;
 
 // Output that may wait for a command being typed before the rest of it is written at once.
 constexpr std::size_t kMaxOutputWhileTyping = 4096;
@@ -149,17 +159,42 @@ ReadResult read_some(int descriptor, std::string& bytes, std::size_t limit)
     return ReadResult::Ended;
 }
 
-void read_keyboard(int keyboard, EventQueue& events, int stop)
+void read_keyboard(int keyboard, EventQueue& events, int stop, KeyboardGate* gate)
 {
     std::string bytes;
     while (wait_readable(keyboard, stop) == Readiness::Readable)
     {
-        const ReadResult result = read_some(keyboard, bytes, 1024);
+        ReadResult result = ReadResult::Again;
+        std::uint64_t epoch = 0;
+        if (gate != nullptr)
+        {
+            // Under the gate, so a pause cannot come between the check and the read, and only when
+            // something is there: nothing else reads the keyboard now, so the read does not wait.
+            const bool running = gate->read_unpaused(
+                stop,
+                [&](std::uint64_t current)
+                {
+                    epoch = current;
+                    pollfd entry{.fd = keyboard, .events = POLLIN, .revents = 0};
+                    if (::poll(&entry, 1, 0) > 0)
+                    {
+                        result = read_some(keyboard, bytes, 1024);
+                    }
+                });
+            if (!running)
+            {
+                return;
+            }
+        }
+        else
+        {
+            result = read_some(keyboard, bytes, 1024);
+        }
         if (result == ReadResult::Ended)
         {
             return;
         }
-        if (result == ReadResult::Data && !events.push(event::Input{.bytes = std::move(bytes)}))
+        if (result == ReadResult::Data && !events.push(event::Input{.bytes = std::move(bytes), .epoch = epoch}))
         {
             return;
         }
@@ -196,9 +231,41 @@ void read_output(int output, EventQueue& events, int stop)
 
 } // namespace
 
-std::jthread start_keyboard_reader(int keyboard, EventQueue& events, int stop)
+void KeyboardGate::pause()
 {
-    return std::jthread(read_keyboard, keyboard, std::ref(events), stop);
+    const std::scoped_lock lock(mutex_);
+    paused_ = true;
+}
+
+void KeyboardGate::resume()
+{
+    {
+        const std::scoped_lock lock(mutex_);
+        paused_ = false;
+        ++epoch_;
+    }
+    resumed_.notify_all();
+}
+
+bool KeyboardGate::read_unpaused(int stop, const std::function<void(std::uint64_t epoch)>& read)
+{
+    std::unique_lock lock(mutex_);
+    while (paused_)
+    {
+        pollfd entry{.fd = stop, .events = POLLIN, .revents = 0};
+        if (::poll(&entry, 1, 0) > 0)
+        {
+            return false;
+        }
+        resumed_.wait_for(lock, std::chrono::milliseconds(50));
+    }
+    read(epoch_.load());
+    return true;
+}
+
+std::jthread start_keyboard_reader(int keyboard, EventQueue& events, int stop, KeyboardGate* gate)
+{
+    return std::jthread(read_keyboard, keyboard, std::ref(events), stop, gate);
 }
 
 std::jthread start_output_reader(int output, EventQueue& events, int stop)
@@ -286,7 +353,9 @@ void Core::enable_shelf(ShelfAppearance appearance, ShelfOptions options, Transc
         {
             ShelfAppearance drawn = shelf_appearance_;
             drawn.keys = shelf_hint();
-            return render_shelf(transcript_, transcript_scroll_, drawn, layout.shelf_rows, columns);
+            return render_shelf(
+                transcript_, transcript_scroll_, drawn, layout.shelf_rows, columns,
+                offer_ ? std::string_view(offer_->text) : std::string_view());
         },
         options.rows);
 }
@@ -326,7 +395,9 @@ std::optional<Core::ShelfView> Core::shelf_view() const
         return std::nullopt;
     }
     return ShelfView{
-        .rows = layout_transcript(transcript_, size.columns - 1U, shelf_appearance_.utf8),
+        .rows = layout_transcript(
+            transcript_, size.columns - 1U, shelf_appearance_.utf8,
+            offer_ ? std::string_view(offer_->text) : std::string_view()),
         .height = layout->shelf_rows - kShelfHeaderRows,
     };
 }
@@ -416,6 +487,10 @@ std::expected<void, IoError> Core::shelf_key(ShelfKey key)
     }
     // Esc, the focus key and the dismiss key close it. The conversation and the scroll position
     // are kept for the next time.
+    if (offer_ && (key == ShelfKey::Escape || key == ShelfKey::Dismiss || key == ShelfKey::Focus))
+    {
+        return close_viewer_of_offer();
+    }
     if (key == ShelfKey::Escape || key == ShelfKey::Dismiss || key == ShelfKey::Focus)
     {
         shelf_appearance_.focus = ShelfFocus::Bash;
@@ -628,6 +703,11 @@ void Core::set_model_session(ModelSession session)
     model_session_.emplace(std::move(session));
 }
 
+void Core::set_review_editor(ReviewEditorSetup setup)
+{
+    review_editor_ = std::move(setup);
+}
+
 void Core::set_machine_fingerprint(ai::MachineFingerprint fingerprint)
 {
     fingerprint_ = std::move(fingerprint);
@@ -663,9 +743,28 @@ std::expected<void, IoError> Core::run(EventQueue& events)
         const std::optional<readline::Clock::time_point> redraw_wait =
             awaited_redraw_ ? std::optional(awaited_redraw_->until) : std::nullopt;
         const PopStatus status = events.pop(
-            event, earliest(
-                       {line_access_.deadline(), handoff_.deadline(), model_escape, resize_check, toast_.deadline(),
-                        typing_.deadline(), redraw_wait, escape_toggle_until_, shelf_wait, shelf_escape}));
+            event,
+            earliest(
+                {line_access_.deadline(), handoff_.deadline(), model_escape, resize_check, toast_.deadline(),
+                 typing_.deadline(), redraw_wait, escape_toggle_until_, shelf_wait, shelf_escape, held_exit_until_}));
+        if (!held_exit_.empty())
+        {
+            // Bash's `exit` line is dropped only if the shell ends next; anything else, or the time passing,
+            // shows it as it was.
+            const bool shell_ended = status == PopStatus::Closed ||
+                                     (status == PopStatus::Value && std::holds_alternative<event::OutputClosed>(event));
+            if (shell_ended)
+            {
+                drop_exit_line();
+            }
+            else if (status == PopStatus::Value || readline::Clock::now() >= *held_exit_until_)
+            {
+                if (std::expected<void, IoError> released = release_exit_line(); !released)
+                {
+                    return released;
+                }
+            }
+        }
         if (status == PopStatus::Closed)
         {
             break;
@@ -675,7 +774,13 @@ std::expected<void, IoError> Core::run(EventQueue& events)
             std::expected<void, IoError> handled;
             if (const auto* input = std::get_if<event::Input>(&event))
             {
-                handled = shelf_ ? shelf_input(input->bytes) : handle_input(input->bytes);
+                // Read before the editor ran: typed for what was on the screen then, never for what is now.
+                const bool stale = review_editor_ && review_editor_->keyboard != nullptr &&
+                                   input->epoch != review_editor_->keyboard->epoch();
+                if (!stale)
+                {
+                    handled = shelf_ ? shelf_input(input->bytes) : handle_input(input->bytes);
+                }
             }
             else if (std::holds_alternative<event::Resized>(event))
             {
@@ -697,7 +802,7 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 }
                 else
                 {
-                    handled = display(output->output.display);
+                    handled = display(hold_exit_line(output->output.display));
                 }
                 // The capture sees the output and the messages in the order bash wrote them.
                 const std::string_view shown = output->output.display;
@@ -814,6 +919,21 @@ std::expected<void, IoError> Core::run(EventQueue& events)
                 return written;
             }
         }
+        if (offer_ && (shelf_unavailable() || screen_size().columns < kMinContextChoiceColumns))
+        {
+            // The context can no longer be drawn to be read, so it is not sent: fail closed. The
+            // request is cancelled, and the conversation and the line stay.
+            if (std::expected<void, IoError> cancelled = cancel_offer(); !cancelled)
+            {
+                return cancelled;
+            }
+            if (std::expected<void, IoError> said =
+                    show_status("The terminal became too small to show the session history: nothing was sent.");
+                !said)
+            {
+                return said;
+            }
+        }
         if (thinking())
         {
             // After a resize, at the new width. Readline redraws the line too, as output, which
@@ -889,6 +1009,10 @@ std::expected<void, IoError> Core::shell_input(std::string_view bytes)
         if (choice_)
         {
             return choice_input(bytes);
+        }
+        if (offer_)
+        {
+            return offer_input(bytes);
         }
         // Escape or the AI shortcut cancels, in every editing mode, outside a paste once the
         // read is taken into account (ASK-8): Escape when it ends the read, so it starts no
@@ -1152,7 +1276,7 @@ std::expected<void, IoError> Core::start_ask(const std::string& line, bool from_
         pending_ask_ = id;
         ask_line_ = line;
         ask_shell_messages_ = shell_messages_;
-        return start_troubleshooting(false);
+        return start_troubleshooting();
     }
     try
     {
@@ -1240,7 +1364,7 @@ std::expected<void, IoError> Core::handle_classified(event::Classified classifie
             choice_ = ConversationChoice{.wants_history = wants_history};
             return write_screen(draw_thinking(screen_size()));
         }
-        return start_troubleshooting(wants_history);
+        return wants_history ? offer_context(false) : start_troubleshooting();
     }
     return start_answer();
 }
@@ -1300,19 +1424,26 @@ std::optional<ShelfRefusal> Core::shelf_unavailable() const
     return shelf_->unavailable(screen_size());
 }
 
-std::expected<void, IoError> Core::start_troubleshooting(bool wants_history)
+std::expected<void, IoError> Core::refuse_ask(std::string message)
 {
-    // Refused: the line stays as typed, and nothing more is sent.
+    // The line stays as typed, and nothing more is sent.
+    pending_ask_.reset();
+    ask_outcome_ = ask_outcome::Failed{.message = message};
+    record_request_end({.status = RequestEnd::Status::Failed, .error_message = message});
+    if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
+    {
+        return hidden;
+    }
+    return show_status(message, kUnableLines);
+}
+
+std::expected<void, IoError> Core::start_troubleshooting(
+    std::optional<ai::AuthorizedContext> context,
+    std::string history_note)
+{
     const auto refuse = [this](std::string message)
     {
-        pending_ask_.reset();
-        ask_outcome_ = ask_outcome::Failed{.message = message};
-        record_request_end({.status = RequestEnd::Status::Failed, .error_message = message});
-        if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
-        {
-            return hidden;
-        }
-        return show_status(message, kUnableLines);
+        return refuse_ask(std::move(message));
     };
     if (const std::optional<ShelfRefusal> refusal = shelf_unavailable())
     {
@@ -1341,16 +1472,20 @@ std::expected<void, IoError> Core::start_troubleshooting(bool wants_history)
     const ai::Provider& provider = *assistant_->provider;
     EventQueue& replies = assistant_->replies;
     ai::TroubleshootingRequest request(ask_line_, troubleshooting_.turns(), fingerprint_);
+    if (context)
+    {
+        // Only the Send step makes one (TRB-4), and a follow-up never has one (D-59).
+        request = std::move(request).with_context(std::move(*context));
+    }
     PendingTroubleshooting pending{};
     if (request.left_out() > 0)
     {
         pending.notes.emplace_back("The oldest messages were not sent, to keep the request small.");
     }
-    if (wants_history)
+    if (!history_note.empty())
     {
-        pending.notes.emplace_back(
-            history_ && !history_->stopped() ? "Session history cannot be sent yet: answered without it."
-                                             : "Session history is unavailable: answered without it.");
+        // Counts only: the transcript never holds the context (D-75).
+        pending.notes.push_back(std::move(history_note));
     }
     if (std::expected<void, IoError> hidden = write_screen(typing_.finish() + indicator_.hide()); !hidden)
     {
@@ -1403,7 +1538,8 @@ std::expected<void, IoError> Core::start_troubleshooting(bool wants_history)
 
 void Core::show_new_reply()
 {
-    const std::optional<ShelfView> view = unseen_reply_ ? shelf_view() : std::nullopt;
+    // While the Send step shows the context, the view stays where it was put: on the context.
+    const std::optional<ShelfView> view = unseen_reply_ && !offer_ ? shelf_view() : std::nullopt;
     if (!view)
     {
         return;
@@ -1546,6 +1682,18 @@ std::expected<void, IoError> Core::end_conversation()
 
 std::string Core::draw_thinking(WindowSize size)
 {
+    if (offer_)
+    {
+        const ChoiceLine line = context_choice_line(
+            offer_->choice, offer_->executions, offer_->text.size(), shelf_appearance_.focus == ShelfFocus::Shelf,
+            context_detail(
+                offer_->notice, offer_->edited, offer_->text.size(), offer_->redactions, offer_->removed_characters));
+        return thinking_.show(
+            line.text, size,
+            line.selected_end > line.selected_begin
+                ? std::optional(Highlight{.begin = line.selected_begin, .end = line.selected_end})
+                : std::nullopt);
+    }
     if (!choice_)
     {
         return thinking_.show(kThinkingText, size);
@@ -1556,8 +1704,10 @@ std::string Core::draw_thinking(WindowSize size)
 
 std::expected<void, IoError> Core::choice_input(std::string_view bytes)
 {
-    // Escape or the AI shortcut cancels, as for any pending request (ASK-8); Tab switches and
-    // Enter confirms. Nothing else is taken, and nothing is forwarded to bash or replayed.
+    // Escape or the AI shortcut cancels, as for any pending request (ASK-8); Tab and either arrow
+    // switch and Enter confirms, each alone in its read: a read that holds anything more, such as an
+    // arrow and Enter together, is discarded, so no run of keys can select and confirm at once.
+    // Nothing else is taken, and nothing is forwarded to bash or replayed.
     if (paste_.in_paste())
     {
         return {};
@@ -1566,7 +1716,8 @@ std::expected<void, IoError> Core::choice_input(std::string_view bytes)
     {
         return cancel_choice();
     }
-    if (bytes == "\t")
+    // The arrows as a terminal sends them in its normal and in its application cursor mode.
+    if (bytes == "\t" || bytes == "\x1b[C" || bytes == "\x1bOC" || bytes == "\x1b[D" || bytes == "\x1bOD")
     {
         choice_->toggle();
         return write_screen(draw_thinking(screen_size()));
@@ -1581,6 +1732,12 @@ std::expected<void, IoError> Core::choice_input(std::string_view bytes)
 std::expected<void, IoError> Core::confirm_choice()
 {
     const ConversationChoice choice = *std::exchange(choice_, std::nullopt);
+    if (choice.wants_history)
+    {
+        // The conversation is not touched yet: Start new is carried out when the request is sent,
+        // so cancelling the context keeps it (D-75).
+        return offer_context(choice.start_new);
+    }
     // Where the request is to be refused anyway, the conversation is left as it is.
     if (choice.start_new && !shelf_unavailable())
     {
@@ -1589,7 +1746,7 @@ std::expected<void, IoError> Core::confirm_choice()
             return ended;
         }
     }
-    return start_troubleshooting(choice.wants_history);
+    return start_troubleshooting();
 }
 
 std::expected<void, IoError> Core::cancel_choice()
@@ -1602,6 +1759,319 @@ std::expected<void, IoError> Core::cancel_choice()
     ask_outcome_ = ask_outcome::Cancelled{};
     record_request_end({.status = RequestEnd::Status::Cancelled});
     return write_screen(thinking_.hide());
+}
+
+namespace
+{
+
+// The user's home directory, which the context shows as `~`. Empty where it is not set.
+std::string home_directory()
+{
+    const char* home = std::getenv("HOME");
+    return home != nullptr ? std::string(home) : std::string();
+}
+
+} // namespace
+
+std::expected<void, IoError> Core::offer_context(bool start_new)
+{
+    // Nothing is sent from here until the user confirms Send. A request that goes on without
+    // history carries out Start new now, as it is being sent.
+    const auto without_history = [this, start_new](std::string note) -> std::expected<void, IoError>
+    {
+        if (start_new && !shelf_unavailable())
+        {
+            if (std::expected<void, IoError> ended = end_conversation(); !ended)
+            {
+                return ended;
+            }
+        }
+        return start_troubleshooting(std::nullopt, std::move(note));
+    };
+    if (shelf_unavailable())
+    {
+        // No viewer, so no history is offered: the request is refused as any troubleshooting one is.
+        return start_troubleshooting();
+    }
+    if (screen_size().columns < kMinContextChoiceColumns)
+    {
+        return refuse_ask("Make the terminal wider to review the session history: nothing was sent.");
+    }
+    if (!history_)
+    {
+        return without_history("Session history is unavailable: answered without it.");
+    }
+    std::optional<PreparedContext> prepared = history_->prepare_context(ask_line_, home_directory());
+    if (!prepared)
+    {
+        return without_history("Session history is unavailable: answered without it.");
+    }
+    if (prepared->text.empty())
+    {
+        return without_history("There is no session history to send: answered without it.");
+    }
+    offer_ = ContextOffer{
+        .start_new = start_new,
+        .opened_shelf = !shelf_->wanted(),
+        .executions = prepared->executions,
+        .text = std::move(prepared->text)};
+    // The viewer opens with Bash keeping the keyboard, showing the context from its first row.
+    ShelfStep step = shelf_->wanted() ? shelf_->refresh(shelf_context()) : shelf_->toggle(shelf_context());
+    if (step.refused)
+    {
+        offer_.reset();
+        return refuse_ask("The session history could not be shown, so it was not sent.");
+    }
+    if (std::expected<void, IoError> opened = apply(std::move(step)); !opened)
+    {
+        return opened;
+    }
+    scroll_to_context_start();
+    if (std::expected<void, IoError> drawn = apply(shelf_->refresh(shelf_context())); !drawn)
+    {
+        return drawn;
+    }
+    return write_screen(draw_thinking(screen_size()));
+}
+
+void Core::scroll_to_context_start()
+{
+    if (const std::optional<ShelfView> view = shelf_view())
+    {
+        const auto preview = std::ranges::find_if(
+            view->rows,
+            [](const TranscriptRow& row)
+            {
+                return row.exchange == kContextPreviewExchange;
+            });
+        if (preview != view->rows.end())
+        {
+            transcript_scroll_.show_from(view->rows, static_cast<std::size_t>(preview - view->rows.begin()));
+        }
+    }
+}
+
+std::expected<void, IoError> Core::offer_input(std::string_view bytes)
+{
+    // Escape or the AI shortcut cancels, as for any pending request (ASK-8). Tab and the right
+    // arrow move the selection forward, the left arrow back, round the three options in both
+    // directions, and Enter confirms it, each alone in its read: a read that holds anything more,
+    // such as Tab and Enter together, is discarded, so no run of keys can select and confirm
+    // Send at once. Nothing is forwarded to bash or replayed.
+    if (paste_.in_paste())
+    {
+        return {};
+    }
+    if (bytes.ends_with('\x1b') || has_ai_shortcut(bytes))
+    {
+        return cancel_offer();
+    }
+    // A key says what Review's notice said was read: it goes, and the line is drawn without it.
+    const bool had_notice = !std::exchange(offer_->notice, {}).empty();
+    // The arrows as a terminal sends them in its normal and in its application cursor mode.
+    if (bytes == "\t" || bytes == "\x1b[C" || bytes == "\x1bOC")
+    {
+        offer_->choice.next();
+        return write_screen(draw_thinking(screen_size()));
+    }
+    if (bytes == "\x1b[D" || bytes == "\x1bOD")
+    {
+        offer_->choice.previous();
+        return write_screen(draw_thinking(screen_size()));
+    }
+    if (bytes == "\r" || bytes == "\n")
+    {
+        return confirm_offer();
+    }
+    return had_notice ? write_screen(draw_thinking(screen_size())) : std::expected<void, IoError>{};
+}
+
+std::expected<void, IoError> Core::confirm_offer()
+{
+    switch (offer_->choice.selected)
+    {
+        case ContextChoice::Option::Send:
+            return send_offer();
+        case ContextChoice::Option::Review:
+            return review_in_editor();
+        case ContextChoice::Option::Cancel:
+            break;
+    }
+    return cancel_offer();
+}
+
+std::expected<void, IoError> Core::review_in_editor()
+{
+    // Everything here changes the offer only through `show_edited_context`: a failure leaves the text
+    // as it was, with the reason in the line, and Cancel selected. Nothing is sent.
+    const auto unchanged = [this](std::string notice) -> std::expected<void, IoError>
+    {
+        offer_->notice = std::move(notice);
+        offer_->choice = ContextChoice{};
+        if (std::expected<void, IoError> drawn = apply(shelf_->refresh(shelf_context())); !drawn)
+        {
+            return drawn;
+        }
+        return write_screen(draw_thinking(screen_size()));
+    };
+    if (!review_editor_)
+    {
+        return unchanged("Review needs an editor: none is set up");
+    }
+    // The terminal is the editor's: the line below the prompt is removed, the screen is its own, and
+    // the shelf's scrolling region is released, as for the model dialog. Ben reads no key meanwhile.
+    if (std::expected<void, IoError> entered = write_screen(thinking_.hide() + std::string(kEnterScreen)); !entered)
+    {
+        return entered;
+    }
+    if (shelf_)
+    {
+        if (std::expected<void, IoError> released = write_screen(shelf_->own_screen_entered()); !released)
+        {
+            return released;
+        }
+    }
+    if (review_editor_->keyboard != nullptr)
+    {
+        review_editor_->keyboard->pause();
+    }
+    const EditorRun run{
+        .command = review_editor_->command,
+        .configured = review_editor_->configured,
+        .directory = review_editor_->directory,
+        .terminal = review_editor_->terminal,
+        .should_stop = review_editor_->shell_gone};
+    std::expected<std::string, std::string> saved = edit_text(run, offer_->text);
+    // Keys the editor did not read are not Ben's: they were typed for it, and a held key must not go on to
+    // choose anything here.
+    ::tcflush(review_editor_->terminal.input, TCIFLUSH);
+    if (review_editor_->keyboard != nullptr)
+    {
+        review_editor_->keyboard->resume();
+    }
+    if (std::expected<void, IoError> shown = write_screen(kShowCursor); !shown)
+    {
+        return shown;
+    }
+    if (std::expected<void, IoError> left = leave_screen(); !left)
+    {
+        return left;
+    }
+    if (!saved)
+    {
+        return unchanged(saved.error());
+    }
+    if (*saved == offer_->text)
+    {
+        return unchanged("No changes saved: text is as it was");
+    }
+    std::expected<EditedText, std::string> edited = prepare_edited_text(*saved);
+    if (!edited)
+    {
+        return unchanged(edited.error());
+    }
+    return show_edited_context(std::move(*edited));
+}
+
+std::expected<void, IoError> Core::show_edited_context(EditedText edited)
+{
+    // From here the text is the one the user sees, and the only one Send can approve. Nothing restores
+    // what was left out or hidden before.
+    offer_->text = std::move(edited.text);
+    offer_->edited = true;
+    offer_->redactions = edited.redactions;
+    offer_->removed_characters = edited.removed_characters;
+    offer_->notice.clear();
+    offer_->choice = ContextChoice{};
+    if (std::expected<void, IoError> refreshed = apply(shelf_->refresh(shelf_context())); !refreshed)
+    {
+        return refreshed;
+    }
+    scroll_to_context_start();
+    if (std::expected<void, IoError> drawn = apply(shelf_->refresh(shelf_context())); !drawn)
+    {
+        return drawn;
+    }
+    return write_screen(draw_thinking(screen_size()));
+}
+
+std::expected<void, IoError> Core::send_offer()
+{
+    ContextOffer offer = std::move(*offer_);
+    offer_.reset();
+    // Counts only: the text itself is never kept in the transcript.
+    const std::string note = offer.edited
+                                 ? std::format("Session history sent (edited): {}.", context_size(offer.text.size()))
+                                 : std::format(
+                                       "Session history sent: {} {}, {}.", offer.executions,
+                                       offer.executions == 1 ? "command" : "commands", context_size(offer.text.size()));
+    // The text the user saw becomes the context, whole and unchanged. It is refused, not altered, if
+    // it cannot be sent as it is. This is the one place in Ben that approves a context.
+    std::expected<ai::AuthorizedContext, std::string> context =
+        ai::AuthorizedContext::from_approved_text(std::move(offer.text));
+    if (!context)
+    {
+        // Nothing was sent, and the conversation is as it was.
+        if (std::expected<void, IoError> closed = close_viewer_after_offer(offer.opened_shelf); !closed)
+        {
+            return closed;
+        }
+        return refuse_ask("The session history could not be sent: " + context.error());
+    }
+    if (std::expected<void, IoError> closed = close_viewer_after_offer(offer.opened_shelf); !closed)
+    {
+        return closed;
+    }
+    // The conversation ends only now that the request goes (TRB-18, D-71, D-75).
+    if (offer.start_new && !shelf_unavailable())
+    {
+        if (std::expected<void, IoError> ended = end_conversation(); !ended)
+        {
+            return ended;
+        }
+    }
+    return start_troubleshooting(std::move(*context), note);
+}
+
+std::expected<void, IoError> Core::cancel_offer()
+{
+    const ContextOffer offer = *std::exchange(offer_, std::nullopt);
+    // Nothing was sent after the classification, whose worker sent its result last: joining it
+    // waits only for it to return. The conversation, the line and everything else stay.
+    ask_worker_ = std::jthread{};
+    pending_ask_.reset();
+    ask_outcome_ = ask_outcome::Cancelled{};
+    record_request_end({.status = RequestEnd::Status::Cancelled});
+    if (std::expected<void, IoError> hidden = write_screen(thinking_.hide()); !hidden)
+    {
+        return hidden;
+    }
+    return close_viewer_after_offer(offer.opened_shelf);
+}
+
+std::expected<void, IoError> Core::close_viewer_after_offer(bool opened_shelf)
+{
+    // Bash has the keyboard again, and the shelf is as it was before the step: closed if it was
+    // opened for it. The conversation in it is kept.
+    shelf_appearance_.focus = ShelfFocus::Bash;
+    if (!shelf_keys_->in_paste())
+    {
+        shelf_keys_->reset();
+    }
+    return apply(opened_shelf && shelf_->wanted() ? shelf_->toggle(shelf_context()) : shelf_->refresh(shelf_context()));
+}
+
+std::expected<void, IoError> Core::close_viewer_of_offer()
+{
+    // The viewer is left, and the choice is as it was first shown: nothing was chosen by reading.
+    shelf_appearance_.focus = ShelfFocus::Bash;
+    shelf_keys_->reset();
+    offer_->choice = ContextChoice{};
+    if (std::expected<void, IoError> refreshed = apply(shelf_->refresh(shelf_context())); !refreshed)
+    {
+        return refreshed;
+    }
+    return write_screen(draw_thinking(screen_size()));
 }
 
 std::expected<void, IoError> Core::clear_request_line()
@@ -2173,6 +2643,56 @@ std::expected<void, IoError> Core::show_toast(std::string_view message)
     return write_screen(toast_.show(message, screen_size(), readline::Clock::now()));
 }
 
+std::string_view Core::hold_exit_line(std::string_view output)
+{
+    if (!output.ends_with(kExitLine) || !held_exit_.empty() || typing_.active())
+    {
+        return output;
+    }
+    const std::string_view before = output.substr(0, output.size() - kExitLine.size());
+    // Only a line of its own: after a line ending, or where readline just accepted a line. Anything else, such as
+    // the echo of typed text after the prompt, is not bash's line.
+    std::string context = displayed_tail_;
+    context.append(before.substr(before.size() > kDisplayedTail ? before.size() - kDisplayedTail : 0));
+    if (!context.empty() && !context.ends_with('\n') && !context.ends_with(kLineAccepted))
+    {
+        return output;
+    }
+    held_exit_ = kExitLine;
+    held_exit_until_ = readline::Clock::now() + kExitLineHold;
+    return before;
+}
+
+std::expected<void, IoError> Core::release_exit_line()
+{
+    const std::string line = std::exchange(held_exit_, {});
+    held_exit_until_.reset();
+    return display(line);
+}
+
+void Core::drop_exit_line()
+{
+    held_exit_.clear();
+    held_exit_until_.reset();
+    // The cursor is where the line would have started, at the start of an empty line, though the last byte shown
+    // may be a carriage return.
+    if (!last_displayed_ || *last_displayed_ == '\r')
+    {
+        last_displayed_ = '\n';
+    }
+    displayed_tail_.clear();
+}
+
+void Core::note_displayed(std::string_view output)
+{
+    last_displayed_ = output.back();
+    displayed_tail_.append(output.substr(output.size() > kDisplayedTail ? output.size() - kDisplayedTail : 0));
+    if (displayed_tail_.size() > kDisplayedTail)
+    {
+        displayed_tail_.erase(0, displayed_tail_.size() - kDisplayedTail);
+    }
+}
+
 std::expected<void, IoError> Core::display(std::string_view output)
 {
     if (!shelf_ || output.empty())
@@ -2199,7 +2719,7 @@ std::expected<void, IoError> Core::present(std::string_view output)
     {
         // Output after a command being typed comes after all of it, in order: readline may
         // finish its redraw in a second write.
-        last_displayed_ = output.back();
+        note_displayed(output);
         typing_.append(output);
         // A command typed slowly never holds back much of a noisy program's output.
         if (typing_.waiting_bytes() > kMaxOutputWhileTyping)
@@ -2217,7 +2737,7 @@ std::expected<void, IoError> Core::present(std::string_view output)
     {
         return removed;
     }
-    last_displayed_ = output.back();
+    note_displayed(output);
     if (awaited_redraw_)
     {
         // Readline's redraw of the line with the placed command: typed out (SUG-12). Its

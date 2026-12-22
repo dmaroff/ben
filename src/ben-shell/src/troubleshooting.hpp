@@ -76,16 +76,18 @@ struct ConversationChoice
 {
     // Continue is the default.
     bool start_new = false;
-    // The classification asked for session history, which is not sent yet.
+    // The classification asked for session history: the Send step follows (S6d).
     bool wants_history = false;
 
+    // Tab, the right arrow and the left arrow: with two options the next and the previous are the same
+    // one, so each key goes to the other, and either way round wraps.
     void toggle() noexcept
     {
         start_new = !start_new;
     }
 };
 
-// The one line that shows the choice, and the part of it that is selected. Plain ASCII.
+// The one line that shows the choice, and the part of it that is selected. The selected part is ASCII.
 struct ChoiceLine
 {
     std::string text{};
@@ -94,6 +96,68 @@ struct ChoiceLine
 };
 
 [[nodiscard]] ChoiceLine choice_line(const ConversationChoice& choice);
+
+// The Send step (S6d, D-75): after the classifier asked for session history and the context was
+// prepared, the user chooses what happens to it. Nothing is sent until Send is confirmed.
+struct ContextChoice
+{
+    enum class Option
+    {
+        Send,
+        Review,
+        Cancel,
+    };
+
+    // Cancel is the default, so a stray Enter sends nothing (decision 2).
+    Option selected = Option::Cancel;
+
+    // Tab and the right arrow: the options in the order they are drawn, Send, Review, Cancel, and
+    // round again.
+    void next() noexcept
+    {
+        selected = selected == Option::Send     ? Option::Review
+                   : selected == Option::Review ? Option::Cancel
+                                                : Option::Send;
+    }
+
+    // The left arrow: the same order backwards, from Send round to Cancel.
+    void previous() noexcept
+    {
+        selected = selected == Option::Send     ? Option::Cancel
+                   : selected == Option::Cancel ? Option::Review
+                                                : Option::Send;
+    }
+};
+
+// The narrowest terminal the Send step is drawn on: the options must be seen whole, and the
+// selected one must not be cut. Below it the step is not offered and nothing is sent.
+inline constexpr std::size_t kMinContextChoiceColumns = 40;
+
+// `bytes` for the Send step's line: `512 bytes`, `18 KiB`.
+[[nodiscard]] std::string context_size(std::size_t bytes);
+
+// The line that shows the Send step, with the selected option bracketed, so it shows without
+// colour, and its position. The options come first, so a narrow terminal cuts only the counts and
+// the help. `executions` and `bytes` describe the text to send. While `viewing` the line says
+// that nothing is being sent, as the keys are the viewer's. A non-empty `detail` takes the place of
+// the counts, for what the counts no longer say (`context_detail`). The options and counts are ASCII;
+// only the help at the end has the arrows and the middle dot, each one column wide.
+[[nodiscard]] ChoiceLine context_choice_line(
+    const ContextChoice& choice,
+    std::size_t executions,
+    std::size_t bytes,
+    bool viewing,
+    std::string_view detail = {});
+
+// What the Send step's line says in place of the counts after Review (S6e): `notice` while there is
+// one, the reason Review changed nothing; else, for text the user edited, its size and what Ben
+// changed in it, so nothing done to the text is silent; else nothing.
+[[nodiscard]] std::string context_detail(
+    std::string_view notice,
+    bool edited,
+    std::size_t bytes,
+    std::size_t redactions,
+    std::size_t removed_characters);
 
 // The troubleshooting session: `none`, or `active` with the answered exchanges of its one
 // conversation (TRB-13, TRB-20). Only `answered` starts one and only `end` ends it, which the
