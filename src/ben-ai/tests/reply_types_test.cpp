@@ -43,9 +43,15 @@ struct ClassificationFields
 };
 static_assert(sizeof(ClassificationRequest) == sizeof(ClassificationFields));
 // A turn has no field for context (TRB-14, TRB-22).
-static_assert(
-    sizeof(ben::ai::TroubleshootingTurn) ==
-    2 * sizeof(std::string) + sizeof(std::optional<ben::ai::CommandSuggestion>));
+// The one flag only records that a context was sent with the request (S7-3).
+struct TurnFields
+{
+    std::string request;
+    std::string explanation;
+    std::optional<ben::ai::CommandSuggestion> step;
+    bool used_context;
+};
+static_assert(sizeof(ben::ai::TroubleshootingTurn) == sizeof(TurnFields));
 // Shell context cannot be made from a string by accident (D-75): it is not implicitly
 // convertible, has no default value, and the one way to set it on a request is `with_context`.
 static_assert(!std::is_default_constructible_v<ben::ai::AuthorizedContext>);

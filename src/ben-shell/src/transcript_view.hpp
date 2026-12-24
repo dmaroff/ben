@@ -153,8 +153,8 @@ inline constexpr std::size_t kShelfHeaderRows = 2;
 // The header below it, centred in `width` columns, in the same colour: the shelf's title, the
 // focus in words, `state` where there is one, so it is clear without colour, what the keys do, and a note when newer
 // messages are below. `keys` is a list joined as the header is, the most needed first. Where
-// that is too wide, the note is shortened, then the state is left out, then keys are left out from the end, then the
-// title, and what is left is cut before the note.
+// that is too wide, the note is shortened, then keys are left out from the end (the first stays), then the
+// first key is replaced by `short_first` where there is one, then the title, and what is left is cut before the note.
 [[nodiscard]] std::string header_row(
     std::size_t width,
     bool utf8,
@@ -162,7 +162,8 @@ inline constexpr std::size_t kShelfHeaderRows = 2;
     std::string_view keys,
     bool newer_below,
     const SeparatorColors& colors,
-    std::string_view state = {});
+    std::string_view state = {},
+    std::string_view short_first = {});
 
 struct ShelfAppearance
 {
@@ -170,6 +171,8 @@ struct ShelfAppearance
     ShelfFocus focus = ShelfFocus::Bash;
     // What the keys do now, such as `F7 closes`.
     std::string keys{};
+    // The first of the keys in a shorter form, for a narrow terminal. Empty where there is none.
+    std::string short_first{};
     SeparatorColors colors{};
 };
 
