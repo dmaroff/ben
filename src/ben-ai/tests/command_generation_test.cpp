@@ -1099,6 +1099,112 @@ TEST(ShellContext, OnlyTheNewLineCarriesItAndALaterFollowUpDoesNotSendItAgain)
     EXPECT_EQ(messages.at(2).at("content").at(1).at("text"), "[1] $ df -h\n      full\n");
 }
 
+namespace
+{
+
+constexpr std::string_view kContinuityMark = "explicitly authorized Ben to send part of their terminal session";
+
+TroubleshootingTurn plain_turn(std::string request)
+{
+    return TroubleshootingTurn{.request = std::move(request), .explanation = "A plain answer."};
+}
+
+TroubleshootingTurn context_turn(std::string request)
+{
+    return TroubleshootingTurn{
+        .request = std::move(request),
+        .explanation = "`ls /nonexistent` printed SYNTHETIC-ERROR and exited with status 2.",
+        .step = CommandSuggestion{.command = "ls /", .description = "List the root"},
+        .used_context = true};
+}
+
+// The instructions and messages of the one request a follow-up with `earlier` turns makes.
+json follow_up_body(std::vector<TroubleshootingTurn> earlier, std::string text = "and how do I fix it?")
+{
+    Sent sent;
+    EXPECT_TRUE(troubleshoot(scripted_provider(sent, {explaining(kExplained)}), std::move(text), std::move(earlier))
+                    .has_value());
+    return json::parse(sent.requests.at(0).body);
+}
+
+} // namespace
+
+// S7-3. Ben leaves an approved context out of every later request, so it tells the AI which of the earlier
+// requests had one, as a fixed note with only their numbers filled in.
+TEST(ShellContext, AFollowUpNamesTheEarlierRequestsThatHadAContextAndSendsNoneOfIt)
+{
+    const json one = follow_up_body({context_turn("why did that fail")});
+    const std::string system = one.at("system").get<std::string>();
+    EXPECT_NE(system.find(kContinuityMark), std::string::npos);
+    EXPECT_NE(system.find("with request 1 (counting"), std::string::npos) << system;
+    EXPECT_NE(system.find("left that context out of this request and every later one on purpose"), std::string::npos);
+    // The AI keeps the right to correct a mistake, and is told it cannot see the terminal.
+    EXPECT_NE(system.find("correct it"), std::string::npos);
+    EXPECT_NE(system.find("ask the user"), std::string::npos);
+    EXPECT_NE(system.find("You still cannot see the terminal"), std::string::npos);
+    // Only that note: the context's own is for a request that carries one.
+    EXPECT_EQ(system.find("This request is the exception"), std::string::npos);
+
+    // The exchange keeps its shape and the earlier reply is as it was received; no context text is added.
+    const json messages = one.at("messages");
+    ASSERT_EQ(messages.size(), 3U);
+    EXPECT_EQ(messages.at(0).at("role"), "user");
+    EXPECT_EQ(messages.at(1).at("role"), "assistant");
+    EXPECT_EQ(messages.at(2).at("role"), "user");
+    EXPECT_EQ(messages.at(0).at("content").size(), 2U);
+    EXPECT_NE(messages.at(1).dump().find("SYNTHETIC-ERROR"), std::string::npos);
+    EXPECT_EQ(messages.at(2).at("content").size(), 1U);
+    EXPECT_EQ(messages.dump().find("unknown option"), std::string::npos);
+    EXPECT_EQ(messages.dump().find("shell context"), std::string::npos);
+}
+
+TEST(ShellContext, WithoutAnEarlierRequestThatHadAContextThereIsNoNote)
+{
+    for (const std::vector<TroubleshootingTurn>& earlier :
+         {std::vector<TroubleshootingTurn>{}, std::vector<TroubleshootingTurn>{plain_turn("a")},
+          std::vector<TroubleshootingTurn>{plain_turn("a"), plain_turn("b")}})
+    {
+        const json body = follow_up_body(earlier);
+        EXPECT_EQ(body.at("system").get<std::string>().find(kContinuityMark), std::string::npos) << earlier.size();
+        EXPECT_EQ(body.at("messages").size(), 2 * earlier.size() + 1);
+    }
+}
+
+TEST(ShellContext, TheNoteNamesExactlyTheRequestsThatHadOneInAMixedConversation)
+{
+    const auto note_for = [](std::vector<TroubleshootingTurn> earlier)
+    {
+        const std::string system = follow_up_body(std::move(earlier)).at("system").get<std::string>();
+        const std::size_t start = system.find("with request ");
+        return start == std::string::npos ? std::string()
+                                          : system.substr(start + 13, system.find(" (counting") - start - 13);
+    };
+    EXPECT_EQ(note_for({plain_turn("a"), context_turn("b"), plain_turn("c")}), "2");
+    EXPECT_EQ(note_for({context_turn("a"), plain_turn("b"), context_turn("c")}), "1 and 3");
+    EXPECT_EQ(note_for({context_turn("a"), context_turn("b"), plain_turn("c"), context_turn("d")}), "1, 2 and 4");
+    EXPECT_EQ(note_for({plain_turn("a"), plain_turn("b")}), "");
+    // Later follow-ups keep the note, and the order of the messages is the order of the turns.
+    const json body = follow_up_body({context_turn("a"), plain_turn("b"), plain_turn("c")}, "next");
+    ASSERT_EQ(body.at("messages").size(), 7U);
+    EXPECT_EQ(body.at("messages").at(2).at("content").at(0).at("text"), "b");
+    EXPECT_EQ(body.at("messages").at(6).at("content").at(0).at("text"), "next");
+}
+
+TEST(ShellContext, AFollowUpWithANewContextHasBothNotesAndTheContextOnlyOnTheNewestMessage)
+{
+    Sent sent;
+    ASSERT_TRUE(troubleshoot_with_context(
+                    scripted_provider(sent, {explaining(kExplained)}), std::string(kShown), "and now?",
+                    {context_turn("why did that fail")})
+                    .has_value());
+    const json body = json::parse(sent.requests.at(0).body);
+    const std::string system = body.at("system").get<std::string>();
+    EXPECT_NE(system.find(kContinuityMark), std::string::npos);
+    EXPECT_NE(system.find("This request is the exception"), std::string::npos);
+    EXPECT_EQ(body.at("messages").at(0).dump().find("unknown option"), std::string::npos);
+    EXPECT_NE(body.at("messages").at(2).dump().find("unknown option"), std::string::npos);
+}
+
 TEST(ShellContext, TheCorrectionAttemptSendsTheSameContextAndNeverTheRejectedReply)
 {
     Sent sent;

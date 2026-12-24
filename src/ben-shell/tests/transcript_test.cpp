@@ -695,15 +695,63 @@ TEST(ShelfRendering, TheHeaderNamesTheFocusAndItsKeysCentred)
     const ben::shell::SeparatorColors colors{.bash = "38;5;244", .shelf = "38;5;179"};
     EXPECT_EQ(
         header_row(45, true, ShelfFocus::Bash, "F7 focuses", false, colors),
-        "   \x1b[38;5;244mBen AI shelf · Bash focus · F7 focuses\x1b[0m");
+        "   \x1b[38;5;244mBen AI Shelf · Bash active · F7 focuses\x1b[0m");
     const std::string shelf = header_row(80, true, ShelfFocus::Shelf, "Enter places · Esc Bash", true, colors);
     EXPECT_NE(
-        shelf.find("\x1b[38;5;179mBen AI shelf · Viewer focus · Enter places · Esc Bash · ↓ newer messages"),
+        shelf.find("\x1b[38;5;179mBen AI Shelf · Viewer active · Enter places · Esc Bash · ↓ newer messages"),
         std::string::npos)
         << shelf;
     // Without colour the words say it, and ASCII stays ASCII.
     EXPECT_EQ(
-        header_row(41, false, ShelfFocus::Shelf, "F7 closes", false, {}), " Ben AI shelf - Viewer focus - F7 closes");
+        header_row(43, false, ShelfFocus::Shelf, "F7 closes", false, {}), " Ben AI Shelf - Viewer active - F7 closes");
+}
+
+TEST(ShelfRendering, TheHeadersSayWhatEachKeyDoesAndWhichKeysCloseTheShelf)
+{
+    using ben::shell::header_row;
+    const std::string_view bash = "F7 to browse conversation · Ctrl+] to ask AI";
+    const std::string_view viewer = "Esc/F7/q to close shelf · ↑↓/PgUp/PgDn to scroll";
+    const auto at = [](std::size_t width, ShelfFocus focus, std::string_view keys, std::string_view first, bool utf8,
+                       bool newer = false, std::string_view state = {})
+    {
+        const std::string row = header_row(width, utf8, focus, keys, newer, {}, state, first);
+        return row.substr(std::min(row.find_first_not_of(' '), row.size()));
+    };
+    EXPECT_EQ(
+        at(100, ShelfFocus::Bash, bash, "F7 to browse", true),
+        "Ben AI Shelf · Bash active · F7 to browse conversation · Ctrl+] to ask AI");
+    EXPECT_EQ(
+        at(100, ShelfFocus::Shelf, viewer, "Esc/F7/q to close", true),
+        "Ben AI Shelf · Viewer active · Esc/F7/q to close shelf · ↑↓/PgUp/PgDn to scroll");
+    // All three dismissal keys are in the viewer header, and nothing says that Esc or F7 "return" to Bash.
+    EXPECT_NE(at(100, ShelfFocus::Shelf, viewer, "", true).find("Esc/F7/q to close shelf"), std::string::npos);
+    // The state and the note stay: the keys at the end go first, then the short form, then the title.
+    EXPECT_EQ(
+        at(90, ShelfFocus::Bash, bash, "F7 to browse", true, true, "Conversation active"),
+        "Ben AI Shelf · Bash active · Conversation active · F7 to browse conversation · ↓ newer");
+    EXPECT_EQ(at(50, ShelfFocus::Bash, bash, "F7 to browse", true), "Ben AI Shelf · Bash active · F7 to browse");
+    EXPECT_EQ(at(45, ShelfFocus::Bash, bash, "F7 to browse", true), "Ben AI Shelf · Bash active · F7 to browse");
+    EXPECT_EQ(at(38, ShelfFocus::Bash, bash, "F7 to browse", true), "Bash active · F7 to browse");
+    EXPECT_EQ(at(30, ShelfFocus::Bash, bash, "F7 to browse", true), "Bash active · F7 to browse");
+    // Narrower than that, the rest is cut rather than wrapped.
+    EXPECT_EQ(at(30, ShelfFocus::Shelf, viewer, "Esc/F7/q to close", true), "Viewer active · Esc/F7/q to c…");
+    EXPECT_EQ(at(34, ShelfFocus::Shelf, viewer, "Esc/F7/q to close", true), "Viewer active · Esc/F7/q to close");
+    // ASCII fallback: the words are the same, the separators and arrows are not.
+    EXPECT_EQ(
+        at(100, ShelfFocus::Shelf, "Esc/F7/q to close shelf - Up/Down/PgUp/PgDn to scroll", "", false),
+        "Ben AI Shelf - Viewer active - Esc/F7/q to close shelf - Up/Down/PgUp/PgDn to scroll");
+    EXPECT_EQ(at(34, ShelfFocus::Shelf, viewer, "Esc/F7/q to close", false), "Viewer active - Esc/F7/q to close");
+    // One row at every width.
+    for (std::size_t width = 0; width <= 120; ++width)
+    {
+        for (const bool utf8 : {false, true})
+        {
+            const std::string row = header_row(
+                width, utf8, ShelfFocus::Shelf, viewer, true, {}, "Conversation active", "Esc/F7/q to close");
+            EXPECT_LE(ben::shell::text_width(row), width) << width;
+            EXPECT_EQ(row.find('\n'), std::string::npos);
+        }
+    }
 }
 
 TEST(ShelfRendering, ANarrowHeaderIsAbbreviatedAndNeverOverflows)
@@ -715,13 +763,13 @@ TEST(ShelfRendering, ANarrowHeaderIsAbbreviatedAndNeverOverflows)
         const std::string row = header_row(width, true, ShelfFocus::Shelf, keys, newer, {});
         return row.substr(std::min(row.find_first_not_of(' '), row.size()));
     };
-    EXPECT_EQ(at(80, false), "Ben AI shelf · Viewer focus · Enter places · Esc Bash · q/F7 close · Tab next");
+    EXPECT_EQ(at(80, false), "Ben AI Shelf · Viewer active · Enter places · Esc Bash · q/F7 close · Tab next");
     // The note is shortened first, then keys are left out from the end.
-    EXPECT_EQ(at(80, true), "Ben AI shelf · Viewer focus · Enter places · Esc Bash · q/F7 close · ↓ newer");
-    EXPECT_EQ(at(60, false), "Ben AI shelf · Viewer focus · Enter places · Esc Bash");
+    EXPECT_EQ(at(80, true), "Ben AI Shelf · Viewer active · Enter places · Esc Bash · q/F7 close · ↓ newer");
+    EXPECT_EQ(at(60, false), "Ben AI Shelf · Viewer active · Enter places · Esc Bash");
     // Then the title, and then the rest is cut, keeping the note.
-    EXPECT_EQ(at(30, false), "Viewer focus · Enter places");
-    EXPECT_EQ(at(30, true), "Viewer focus · Ente… · ↓ newer");
+    EXPECT_EQ(at(30, false), "Viewer active · Enter places");
+    EXPECT_EQ(at(30, true), "Viewer active · Ent… · ↓ newer");
     EXPECT_EQ(at(8, false), "Viewer …");
     for (std::size_t width = 0; width <= 100; ++width)
     {
@@ -744,8 +792,8 @@ TEST(ShelfRendering, ShowsTheSeparatorTheHeaderAndTheNewestRowsThatFit)
     std::vector<std::string> shelf = render_shelf(transcript, scroll, appearance, 7, 40);
     ASSERT_EQ(shelf.size(), 7U);
     EXPECT_EQ(ben::shell::text_width(shelf[0]), 40U);
-    EXPECT_EQ(shelf[0].find("Ben AI shelf"), std::string::npos);
-    EXPECT_NE(shelf[1].find("Ben AI shelf"), std::string::npos);
+    EXPECT_EQ(shelf[0].find("Ben AI Shelf"), std::string::npos);
+    EXPECT_NE(shelf[1].find("Ben AI Shelf"), std::string::npos);
     // The newest five rows: the end of the request's box, the empty row, and the reply's box.
     EXPECT_EQ(plain(shelf[2]), "╰" + rule("─", 37) + "╯");
     EXPECT_EQ(plain(shelf[3]), "");

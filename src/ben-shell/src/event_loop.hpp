@@ -831,6 +831,8 @@ private:
     [[nodiscard]] std::optional<ShelfView> shelf_view() const;
     // What the shelf's header says the keys do now, or why nothing was placed.
     [[nodiscard]] std::string shelf_hint() const;
+    // The first of those in a shorter form for a narrow terminal, or nothing where the header shows a notice.
+    [[nodiscard]] std::string shelf_hint_short() const;
     // Moves the focus to the shelf, opening it if it is closed, at bash's prompt.
     [[nodiscard]] std::expected<void, IoError> focus_shelf();
     // Gives bash the focus back, and draws the shelf so.
@@ -984,6 +986,8 @@ private:
         std::uint64_t exchange = 0;
         // Ben's own words to show under the reply.
         std::vector<std::string> notes{};
+        // The request carries the context the user sent (S7-3): a flag only, never the context.
+        bool used_context = false;
     };
     std::optional<PendingTroubleshooting> troubleshoot_;
     // The pending request is still being classified.

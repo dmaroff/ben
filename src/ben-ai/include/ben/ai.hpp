@@ -305,11 +305,15 @@ inline constexpr std::size_t kMaxTurnBytes = 64 * 1024;
 // One answered exchange of the troubleshooting conversation, as it is sent again (TRB-14): the
 // request as typed, the explanation and the offered command. It has no field for output,
 // history or a working directory; a test fixes its size, so adding one stops the build.
+// `used_context` is only a record that the user's Send put shell context with this request
+// (S7-3): it holds none of it, and it is never stored or sent as such. A follow-up tells the AI
+// which of its replies it was, so the AI does not disown what the reply reported.
 struct TroubleshootingTurn
 {
     std::string request{};
     std::string explanation{};
     std::optional<CommandSuggestion> step{};
+    bool used_context = false;
 
     bool operator==(const TroubleshootingTurn&) const = default;
 };

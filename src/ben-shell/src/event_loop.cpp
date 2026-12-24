@@ -353,6 +353,7 @@ void Core::enable_shelf(ShelfAppearance appearance, ShelfOptions options, Transc
         {
             ShelfAppearance drawn = shelf_appearance_;
             drawn.keys = shelf_hint();
+            drawn.short_first = shelf_hint_short();
             return render_shelf(
                 transcript_, transcript_scroll_, drawn, layout.shelf_rows, columns,
                 offer_ ? std::string_view(offer_->text) : std::string_view());
@@ -379,11 +380,28 @@ std::string Core::shelf_hint() const
     if (shelf_appearance_.focus == ShelfFocus::Bash)
     {
         return std::format(
-            "{1} enters viewer{0}{2} asks AI", between, focus_key, ai_shortcut_key(handoff_.ai_shortcut()).name);
+            "{1} to browse conversation{0}{2} to ask AI", between, focus_key,
+            ai_shortcut_key(handoff_.ai_shortcut()).name);
     }
-    // The most needed first: a narrow terminal cuts the end.
+    // The most needed first: a narrow terminal cuts the end. Esc, the focus key and the dismiss key all close the
+    // shelf.
     return std::format(
-        "Esc/{2} return to Bash{0}{1}/PgUp/PgDn scroll", between, utf8 ? "\u2191\u2193" : "Up/Down", focus_key);
+        "Esc/{2}/{3} to close shelf{0}{1}/PgUp/PgDn to scroll", between, utf8 ? "\u2191\u2193" : "Up/Down", focus_key,
+        shelf_options_.dismiss_key);
+}
+
+std::string Core::shelf_hint_short() const
+{
+    if (!shelf_notice_.empty())
+    {
+        return {};
+    }
+    const std::string_view focus_key = ai_shortcut_key(shelf_options_.focus_shortcut).name;
+    if (shelf_appearance_.focus == ShelfFocus::Bash)
+    {
+        return std::format("{} to browse", focus_key);
+    }
+    return std::format("Esc/{}/{} to close", focus_key, shelf_options_.dismiss_key);
 }
 
 std::optional<Core::ShelfView> Core::shelf_view() const
@@ -602,6 +620,12 @@ ShelfContext Core::shelf_context() const
 
 std::expected<void, IoError> Core::apply(ShelfStep step)
 {
+    // Before anything is redrawn: a line below the prompt that is drawn again over a shelf that has just
+    // been drawn must clear only its own row, not the rest of the screen, which is the shelf's (S7-4).
+    const bool reserved = shelf_->drawn();
+    toast_.set_rows_below_reserved(reserved);
+    thinking_.set_rows_below_reserved(reserved);
+    indicator_.set_rows_below_reserved(reserved);
     if (!step.screen.empty())
     {
         if (std::expected<void, IoError> drawn = write_screen(step.screen); !drawn)
@@ -617,10 +641,6 @@ std::expected<void, IoError> Core::apply(ShelfStep step)
             }
         }
     }
-    const bool reserved = shelf_->drawn();
-    toast_.set_rows_below_reserved(reserved);
-    thinking_.set_rows_below_reserved(reserved);
-    indicator_.set_rows_below_reserved(reserved);
     set_terminal_reset(shelf_->fatal_reset_bytes());
     if (step.resize && resize_pty_)
     {
@@ -1477,7 +1497,7 @@ std::expected<void, IoError> Core::start_troubleshooting(
         // Only the Send step makes one (TRB-4), and a follow-up never has one (D-59).
         request = std::move(request).with_context(std::move(*context));
     }
-    PendingTroubleshooting pending{};
+    PendingTroubleshooting pending{.used_context = request.context().has_value()};
     if (request.left_out() > 0)
     {
         pending.notes.emplace_back("The oldest messages were not sent, to keep the request small.");
@@ -1600,7 +1620,8 @@ std::expected<void, IoError> Core::handle_troubleshooting_reply(event::Troublesh
 
     ai::TroubleshootingReply& answer = *reply.result;
     AssistantReply shown{.text = answer.explanation, .notes = std::move(pending.notes)};
-    ai::TroubleshootingTurn turn{.request = ask_line_, .explanation = std::move(answer.explanation)};
+    ai::TroubleshootingTurn turn{
+        .request = ask_line_, .explanation = std::move(answer.explanation), .used_context = pending.used_context};
     RequestEnd end{.status = RequestEnd::Status::Succeeded, .text = turn.explanation};
     if (answer.step)
     {
@@ -2582,6 +2603,11 @@ std::expected<void, IoError> Core::choose_model(const std::string& model)
     {
         return closed;
     }
+    // Only a dialog opened with the cursor at the end of the line leaves a redraw that the toast can follow.
+    if (!model_dialog_at_line_end_)
+    {
+        return {};
+    }
     const std::string_view separator = session.charset == Charset::Utf8 ? " \u00b7 " : " - ";
     return show_toast(std::format("Now using {}{}{}", provider_name(session.settings.provider), separator, model));
 }
@@ -2628,11 +2654,10 @@ std::expected<void, IoError> Core::close_model_dialog()
 
 std::expected<void, IoError> Core::show_toast(std::string_view message)
 {
-    // Readline redraws the prompt and the line after the activation key's handler, while the
-    // dialog is open, leaving the cursor where it was in the line; that output is displayed
-    // as the dialog closes. Output that ends a line cannot be that redraw: the cursor is no
-    // longer on the prompt.
-    if (!model_dialog_at_line_end_ || prompt_state_ != readline::PromptState::AtPrompt || at_line_start())
+    // Shown only at bash's prompt. Readline redraws the prompt and the line after the activation key's handler, while
+    // a dialog is open, leaving the cursor where it was in the line; that output is displayed as the dialog closes.
+    // Output that ends a line cannot be that redraw: the cursor is no longer on the prompt.
+    if (prompt_state_ != readline::PromptState::AtPrompt || at_line_start())
     {
         return {};
     }

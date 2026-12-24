@@ -529,7 +529,8 @@ std::string header_row(
     std::string_view keys,
     bool newer_below,
     const SeparatorColors& colors,
-    std::string_view state)
+    std::string_view state,
+    std::string_view short_first)
 {
     const std::string_view between = utf8 ? " · " : " - ";
     std::vector<std::string_view> hints;
@@ -547,8 +548,8 @@ std::string header_row(
     bool titled = true;
     const auto before_note = [&]
     {
-        std::string text = titled ? "Ben AI shelf" + std::string(between) : std::string();
-        text += focus == ShelfFocus::Bash ? "Bash focus" : "Viewer focus";
+        std::string text = titled ? "Ben AI Shelf" + std::string(between) : std::string();
+        text += focus == ShelfFocus::Bash ? "Bash active" : "Viewer active";
         if (!state.empty())
         {
             text += between;
@@ -577,6 +578,11 @@ std::string header_row(
     while (too_wide() && hints.size() > 1)
     {
         hints.pop_back();
+    }
+    // Then the first key's short form, so that the most needed instruction survives a narrow terminal.
+    if (too_wide() && !short_first.empty() && !hints.empty())
+    {
+        hints.front() = short_first;
     }
     if (too_wide())
     {
@@ -620,7 +626,7 @@ std::vector<std::string> render_shelf(
                                                                                            : "";
     lines.push_back(header_row(
         columns, appearance.utf8, appearance.focus, appearance.keys, scroll.newer_below(rows, view), appearance.colors,
-        state));
+        state, appearance.short_first));
     for (std::size_t index = first; index < rows.size() && lines.size() < height; ++index)
     {
         const TranscriptRow& row = rows[index];

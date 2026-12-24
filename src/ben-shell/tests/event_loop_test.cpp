@@ -4853,7 +4853,7 @@ TEST(CaptureWithBash, APasteOfSeveralLinesAndReverseSearchAreRecorded)
 
 // The AI shelf's placeholder, with a real bash. The screen is a pipe, so each test answers the
 // core's cursor queries as a terminal that only answers the plain form would.
-constexpr std::string_view kShelfText = "Ben AI shelf";
+constexpr std::string_view kShelfText = "Ben AI Shelf";
 
 // Waits for the core's next cursor query after `from`, and answers it with `reply`.
 void answer_cursor_query(AskSession& session, std::size_t from, std::string_view reply)
@@ -5206,7 +5206,7 @@ TEST(ShelfWithBash, EscSplitFromItsSequenceIsStillAnArrow)
     open_shelf(session);
     session.type("\x1b");
     press(session, "[A");
-    EXPECT_NE(session.shown().rfind("Viewer focus"), std::string::npos);
+    EXPECT_NE(session.shown().rfind("Viewer active"), std::string::npos);
     EXPECT_EQ(session.shown().find("[A$"), std::string::npos);
     dismiss(session, "\x1b");
     EXPECT_TRUE(wait_for_pty_rows(session, 24));
@@ -5308,7 +5308,7 @@ TEST(ShelfWithBash, EscClosesTheShelfAndTheFocusKeyOpensItAgain)
     back_to_bash(session);
     EXPECT_EQ(session.pty_rows(), 14);
     const std::string drawn = drawn_by(session, kFocusKey);
-    EXPECT_NE(drawn.find("Viewer focus"), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_NE(drawn.find("Viewer active"), std::string::npos) << ::testing::PrintToString(drawn);
     back_to_bash(session);
     run_line(session, "echo st''ill\r", "still\r\n");
     session.finish();
@@ -5346,6 +5346,10 @@ TEST(ShelfWithBash, TheConfiguredKeysAndHeightAreUsed)
     answer_cursor_query(session, before, "\x1b[5;3R");
     ASSERT_TRUE(wait_for_pty_rows(session, 19));
     session.watch(200ms);
+    // The header names the configured keys, not the defaults.
+    EXPECT_NE(session.shown().find("Esc/Ctrl+^/x to close shelf"), std::string::npos)
+        << ::testing::PrintToString(session.shown().substr(before));
+    EXPECT_EQ(session.shown().find("Esc/F7/q"), std::string::npos);
     session.type("q");
     session.watch(200ms);
     EXPECT_EQ(session.pty_rows(), 19);
@@ -5379,6 +5383,76 @@ TEST(ShelfWithBash, ATerminalThatBecomesTooSmallGivesBashTheKeysBack)
     ASSERT_TRUE(wait_for_pty_rows(session, 9));
     session.watch(300ms);
     run_line(session, "echo sm''all\r", "small\r\n");
+    session.finish();
+}
+
+constexpr std::string_view kTooSmallMessage = "AI shelf unavailable: the terminal is too small.";
+constexpr std::string_view kNoCursorMessage = "AI shelf unavailable: the terminal does not report the cursor.";
+
+// S7-2: the refusal is shown in a fresh session, with no model dialog opened first. F7 is the shelf's: Bash never
+// sees it, so the partly typed line and the cursor in it are as they were.
+TEST(ShelfWithBash, ATerminalBelowTheMinimumHeightSaysSoAndLeavesTheLineAndTheCursorAlone)
+{
+    ShelfSession shelf(with_line_report("PS1='$ '\n"));
+    AskSession& session = shelf.session;
+    session.type("echo par");
+    ASSERT_TRUE(session.wait_for("echo par"));
+    // Two columns left of the end, so the cursor is inside the text.
+    session.type("\x1b[D\x1b[D");
+    session.watch(200ms);
+    expect_line(session, "echo par", 6);
+
+    for (const std::uint16_t rows : {9, 10})
+    {
+        SCOPED_TRACE(rows);
+        session.resize_screen(WindowSize{.rows = rows, .columns = 80});
+        session.watch(300ms);
+        const std::size_t before = session.shown().size();
+        session.type(kFocusKey);
+        ASSERT_TRUE(session.wait_for(kTooSmallMessage, before))
+            << ::testing::PrintToString(session.shown().substr(before));
+        const std::string shown = session.shown().substr(before);
+        // No shelf was drawn, and the terminal was not asked where the cursor is.
+        EXPECT_EQ(shown.find(kShelfText), std::string::npos) << ::testing::PrintToString(shown);
+        EXPECT_EQ(shown.find(kCursorQuery), std::string::npos) << ::testing::PrintToString(shown);
+        EXPECT_EQ(session.pty_rows(), rows);
+        // Bash was not sent F7: the line and the cursor are as they were.
+        expect_line(session, "echo par", 6);
+        session.watch(1500ms);
+    }
+
+    // Grown to the minimum, the shelf opens.
+    const std::size_t before = session.shown().size();
+    session.resize_screen(WindowSize{.rows = 11, .columns = 80});
+    session.watch(300ms);
+    session.type(kFocusKey);
+    answer_cursor_query(session, before, "\x1b[5;11R");
+    ASSERT_TRUE(session.wait_for(kShelfText, before)) << ::testing::PrintToString(session.shown().substr(before));
+    EXPECT_EQ(session.shown().find(kTooSmallMessage, before), std::string::npos);
+    const std::size_t closing = session.shown().size();
+    session.type("\x1b");
+    answer_cursor_query(session, closing, "\x1b[5;11R");
+    session.watch(300ms);
+    expect_line(session, "echo par", 6);
+    clear_line(session);
+    session.finish();
+}
+
+TEST(ShelfWithBash, ATerminalThatDoesNotReportTheCursorSaysSoWhenTheShelfIsAskedFor)
+{
+    CommandProvider provider(suggested_reply());
+    AskSession session(provider, with_line_report("PS1='$ '\n"), AiShortcut::CtrlSpace, {}, false, true, kTenRowShelf);
+    // The startup check is never answered, and the shelf is not mentioned until it is asked for.
+    session.watch(1500ms);
+    EXPECT_EQ(session.shown().find(kNoCursorMessage), std::string::npos);
+    session.type("echo par");
+    ASSERT_TRUE(session.wait_for("echo par"));
+    const std::size_t before = session.shown().size();
+    session.type(kFocusKey);
+    ASSERT_TRUE(session.wait_for(kNoCursorMessage, before)) << ::testing::PrintToString(session.shown().substr(before));
+    EXPECT_EQ(session.shown().find(kShelfText, before), std::string::npos);
+    expect_line(session, "echo par", 8);
+    clear_line(session);
     session.finish();
 }
 
@@ -5493,7 +5567,7 @@ TEST(InlineWithShelf, TheCommandReplacesTheLineAndTheShelfStaysClosedInEveryKeym
             ASSERT_TRUE(shelf.screen.shows("shows your request", before))
                 << ::testing::PrintToString(session.shown().substr(before));
             EXPECT_EQ(session.pty_rows(), 24) << "the shelf was not opened";
-            EXPECT_EQ(session.shown().find("Bash focus", before), std::string::npos);
+            EXPECT_EQ(session.shown().find("Bash active", before), std::string::npos);
             ASSERT_EQ(provider.requests().size(), 1U);
             expect_line(session, "ls -la", std::nullopt);
             clear_line(session);
@@ -5510,7 +5584,7 @@ TEST(InlineWithShelf, TheShelfWorksWhileARequestIsPendingAndTheReplyIsPlacedInli
         for (const bool shelf_keeps_focus : {false, true})
         {
             SCOPED_TRACE(keymap.name);
-            SCOPED_TRACE(shelf_keeps_focus ? "shelf focus" : "Bash focus");
+            SCOPED_TRACE(shelf_keeps_focus ? "shelf focus" : "Bash active");
             const CommandProvider provider(listing_command(), true);
             AiShelf shelf(provider, keymap.bashrc, sample_conversation());
             AskSession& session = shelf.session;
@@ -5518,7 +5592,7 @@ TEST(InlineWithShelf, TheShelfWorksWhileARequestIsPendingAndTheReplyIsPlacedInli
             const std::size_t asked = session.shown().size();
             session.type(kAsk);
             ASSERT_TRUE(shelf.screen.shows("Thinking, please wait", asked));
-            EXPECT_NE(shelf.screen.press(kFocusKey).find("Viewer focus"), std::string::npos);
+            EXPECT_NE(shelf.screen.press(kFocusKey).find("Viewer active"), std::string::npos);
             EXPECT_NE(shelf.screen.press("\x1b[H").find("how do I find"), std::string::npos);
             // Closed and opened again.
             shelf.screen.press("q");
@@ -6472,8 +6546,8 @@ TEST(TroubleshootingInShelf, TheHeaderNamesTheFocusAndIgnoredKeysSaySoWithoutRea
 
     // The viewer has the keyboard: the header says so, and keys that mean nothing are noted.
     std::string drawn = shelf.screen.press(kFocusKey);
-    EXPECT_NE(drawn.find("Viewer focus"), std::string::npos) << ::testing::PrintToString(drawn);
-    EXPECT_NE(drawn.find("return to Bash"), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_NE(drawn.find("Viewer active"), std::string::npos) << ::testing::PrintToString(drawn);
+    EXPECT_NE(drawn.find("to close shelf"), std::string::npos) << ::testing::PrintToString(drawn);
     drawn = shelf.screen.press("\x15");
     EXPECT_NE(drawn.find("Typing needs Bash"), std::string::npos) << ::testing::PrintToString(drawn);
     drawn = shelf.screen.press("typed");
@@ -6508,8 +6582,8 @@ TEST(TroubleshootingInShelf, AViewerOpenedBySelfHasBashFocusAndSaysHowToEnterIt)
     ASSERT_TRUE(shelf.screen.shows("What does it say?", from));
     shelf.screen.settle(700ms);
     const std::string all = session.shown().substr(from);
-    EXPECT_NE(all.find("Bash focus"), std::string::npos);
-    EXPECT_NE(all.find("F7 enters viewer"), std::string::npos) << ::testing::PrintToString(all);
+    EXPECT_NE(all.find("Bash active"), std::string::npos);
+    EXPECT_NE(all.find("F7 to browse conversation"), std::string::npos) << ::testing::PrintToString(all);
     // At 80 columns "asks AI" is cut after the conversation state; the first hint stays.
     // Bash has the keyboard: Ctrl+U works at once.
     session.type("typed");
@@ -6703,6 +6777,260 @@ TEST(TroubleshootingInShelf, TheShelfSaysWhatWasLeftOutOrCouldNotBeOffered)
 
 constexpr std::string_view kRequestLine = "why did ctxmarker fail";
 
+// The screen a terminal would show after `output`, row by row. It understands only what Ben writes: text, the
+// cursor moves and the erasing of rows, index and reverse index inside a scroll region, and saving and
+// restoring the cursor; colours and modes are skipped. A test that asks what the user sees uses it, because a
+// search of the bytes cannot tell a row that was drawn from one that was drawn and then erased (S7-4).
+class VisibleScreen
+{
+public:
+    VisibleScreen(std::size_t rows, std::size_t columns, std::string_view output)
+        : rows_(rows), columns_(columns), region_bottom_(rows), cells_(rows, std::vector<std::string>(columns, " "))
+    {
+        play(output);
+    }
+
+    [[nodiscard]] std::string row(std::size_t index) const
+    {
+        std::string text;
+        for (const std::string& cell : cells_.at(index))
+        {
+            text += cell;
+        }
+        return text;
+    }
+
+    // The rows, joined by newlines.
+    [[nodiscard]] std::string text() const
+    {
+        std::string all;
+        for (std::size_t index = 0; index < rows_; ++index)
+        {
+            all += row(index) + "\n";
+        }
+        return all;
+    }
+
+private:
+    void play(std::string_view output)
+    {
+        std::size_t at = 0;
+        while (at < output.size())
+        {
+            const char byte = output[at];
+            if (byte == '\x1b')
+            {
+                at = escape(output, at);
+            }
+            else if (byte == '\r')
+            {
+                column_ = 0;
+                ++at;
+            }
+            else if (byte == '\n')
+            {
+                index();
+                ++at;
+            }
+            else if (static_cast<unsigned char>(byte) < 0x20U)
+            {
+                ++at;
+            }
+            else
+            {
+                at = put(output, at);
+            }
+        }
+    }
+
+    std::size_t put(std::string_view output, std::size_t at)
+    {
+        std::size_t size = 1;
+        const auto lead = static_cast<unsigned char>(output[at]);
+        if (lead >= 0xf0U)
+        {
+            size = 4;
+        }
+        else if (lead >= 0xe0U)
+        {
+            size = 3;
+        }
+        else if (lead >= 0xc0U)
+        {
+            size = 2;
+        }
+        if (column_ < columns_)
+        {
+            cells_[row_][column_] = std::string(output.substr(at, size));
+            ++column_;
+        }
+        return at + size;
+    }
+
+    // Down a row, scrolling the region up at its bottom.
+    void index()
+    {
+        if (row_ + 1 == region_bottom_)
+        {
+            cells_.erase(cells_.begin() + static_cast<std::ptrdiff_t>(region_top_));
+            cells_.insert(
+                cells_.begin() + static_cast<std::ptrdiff_t>(region_bottom_ - 1),
+                std::vector<std::string>(columns_, " "));
+        }
+        else if (row_ + 1 < rows_)
+        {
+            ++row_;
+        }
+    }
+
+    void reverse_index()
+    {
+        if (row_ == region_top_)
+        {
+            cells_.erase(cells_.begin() + static_cast<std::ptrdiff_t>(region_bottom_ - 1));
+            cells_.insert(
+                cells_.begin() + static_cast<std::ptrdiff_t>(region_top_), std::vector<std::string>(columns_, " "));
+        }
+        else if (row_ > 0)
+        {
+            --row_;
+        }
+    }
+
+    void erase(std::size_t row, std::size_t from, std::size_t to)
+    {
+        for (std::size_t column = from; column < to && column < columns_; ++column)
+        {
+            cells_[row][column] = " ";
+        }
+    }
+
+    std::size_t escape(std::string_view output, std::size_t at)
+    {
+        if (at + 1 >= output.size())
+        {
+            return output.size();
+        }
+        const char kind = output[at + 1];
+        if (kind == '[')
+        {
+            return control_sequence(output, at + 2);
+        }
+        if (kind == '(' || kind == ')')
+        {
+            return std::min(at + 3, output.size());
+        }
+        if (kind == 'D')
+        {
+            index();
+        }
+        else if (kind == 'M')
+        {
+            reverse_index();
+        }
+        else if (kind == '7')
+        {
+            saved_ = {row_, column_};
+        }
+        else if (kind == '8')
+        {
+            row_ = saved_.first;
+            column_ = saved_.second;
+        }
+        return at + 2;
+    }
+
+    std::size_t control_sequence(std::string_view output, std::size_t at)
+    {
+        std::vector<std::size_t> numbers;
+        bool private_mode = false;
+        std::optional<std::size_t> number;
+        while (at < output.size() &&
+               ((output[at] >= '0' && output[at] <= '9') || output[at] == ';' || output[at] == '?'))
+        {
+            if (output[at] == '?')
+            {
+                private_mode = true;
+            }
+            else if (output[at] == ';')
+            {
+                numbers.push_back(number.value_or(0));
+                number.reset();
+            }
+            else
+            {
+                number = number.value_or(0) * 10 + static_cast<std::size_t>(output[at] - '0');
+            }
+            ++at;
+        }
+        if (number)
+        {
+            numbers.push_back(*number);
+        }
+        if (at >= output.size())
+        {
+            return output.size();
+        }
+        const auto parameter = [&numbers](std::size_t position, std::size_t otherwise)
+        {
+            return position < numbers.size() && numbers[position] != 0 ? numbers[position] : otherwise;
+        };
+        const char final_byte = output[at];
+        if (private_mode)
+        {
+            return at + 1;
+        }
+        switch (final_byte)
+        {
+            case 'H':
+            case 'f':
+                row_ = std::min(parameter(0, 1), rows_) - 1;
+                column_ = std::min(parameter(1, 1), columns_) - 1;
+                break;
+            case 'A':
+                row_ -= std::min(row_, parameter(0, 1));
+                break;
+            case 'B':
+                row_ = std::min(rows_ - 1, row_ + parameter(0, 1));
+                break;
+            case 'C':
+                column_ = std::min(columns_ - 1, column_ + parameter(0, 1));
+                break;
+            case 'D':
+                column_ -= std::min(column_, parameter(0, 1));
+                break;
+            case 'J':
+                erase(row_, column_, columns_);
+                for (std::size_t below = row_ + 1; below < rows_; ++below)
+                {
+                    erase(below, 0, columns_);
+                }
+                break;
+            case 'K':
+                erase(row_, numbers.empty() || numbers[0] == 0 ? column_ : 0, columns_);
+                break;
+            case 'r':
+                region_top_ = parameter(0, 1) - 1;
+                region_bottom_ = std::min(parameter(1, rows_), rows_);
+                row_ = 0;
+                column_ = 0;
+                break;
+            default:
+                break;
+        }
+        return at + 1;
+    }
+
+    std::size_t rows_;
+    std::size_t columns_;
+    std::size_t region_top_ = 0;
+    std::size_t region_bottom_;
+    std::size_t row_ = 0;
+    std::size_t column_ = 0;
+    std::pair<std::size_t, std::size_t> saved_{0, 0};
+    std::vector<std::vector<std::string>> cells_;
+};
+
 // A bash with a recorded command, a provider that classifies every request as needing history, and a
 // shelf. `ask` types the request and waits for the Send step.
 struct SendStep
@@ -6762,6 +7090,31 @@ std::string read_whole_viewer(SendStep& step)
         seen += step.shelf.screen.press("\x1b[6~");
     }
     return seen;
+}
+
+// S7-4: the context is on the screen, not only in the bytes that were written. The first drawing of the
+// shelf comes when the terminal answers the cursor query, and the line below the prompt was redrawn after it
+// with an erase to the end of the screen, which took the shelf with it. The Send step is the viewer opened
+// with Bash keeping the keyboard, so nothing else would redraw it.
+TEST(SendStep, TheContextIsOnTheScreenWhenTheStepFirstAppears)
+{
+    SendStep step;
+    step.ask();
+    step.shelf.screen.settle(300ms);
+    const VisibleScreen visible(24, 80, step.shelf.session.shown());
+    const std::string text = visible.text();
+    EXPECT_NE(text.find("Ben AI Shelf"), std::string::npos) << text;
+    EXPECT_NE(text.find("CONTEXT TO SEND"), std::string::npos) << text;
+    EXPECT_NE(text.find("Command: echo ctx\"\"marker"), std::string::npos) << text;
+    EXPECT_NE(text.find("ctxmarker"), std::string::npos) << text;
+    // The options and the request are above the shelf, in Bash's rows, with Cancel selected first.
+    EXPECT_NE(text.find("History:  Send    Review   [Cancel]"), std::string::npos) << text;
+    EXPECT_NE(text.find("$ " + std::string(kRequestLine)), std::string::npos) << text;
+    // The shelf fills the rows below Bash's: its separator, then rows to the last one, which are not blank. How
+    // far the box goes depends on the length of the directory, so its bottom border is not asserted.
+    EXPECT_EQ(visible.row(14).rfind("─", 0), 0U) << text;
+    EXPECT_NE(visible.row(23).find_first_not_of(' '), std::string::npos) << text;
+    step.shelf.screen.press("\x1b");
 }
 
 TEST(SendStep, EnterAtOnceCancelsAndNothingIsSent)
@@ -7108,6 +7461,58 @@ TEST(SendStep, CancellingTheContextKeepsTheConversationAndStartNewIsCommittedOnl
     step.shelf.screen.settle(700ms);
     clear_line(step.shelf.session);
     step.expect_nothing_ran();
+}
+
+// S7-3: only a turn whose request went with the user's Send is marked, the mark holds no context, Cancel leaves
+// it as it was, and Start new drops it with the conversation.
+TEST(SendStep, OnlyTheTurnSentWithAContextIsMarkedCancelKeepsItAndStartNewDropsIt)
+{
+    SendStep step;
+    step.provider.explained = {
+        explanation_of("One."), explanation_of("Two."), explanation_of("Three."), explanation_of("Four.")};
+    // A first request with history, sent.
+    step.ask();
+    step.press_tab();
+    step.shelf.screen.press("\r");
+    ASSERT_TRUE(step.provider.wait_for_troubleshootings(1));
+    step.shelf.screen.settle(700ms);
+    clear_line(step.shelf.session);
+
+    // Two follow-ups with no history: their turns are not marked, the first is, and no context is resent.
+    step.provider.classification = ai::RequestKind::SessionTroubleshooting;
+    converse(step.shelf, "and now?", "Two.", true);
+    clear_line(step.shelf.session);
+    converse(step.shelf, "and then?", "Three.", true);
+    std::vector<ai::TroubleshootingRequest> sent = step.provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 3U);
+    EXPECT_TRUE(sent[0].earlier().empty());
+    EXPECT_TRUE(sent[0].context().has_value());
+    ASSERT_EQ(sent[2].earlier().size(), 2U);
+    EXPECT_TRUE(sent[2].earlier()[0].used_context);
+    EXPECT_FALSE(sent[2].earlier()[1].used_context);
+    EXPECT_FALSE(sent[1].context().has_value());
+    EXPECT_FALSE(sent[2].context().has_value());
+
+    // Start new, then Cancel at the Send step: the conversation and its marks are as they were.
+    step.provider.classification = ai::RequestKind::SessionTroubleshootingWithHistory;
+    clear_line(step.shelf.session);
+    std::size_t from = step.shelf.session.shown().size();
+    submit(step.shelf, kRequestLine);
+    confirm_continue_or_start(step.shelf, from, true);
+    ASSERT_TRUE(step.shelf.screen.shows("[Cancel]", from));
+    step.shelf.screen.press("\r");
+    step.shelf.screen.settle(500ms);
+    ASSERT_EQ(step.provider.troubleshootings().size(), 3U);
+    clear_line(step.shelf.session);
+    step.provider.classification = ai::RequestKind::SessionTroubleshooting;
+    converse(step.shelf, "once more", "Four.", true);
+    sent = step.provider.troubleshootings();
+    ASSERT_EQ(sent.size(), 4U);
+    ASSERT_EQ(sent[3].earlier().size(), 3U);
+    EXPECT_TRUE(sent[3].earlier()[0].used_context);
+    EXPECT_FALSE(sent[3].earlier()[1].used_context);
+    EXPECT_FALSE(sent[3].earlier()[2].used_context);
+    step.shelf.session.finish();
 }
 
 TEST(SendStep, ResizingRedrawsTheSameContextAndDoesNotChangeWhatIsSent)

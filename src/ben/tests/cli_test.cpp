@@ -1410,7 +1410,7 @@ std::optional<fs::path> find_tmux()
     return std::nullopt;
 }
 
-constexpr std::string_view kShelfText = "Ben AI shelf";
+constexpr std::string_view kShelfText = "Ben AI Shelf";
 
 class TmuxBen
 {
@@ -1692,7 +1692,7 @@ bool focus_shelf(const TmuxBen& ben, std::size_t bash_rows = 14)
     return ben.wait_until(
         [bash_rows](const std::vector<std::string>& rows)
         {
-            return focus_is(rows, "Viewer focus", bash_rows);
+            return focus_is(rows, "Viewer active", bash_rows);
         });
 }
 
@@ -1714,7 +1714,7 @@ bool open_shelf(const TmuxBen& ben)
     return ben.wait_until(
         [](const std::vector<std::string>& rows)
         {
-            return focus_is(rows, "Bash focus");
+            return focus_is(rows, "Bash active");
         });
 }
 
@@ -1767,6 +1767,59 @@ TEST(ShelfInTmux, APartlyTypedLineAndTheCursorSurviveOpeningAndClosing)
         [](const std::vector<std::string>& rows)
         {
             return std::ranges::count(rows, std::string("partial")) == 1;
+        }))
+        << ::testing::PrintToString(ben.rows());
+}
+
+TEST(ShelfInTmux, BelowTheMinimumHeightTheFocusKeySaysWhyAndTheLineIsUntouched)
+{
+    const std::optional<fs::path> tmux = find_tmux();
+    if (!tmux)
+    {
+        GTEST_SKIP() << "tmux is needed as the test's terminal";
+    }
+    TestDir dir("shelf-too-small");
+    TmuxBen ben(*tmux, dir);
+    ASSERT_TRUE(ben.wait_for_prompt()) << ::testing::PrintToString(ben.rows());
+    ben.type("echo par");
+    ASSERT_TRUE(ben.wait_for("echo par"));
+    for (const int rows : {9, 10})
+    {
+        SCOPED_TRACE(rows);
+        // A fresh session: no model dialog has been opened.
+        ben.resize(80, rows);
+        const std::pair<int, int> before = ben.cursor();
+        ben.press("F7");
+        ASSERT_TRUE(ben.wait_for("AI shelf unavailable: the terminal is too small."))
+            << ::testing::PrintToString(ben.rows());
+        EXPECT_TRUE(no_shelf(ben.rows())) << ::testing::PrintToString(ben.rows());
+        // The line and the cursor are as they were: F7 was not sent to Bash.
+        EXPECT_EQ(ben.cursor(), before);
+        EXPECT_TRUE(ben.wait_for("echo par"));
+        // The message fades away.
+        EXPECT_TRUE(ben.wait_until(
+            [](const std::vector<std::string>& rows)
+            {
+                return std::ranges::none_of(
+                    rows,
+                    [](const std::string& row)
+                    {
+                        return row.contains("AI shelf unavailable");
+                    });
+            }));
+    }
+    // Enlarged to the minimum, the shelf opens.
+    ben.resize(80, 11);
+    ben.press("F7");
+    EXPECT_TRUE(ben.wait_until(
+        [](const std::vector<std::string>& rows)
+        {
+            return std::ranges::any_of(
+                rows,
+                [](const std::string& row)
+                {
+                    return row.contains(kShelfText);
+                });
         }))
         << ::testing::PrintToString(ben.rows());
 }
