@@ -116,7 +116,8 @@ TEST(ShellInteractionRepository, EachSessionNumbersItsOwnInteractions)
     const std::int64_t first_session = insert_session(database);
     const std::int64_t second_session = insert_session(database);
 
-    shell_interaction_repository::create(database, first_session, InteractionType::Message, now()).value();
+    ASSERT_TRUE(
+        shell_interaction_repository::create(database, first_session, InteractionType::Message, now()).has_value());
     const std::int64_t other =
         shell_interaction_repository::create(database, second_session, InteractionType::Message, now()).value();
 
@@ -285,7 +286,7 @@ TEST(MessageRepository, RecallListsExactlyDistinctRequestsNewestFirst)
         add_message(database, session_id, request);
     }
     // Executions share the timeline but never appear in recall.
-    bash_execution_repository::create(database, execution(session_id, "ls")).value();
+    ASSERT_TRUE(bash_execution_repository::create(database, execution(session_id, "ls")).has_value());
     const std::int64_t other_session = insert_session(database);
     add_message(database, other_session, "elsewhere");
 
@@ -310,7 +311,7 @@ TEST(MessageRepository, EvictKeepsTheNewestWithTheirResponses)
     {
         ids.push_back(add_message(database, session_id, std::format("request {}", index)));
         const std::array<ai_response_repository::Suggestion, 1> suggestion{{{.command = "ls", .description = "List"}}};
-        ai_response_repository::create(database, ids.back(), "", suggestion, now()).value();
+        ASSERT_TRUE(ai_response_repository::create(database, ids.back(), "", suggestion, now()).has_value());
     }
     database.connection()
         .execute_batch(
@@ -408,9 +409,9 @@ TEST(BashExecutionRepository, RecentReadsTheNewestExecutionsOldestFirstWithTheir
                 .attribution = OutputAttribution::Uncertain};
         }
         record.final_working_directory = "/tmp";
-        bash_execution_repository::create(database, record).value();
+        ASSERT_TRUE(bash_execution_repository::create(database, record).has_value());
     }
-    bash_execution_repository::create(database, execution(other_session, "other session")).value();
+    ASSERT_TRUE(bash_execution_repository::create(database, execution(other_session, "other session")).has_value());
 
     const std::vector<bash_execution_repository::StoredExecution> all =
         bash_execution_repository::recent(database, session_id).value();
@@ -448,8 +449,8 @@ TEST(BashExecutionRepository, RecentChangesNothingAndLeavesEvictedOutputOut)
     const std::string text(100, 'x');
     record.output = bash_execution_repository::Output{
         .text = text, .is_truncated = false, .original_size = 100, .attribution = OutputAttribution::Certain};
-    bash_execution_repository::create(database, record).value();
-    bash_execution_repository::create(database, record).value();
+    ASSERT_TRUE(bash_execution_repository::create(database, record).has_value());
+    ASSERT_TRUE(bash_execution_repository::create(database, record).has_value());
     ASSERT_TRUE(
         bash_execution_repository::evict(database, session_id, {.max_executions = 100, .max_total_output = 150})
             .has_value());

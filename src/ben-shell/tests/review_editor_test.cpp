@@ -136,7 +136,7 @@ TEST(ChooseEditor, ABlankSettingIsNoSettingAndTheEnvironmentIsUsed)
 TEST(ChooseEditor, ANanoThatCannotBeRunIsNotChosen)
 {
     SessionDir bin = SessionDir::create().value();
-    bin.create_private_file("nano", "#!/bin/sh\n").value(); // mode 0600: not executable
+    ASSERT_TRUE(bin.create_private_file("nano", "#!/bin/sh\n").has_value()); // mode 0600: not executable
     EXPECT_EQ(choose_editor("", "", "", bin.path().string()).command, "vi");
 }
 
