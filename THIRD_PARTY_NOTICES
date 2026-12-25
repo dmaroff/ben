@@ -1,0 +1,262 @@
+THIRD-PARTY NOTICES
+Ben for macOS on Apple silicon (arm64), Release build
+
+Ben itself is licensed separately; see LICENSE.
+
+This file lists the third-party software that Ben's macOS arm64 Release build
+uses. It covers the distribution in dist/ben-0.1.0, which contains the `ben`
+executable and README.md.
+
+How this inventory was made:
+- Dependencies: the CMake files in this repository (find_package,
+  find_library, find_path and target_link_libraries).
+- Dynamic links: `otool -L` on build-macos-release/src/ben/ben and
+  dist/ben-0.1.0/ben. Both link the same six libraries.
+- Versions: Homebrew's INSTALL_RECEIPT.json files, the libraries' version
+  headers and the macOS SDK headers.
+- Licenses: the license files Homebrew installs, SPDX identifiers and
+  license comments in the headers.
+- Project URLs: the installed README files and headers. The SQLite, libc++
+  and GNU Bash URLs are their projects' official pages.
+- The Boost Software License text comes from
+  https://www.boost.org/LICENSE_1_0.txt.
+- No third-party source code is copied into this repository.
+
+
+===============================================================================
+1. CODE COMPILED INTO BEN
+===============================================================================
+
+These libraries are header-only. Their code is compiled into the `ben`
+executable, so their notices go with every copy of Ben. The full license
+texts are in section 5.
+
+toml++ (tomlplusplus)
+  Version:  3.5.2 (Homebrew; TOML_LIB_MAJOR/MINOR/PATCH in
+            toml++/impl/version.hpp)
+  License:  MIT (LICENSE file; SPDX-License-Identifier: MIT in toml.hpp)
+  URL:      https://github.com/marzer/tomlplusplus
+  Use:      reads and writes Ben's settings file (src/ben/src/config.cpp).
+  Note:     The comment in src/ben/CMakeLists.txt says "toml++ 3.4", but the
+            build machine has 3.5.2.
+  Full license text: in section 5.
+
+JSON for Modern C++ (nlohmann/json)
+  Version:  3.12.0 (Homebrew; NLOHMANN_JSON_VERSION_* in nlohmann/json.hpp)
+  License:  MIT (LICENSE.MIT file; SPDX-License-Identifier: MIT in json.hpp)
+  URL:      https://github.com/nlohmann/json
+  Use:      AI provider requests and replies (ben-ai).
+  Full license text: in section 5.
+
+Boost.Uuid (part of Boost), compiled into Ben
+  Version:  Boost 1.92.0 (Homebrew 1.92.0_1; BOOST_LIB_VERSION "1_92").
+            Headers only: boost/uuid/time_generator_v7.hpp and
+            boost/uuid/uuid_io.hpp, and the Boost headers they include.
+  License:  Boost Software License, Version 1.0 (stated in the headers:
+            "Distributed under the Boost Software License, Version 1.0.")
+  URL:      https://www.boost.org
+            License: https://www.boost.org/LICENSE_1_0.txt
+  Use:      UUIDv7 identifiers in the session database (ben-data). The
+            headers are compiled into the `ben` executable.
+  Full license text: in section 5.
+
+
+===============================================================================
+2. THIRD-PARTY LIBRARIES LINKED AT BUILD TIME OR RUN TIME
+===============================================================================
+
+None. Outside the macOS system libraries in section 3, the Release `ben`
+executable links no library, statically or dynamically (checked with
+`otool -L`). No third-party library is shipped with Ben.
+
+Bash is needed at run time but is not linked or distributed (section 4).
+
+
+===============================================================================
+3. MACOS SYSTEM FRAMEWORKS AND LIBRARIES
+===============================================================================
+
+These come with macOS. Ben links against them dynamically and does not
+redistribute them. The versions are those of the build machine's SDK; the
+user's Mac supplies its own copies at run time.
+
+Security.framework
+  /System/Library/Frameworks/Security.framework
+  Apple system framework. Stores the API key in the macOS Keychain.
+
+CoreFoundation.framework
+  /System/Library/Frameworks/CoreFoundation.framework
+  Apple system framework, used with Security.framework.
+
+libcurl
+  /usr/lib/libcurl.4.dylib
+  Version:  8.7.1 (MacOSX SDK, curl/curlver.h)
+  License:  curl license (SPDX-License-Identifier: curl in curl/curl.h)
+  URL:      https://curl.se/libcurl/
+            License: https://curl.se/docs/copyright.html
+  Use:      HTTPS requests to the AI provider (ben-ai).
+
+SQLite
+  /usr/lib/libsqlite3.dylib
+  Version:  3.54.0 (MacOSX SDK, SQLITE_VERSION in sqlite3.h)
+  License:  Public domain. The core SQLite code carries no copyright
+            license; sqlite3.h gives a "blessing" in place of a legal notice.
+  URL:      https://www.sqlite.org/copyright.html
+  Use:      the in-memory session database (ben-data).
+
+libc++ (macOS system run-time dependency; not bundled with Ben)
+  /usr/lib/libc++.1.dylib
+  macOS provides it. Ben links it dynamically and does not ship a copy.
+  License:  Apache-2.0 WITH LLVM-exception (SPDX identifier in the SDK's
+            c++/v1 headers)
+  URL:      https://libcxx.llvm.org/
+  Use:      the C++ standard library.
+
+libSystem
+  /usr/lib/libSystem.B.dylib
+  The macOS C library and system interfaces.
+
+
+===============================================================================
+4. NOT DISTRIBUTED: RUN-TIME PROGRAMS, BUILD TOOLS AND TEST DEPENDENCIES
+===============================================================================
+
+None of these is part of the macOS Release distribution. They are listed so
+the inventory is complete.
+
+GNU Bash (user-installed run-time prerequisite; not bundled with Ben)
+  The user installs bash 4.4 or later. Ben starts it as a separate program;
+  it is neither linked into Ben nor distributed with it.
+  Build machine: Homebrew bash 5.3.20.
+  License:  GNU General Public License, version 3 (the COPYING file in
+            Homebrew's bash)
+  URL:      https://www.gnu.org/software/bash/
+
+GoogleTest
+  Version:  1.18.0 (Homebrew)
+  License:  The LICENSE file holds the three-clause BSD terms
+            ("Copyright 2008, Google Inc."). It has no SPDX identifier;
+            BSD-3-Clause is inferred from the wording.
+  URL:      https://github.com/google/googletest
+  Use:      the test executables only; not linked into `ben`, so it is not
+            distributed. Not a release blocker.
+
+ONNX Runtime (headers only, at build time)
+  Version:  1.32.0 (Homebrew 1.32.0_2)
+  License:  MIT (LICENSE file, "Copyright (c) Microsoft Corporation")
+  URL:      https://onnxruntime.ai
+  Use:      ben-embeddings, which loads the library with dlopen.
+  Status:   Not distributed. ben-embeddings is not linked into the `ben`
+            executable, and the ONNX Runtime library is not shipped.
+  If this changes: if ben-embeddings is linked into `ben` or the library is
+            shipped, move this entry to section 1 or 2 and add its notices.
+
+utf8proc
+  Version:  2.12.0 (Homebrew)
+  License:  MIT ("expat") for utf8proc, and the Unicode data license for the
+            Unicode data it contains. Both are in the LICENSE.md file.
+  URL:      https://github.com/JuliaStrings/utf8proc
+  Use:      ben-embeddings only.
+  Status:   Not distributed, because ben-embeddings is not linked into the
+            `ben` executable.
+  If this changes: if ben-embeddings is linked into `ben`, add utf8proc's
+            notices, including the Unicode data license.
+
+Local embedding model files (assets/embeddings/)
+  Status:   Not distributed. They are not tracked in git, and ben-embeddings,
+            which uses them, is not linked into the `ben` executable.
+  If this changes: if a model is shipped, add its license.
+
+libsecret-1
+  Linux only. The macOS build neither looks for nor links it.
+
+Build tools (CMake, Ninja, AppleClang 21.0.0)
+  Used to build Ben; not distributed.
+
+
+===============================================================================
+5. LICENSE TEXTS
+===============================================================================
+
+The MIT texts are copied unchanged from the license files Homebrew
+installed on the build machine. The Boost text is copied unchanged from
+https://www.boost.org/LICENSE_1_0.txt.
+
+-------------------------------------------------------------------------------
+toml++ 3.5.2
+(/opt/homebrew/Cellar/tomlplusplus/3.5.2/LICENSE)
+-------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) Mark Gillard <mark.gillard@outlook.com.au>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+-------------------------------------------------------------------------------
+JSON for Modern C++ 3.12.0
+(/opt/homebrew/Cellar/nlohmann-json/3.12.0/LICENSE.MIT)
+-------------------------------------------------------------------------------
+
+MIT License 
+
+Copyright (c) 2013-2025 Niels Lohmann
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+Boost Software License 1.0 (Boost.Uuid, Boost 1.92.0)
+(https://www.boost.org/LICENSE_1_0.txt)
+-------------------------------------------------------------------------------
+
+Boost Software License - Version 1.0 - August 17th, 2003
+
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of the software and accompanying documentation covered by
+this license (the "Software") to use, reproduce, display, distribute,
+execute, and transmit the Software, and to prepare derivative works of the
+Software, and to permit third-parties to whom the Software is furnished to
+do so, all subject to the following:
+
+The copyright notices in the Software and this entire statement, including
+the above license grant, this restriction and the following disclaimer,
+must be included in all copies of the Software, in whole or in part, and
+all derivative works of the Software, unless such copies or derivative
+works are solely in the form of machine-executable object code generated by
+a source language processor.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
+SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
+FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

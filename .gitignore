@@ -67,3 +67,6 @@ conanbuildinfo.*
 # OS-generated files
 .DS_Store
 Thumbs.db
+
+# Release archives and checksums
+dist/
