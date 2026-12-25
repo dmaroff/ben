@@ -1,0 +1,84 @@
+{
+  "tests": 12,
+  "name": "AllTests",
+  "testsuites": [
+    {
+      "name": "TokenizerTest",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "MatchesTheReferenceTokenizer",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 87
+        },
+        {
+          "name": "RejectsInvalidUtf8",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 98
+        },
+        {
+          "name": "AgreesWithTheReferenceOnNewerCharactersOutsideTheChangedCategories",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 118
+        },
+        {
+          "name": "FollowsCurrentUnicodeWhereItChangedAfterVersion8",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 139
+        }
+      ]
+    },
+    {
+      "name": "Tokenizer",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "RefusesAnotherTokenizerConfiguration",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 167
+        }
+      ]
+    },
+    {
+      "name": "EmbedderTest",
+      "tests": 7,
+      "testsuite": [
+        {
+          "name": "EmbedsTextWithExpectedDimensions",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 202
+        },
+        {
+          "name": "RelatedTextIsCloserThanUnrelatedText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 211
+        },
+        {
+          "name": "MatchesTheReferenceEmbeddings",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 221
+        },
+        {
+          "name": "LoadsAgainAfterTheFirstEmbedderIsDestroyed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 243
+        },
+        {
+          "name": "AMovedFromEmbedderRefusesToEmbed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 255
+        },
+        {
+          "name": "ReportsAMissingRuntimeOrModel",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 265
+        },
+        {
+          "name": "RequiresConfigAndSpecialTokensMap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-embeddings\/tests\/embeddings_test.cpp",
+          "line": 279
+        }
+      ]
+    }
+  ]
+}

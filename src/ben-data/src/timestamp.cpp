@@ -5,11 +5,10 @@
 namespace ben::data
 {
 
-std::string timestamp_text(std::chrono::system_clock::time_point value)
+std::string timestamp_text(std::chrono::sys_time<std::chrono::nanoseconds> instant)
 {
     using namespace std::chrono;
     // `floor`, so a time before 1970 still has a fraction from 0 to 999999999.
-    const sys_time<nanoseconds> instant = time_point_cast<nanoseconds>(value);
     const sys_seconds seconds = floor<std::chrono::seconds>(instant);
     const auto nanos = (instant - seconds).count();
 

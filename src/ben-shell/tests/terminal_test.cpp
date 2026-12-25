@@ -3,9 +3,16 @@
 #include <gtest/gtest.h>
 
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include <util.h>
+#else
 #include <pty.h>
+#endif
 #include <termios.h>
 
+#include <cerrno>
+#include <cstring>
+#include <format>
 #include <optional>
 #include <utility>
 
@@ -38,6 +45,18 @@ termios settings(int descriptor)
     return result;
 }
 
+// The local flags the guard restores. On macOS the kernel sets `PENDIN`, a state flag ("retype
+// pending input"), whenever a terminal goes back to canonical mode, whatever was saved; every
+// other flag must be as it was.
+tcflag_t restorable_local_flags(const termios& settings)
+{
+#if defined(__APPLE__)
+    return settings.c_lflag & ~static_cast<tcflag_t>(PENDIN);
+#else
+    return settings.c_lflag;
+#endif
+}
+
 TEST(RawModeGuard, RawModeLastsAsLongAsTheGuard)
 {
     const Pty pty = open_pty();
@@ -51,7 +70,7 @@ TEST(RawModeGuard, RawModeLastsAsLongAsTheGuard)
         EXPECT_EQ(raw.c_oflag & OPOST, 0u);
     }
     const termios after = settings(pty.slave.get());
-    EXPECT_EQ(after.c_lflag, before.c_lflag);
+    EXPECT_EQ(restorable_local_flags(after), restorable_local_flags(before));
     EXPECT_EQ(after.c_iflag, before.c_iflag);
     EXPECT_EQ(after.c_oflag, before.c_oflag);
 }
@@ -67,7 +86,7 @@ TEST(RawModeGuard, OnlyTheLastOwnerRestores)
     }
     EXPECT_EQ(settings(pty.slave.get()).c_lflag & ICANON, 0u) << "the moved-from guard restored nothing";
     moved.reset();
-    EXPECT_EQ(settings(pty.slave.get()).c_lflag, before.c_lflag);
+    EXPECT_EQ(restorable_local_flags(settings(pty.slave.get())), restorable_local_flags(before));
 }
 
 TEST(RawModeGuard, ANonTerminalIsAnError)
@@ -75,7 +94,13 @@ TEST(RawModeGuard, ANonTerminalIsAnError)
     const FileDescriptor null(::open("/dev/null", O_RDWR | O_CLOEXEC));
     const auto guard = RawModeGuard::enable_on(null.get());
     ASSERT_FALSE(guard.has_value());
-    EXPECT_EQ(guard.error().message, "Inappropriate ioctl for device (os error 25)");
+    // The system's own error: ENOTTY (25) on Linux, ENODEV (19) on macOS.
+#if defined(__APPLE__)
+    const int expected = ENODEV;
+#else
+    const int expected = ENOTTY;
+#endif
+    EXPECT_EQ(guard.error().message, std::format("{} (os error {})", std::strerror(expected), expected));
 }
 
 TEST(TerminalSize, TputDigitsAreReadLikeACount)

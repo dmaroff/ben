@@ -2,8 +2,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <fstream>
 #include <sstream>
@@ -237,8 +239,11 @@ TEST(LineAccess, NoKeyIsSentIfTheCommandCannotBeWritten)
     const auto result = line_access.start_read(SessionToken::generate().value(), sender, Clock::now(), kTimeout);
     ASSERT_FALSE(result.has_value());
     EXPECT_TRUE(std::holds_alternative<line_error::CommandNotSent>(result.error()));
+    // ENXIO, in the system's own words: "No such device or address" on Linux, "Device not
+    // configured" on macOS.
     EXPECT_EQ(
-        to_string(result.error()), "the shell integration is unavailable: No such device or address (os error 6)");
+        to_string(result.error()),
+        std::format("the shell integration is unavailable: {} (os error {})", std::strerror(ENXIO), ENXIO));
     EXPECT_TRUE(keys.empty()) << "the key was sent without its command";
     EXPECT_EQ(line_access.deadline(), std::nullopt) << "nothing should be pending";
 }

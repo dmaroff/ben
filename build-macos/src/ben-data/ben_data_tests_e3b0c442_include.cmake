@@ -1,0 +1,5 @@
+if(EXISTS "/Users/dmaroff/Projects/cpp/ben/build-macos/src/ben-data/ben_data_tests_e3b0c442_tests.cmake")
+  include("/Users/dmaroff/Projects/cpp/ben/build-macos/src/ben-data/ben_data_tests_e3b0c442_tests.cmake")
+else()
+  add_test(ben-data-tests_NOT_BUILT ben-data-tests_NOT_BUILT)
+endif()

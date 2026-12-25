@@ -14,6 +14,10 @@ namespace ben::data
 //
 // Stored timestamps vary in length, so code that needs time order uses sequence numbers or
 // row ids, never the order of this text.
-[[nodiscard]] std::string timestamp_text(std::chrono::system_clock::time_point value);
+//
+// It takes nanoseconds whatever the clock's own precision: `system_clock::time_point` is
+// nanoseconds with libstdc++ (Linux) and microseconds with libc++ (macOS), and converts to
+// this type without loss on both.
+[[nodiscard]] std::string timestamp_text(std::chrono::sys_time<std::chrono::nanoseconds> value);
 
 } // namespace ben::data

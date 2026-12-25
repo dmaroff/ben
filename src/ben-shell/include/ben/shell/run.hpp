@@ -57,6 +57,11 @@ struct ModelEditing
     std::function<std::expected<void, std::string>(const std::string& model)> save;
 };
 
+// Whether the `bash` on PATH is one Ben supports: found, and 4.4 or later (PLAT-3). The
+// error is the message for the user. `ben` calls it before setup, so a user whose bash is too
+// old is never asked for settings or a key first; `run` checks again before it starts bash.
+[[nodiscard]] std::expected<void, std::string> check_bash();
+
 // Checks bash's version, starts bash with the integration script in a private session
 // directory, puts the terminal in raw mode and relays keys and output until bash exits or a
 // SIGTERM or SIGHUP stops it. Then restores the terminal and prints `Exiting Ben...`. The `exit` line

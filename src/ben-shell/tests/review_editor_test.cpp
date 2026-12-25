@@ -10,7 +10,12 @@
 #include <gtest/gtest.h>
 
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include <util.h>
+#else
 #include <pty.h>
+#endif
+#include <poll.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -153,8 +158,14 @@ TEST(EditText, TheFileIsPrivateInADirectoryOfItsOwnAndHoldsTheText)
 {
     Editors editors;
     const fs::path record = editors.where("seen");
+    // The permission bits in octal: GNU `stat` on Linux, BSD `stat` on macOS.
+#if defined(__APPLE__)
+    const std::string mode = "stat -f '%Lp'";
+#else
+    const std::string mode = "stat -c '%a'";
+#endif
     const std::string command = editors.script(
-        "stat -c '%a' \"$1\" > " + record.string() + "\nstat -c '%a' \"$(dirname \"$1\")\" >> " + record.string() +
+        mode + " \"$1\" > " + record.string() + "\n" + mode + " \"$(dirname \"$1\")\" >> " + record.string() +
         "\ncat \"$1\" >> " + record.string() + "\ndirname \"$1\" >> " + record.string() + "\n");
     const auto saved = edit_text(editors.run(command), "the context\nsecond line\n");
     ASSERT_TRUE(saved.has_value()) << saved.error();
@@ -462,8 +473,15 @@ TEST(EditText, DescriptorsOfBensOwnAreNotInheritedByTheEditor)
     const int leak = ::open(leaked.c_str(), O_CREAT | O_RDWR, 0600);
     ASSERT_GE(leak, 0);
     const fs::path record = editors.where("descriptors");
+    // The file each of the editor's descriptors names: from /proc on Linux, from `lsof` on
+    // macOS, which has no /proc (`-d 0-65535`: descriptors only, not the directory or program).
+#if defined(__APPLE__)
+    const std::string command = editors.script(
+        "/usr/sbin/lsof -a -n -P -p $$ -d 0-65535 -Fn | sed -n 's/^n//p' > " + record.string() + "\nexit 0\n");
+#else
     const std::string command =
         editors.script("for f in /proc/$$/fd/*; do readlink \"$f\"; done > " + record.string() + "\nexit 0\n");
+#endif
     ASSERT_TRUE(edit_text(editors.run(command), "old\n").has_value());
     ::close(leak);
     const std::string open = read_all(record);
@@ -528,10 +546,34 @@ std::string with_controlling_terminal(const std::function<std::string(int slave)
     }
     ::close(slave);
     ::close(report[1]);
+    // The terminal's output is read and dropped meanwhile, as a terminal would show it. Unread, it
+    // would hold the child: on macOS a PTY's TCSADRAIN, and the exit of its session leader, wait
+    // until the master side has read everything written to the terminal.
     std::string result;
     char buffer[512];
+    bool terminal_open = true;
     while (true)
     {
+        pollfd entries[2] = {
+            {.fd = report[0], .events = POLLIN, .revents = 0},
+            {.fd = terminal_open ? master : -1, .events = POLLIN, .revents = 0}};
+        if (::poll(entries, 2, -1) < 0)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            break;
+        }
+        if (entries[1].revents != 0 && ::read(master, buffer, sizeof buffer) <= 0)
+        {
+            // The terminal's side is closed (EIO): only the report is left to read.
+            terminal_open = false;
+        }
+        if (entries[0].revents == 0)
+        {
+            continue;
+        }
         const ssize_t count = ::read(report[0], buffer, sizeof buffer);
         if (count > 0)
         {
@@ -549,11 +591,33 @@ std::string with_controlling_terminal(const std::function<std::string(int slave)
     return result;
 }
 
+// The local flags a restore puts back. On macOS the kernel sets `PENDIN`, a state flag ("retype
+// pending input"), whenever a terminal goes back to canonical mode, whatever was saved; every
+// other flag must be as it was.
+tcflag_t local_flags(const termios& settings)
+{
+#if defined(__APPLE__)
+    return settings.c_lflag & ~static_cast<tcflag_t>(PENDIN);
+#else
+    return settings.c_lflag;
+#endif
+}
+
 bool same_modes(const termios& left, const termios& right)
 {
     return left.c_iflag == right.c_iflag && left.c_oflag == right.c_oflag && left.c_cflag == right.c_cflag &&
-           left.c_lflag == right.c_lflag && std::memcmp(left.c_cc, right.c_cc, sizeof left.c_cc) == 0;
+           local_flags(left) == local_flags(right) && std::memcmp(left.c_cc, right.c_cc, sizeof left.c_cc) == 0;
 }
+
+// Prints `foreground` if the shell's process group is the terminal's foreground group, and
+// `background` if not: fields 5 and 8 of /proc/$$/stat on Linux; macOS has no /proc, and `ps`
+// shows the same two numbers.
+#if defined(__APPLE__)
+const std::string kForegroundCheck =
+    "ps -o pgid=,tpgid= -p $$ | awk '{ print ($1 == $2) ? \"foreground\" : \"background\" }'";
+#else
+const std::string kForegroundCheck = "awk '{ print ($5 == $8) ? \"foreground\" : \"background\" }' /proc/$$/stat";
+#endif
 
 // What the child reports about a run of an editor on its terminal.
 std::string run_on_terminal(const fs::path& directory, const std::string& command)
@@ -590,8 +654,7 @@ TEST(EditorTerminal, TheEditorIsInFrontOfTheTerminalWithItsOriginalSettingsAndBe
     const fs::path record = editors.where("terminal");
     // The editor's group is the terminal's foreground group, and the terminal is not in Ben's raw mode.
     const std::string command = editors.script(
-        "awk '{ print ($5 == $8) ? \"foreground\" : \"background\" }' /proc/$$/stat > " + record.string() +
-        "\nstty -a >> " + record.string() + "\nprintf edited > \"$1\"\n");
+        kForegroundCheck + " > " + record.string() + "\nstty -a >> " + record.string() + "\nprintf edited > \"$1\"\n");
     const std::string report = run_on_terminal(editors.dir.path(), command);
     EXPECT_NE(report.find("saved=edited"), std::string::npos) << report;
     EXPECT_NE(report.find("foreground=ben"), std::string::npos) << report;
@@ -632,9 +695,8 @@ TEST(EditorTerminal, CtrlZStopsTheEditorAndBenContinuesItInFront)
     const fs::path record = editors.where("continued");
     // A stop as Ctrl+Z causes, which stops the editor's whole group: the group is stopped, then continued, and the
     // editor is still in front.
-    const std::string command = editors.script(
-        "kill -STOP 0\nawk '{ print ($5 == $8) ? \"foreground\" : \"background\" }' /proc/$$/stat > " +
-        record.string() + "\nprintf continued > \"$1\"\n");
+    const std::string command =
+        editors.script("kill -STOP 0\n" + kForegroundCheck + " > " + record.string() + "\nprintf continued > \"$1\"\n");
     const std::string report = run_on_terminal(editors.dir.path(), command);
     EXPECT_NE(report.find("saved=continued"), std::string::npos) << report;
     EXPECT_NE(report.find("foreground=ben"), std::string::npos) << report;

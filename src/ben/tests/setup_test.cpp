@@ -7,7 +7,11 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#if defined(__APPLE__)
+#include <util.h>
+#else
 #include <pty.h>
+#endif
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -805,6 +809,18 @@ TEST(Setup, OnlyWhatChangedIsSaved)
 constexpr std::chrono::seconds kTimeout{10};
 
 // Waits until stopped, or `limit` passes. Reports whether it was stopped.
+// The local flags a restore puts back. On macOS the kernel sets `PENDIN`, a state flag ("retype
+// pending input"), whenever a terminal goes back to canonical mode, whatever was saved; every
+// other flag must be as it was.
+tcflag_t local_flags(const termios& settings)
+{
+#if defined(__APPLE__)
+    return settings.c_lflag & ~static_cast<tcflag_t>(PENDIN);
+#else
+    return settings.c_lflag;
+#endif
+}
+
 bool wait_for_stop(const std::stop_token& stop, std::chrono::milliseconds limit)
 {
     std::mutex mutex;
@@ -832,8 +848,8 @@ bool wait_for_stop(const std::stop_token& stop, std::chrono::milliseconds limit)
             stopped = wait_for_stop(stop, std::chrono::milliseconds(work_ms));
         });
     termios after{};
-    const bool restored =
-        ::tcgetattr(STDIN_FILENO, &after) == 0 && before.c_lflag == after.c_lflag && before.c_iflag == after.c_iflag;
+    const bool restored = ::tcgetattr(STDIN_FILENO, &after) == 0 && local_flags(before) == local_flags(after) &&
+                          before.c_iflag == after.c_iflag;
     std::string line;
     if (!waited)
     {

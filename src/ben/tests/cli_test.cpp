@@ -688,6 +688,17 @@ std::optional<std::string> isolation_problem(
     const std::optional<std::string>& home,
     const std::optional<std::string>& config_home = std::nullopt)
 {
+#if defined(__APPLE__)
+    // The session bus address `run_ben` sets keeps `ben` from the Secret Service on Linux, but
+    // nothing keeps it from the user's Keychain on macOS, so `get api-key` and `set api-key`
+    // could read or replace Ben's real entry. Refused, never skipped, until they can be kept
+    // from it.
+    if (arguments.size() == 2 && (arguments[0] == "get" || arguments[0] == "set") && arguments[1] == "api-key")
+    {
+        return std::format(
+            "refusing to run ben: `{} api-key` would use the user's real Keychain on macOS", arguments[0]);
+    }
+#endif
     const bool reads_only = !arguments.empty() && (arguments[0] == "get" || arguments[0] == "fingerprint" ||
                                                    arguments[0] == "--help" || arguments[0] == "-h");
     if (reads_only)
@@ -735,12 +746,26 @@ BenRun run_ben(
     std::vector<std::string> argument_text = {BEN_EXECUTABLE};
     argument_text.insert(argument_text.end(), arguments.begin(), arguments.end());
     std::vector<std::string> environment_text;
+    // A variable in `extra_environment`, such as PATH, replaces the inherited one, so `ben` never sees two.
+    auto overridden = [&extra_environment](std::string_view entry)
+    {
+        for (const std::string& extra : extra_environment)
+        {
+            const std::string_view name = std::string_view(extra).substr(0, extra.find('=') + 1);
+            if (entry.starts_with(name))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     for (char** variable = environ; *variable != nullptr; ++variable)
     {
         std::string_view entry(*variable);
         // The nested-session marker too, so the tests behave the same when run inside Ben.
         if (!entry.starts_with("HOME=") && !entry.starts_with("XDG_CONFIG_HOME=") &&
-            !entry.starts_with("DBUS_SESSION_BUS_ADDRESS=") && !entry.starts_with("__BEN_SHELL_ACTIVE_SESSION__="))
+            !entry.starts_with("DBUS_SESSION_BUS_ADDRESS=") && !entry.starts_with("__BEN_SHELL_ACTIVE_SESSION__=") &&
+            !overridden(entry))
         {
             environment_text.emplace_back(entry);
         }
@@ -832,6 +857,11 @@ TEST(BenExecutable, NothingRunsThatCouldChangeSettingsOutsideTheTestDirectory)
     // `get` and `--help` change nothing, so they may run without a home.
     EXPECT_EQ(isolation_problem({"get", "provider"}, dir.path(), std::string()), std::nullopt);
     EXPECT_EQ(isolation_problem({"--help"}, dir.path(), std::nullopt), std::nullopt);
+#if defined(__APPLE__)
+    // On macOS the real Keychain is reachable, so the key commands never run.
+    EXPECT_NE(isolation_problem({"get", "api-key"}, dir.path(), dir.path().string()), std::nullopt);
+    EXPECT_NE(isolation_problem({"set", "api-key"}, dir.path(), dir.path().string()), std::nullopt);
+#endif
 
     // A refused run fails the test and never starts `ben`.
     BenRun run;
@@ -1101,6 +1131,46 @@ TEST(BenExecutable, ANestedLaunchIsRefusedBeforeAnythingIsRead)
     // Nothing was created in the home directory, such as a session or Setup's files.
     EXPECT_EQ(std::distance(fs::directory_iterator(dir.path()), fs::directory_iterator()), 4)
         << "only .config and the run's stdin, stdout and stderr";
+}
+
+TEST(BenExecutable, ABashBenCannotUseIsReportedBeforeAnySettingIsReadOrSetUp)
+{
+    TestDir dir("exe-old-bash");
+    // A stand-in for an old bash, such as the one macOS ships, first on PATH.
+    const fs::path bin = dir.path() / "bin";
+    fs::create_directories(bin);
+    write(bin / "bash", "#!/bin/sh\nprintf '3 2 3.2.57(1)-release'\n");
+    fs::permissions(bin / "bash", fs::perms::owner_all);
+    const std::vector<std::string> old_bash_first = {std::format("PATH={}:/usr/bin:/bin", bin.string())};
+    const std::string too_old = "ben: bash 3.2.57(1)-release is too old. Ben needs bash 4.4 or later. Install a "
+                                "newer bash and put it first on PATH.\n";
+
+    // No settings file: the missing settings would be listed, or on a terminal set up, if
+    // they were checked first (PLAT-3).
+    BenRun run = run_ben({}, dir.path(), dir.path().string(), "", std::nullopt, old_bash_first);
+    EXPECT_EQ(run.status, kExitError);
+    EXPECT_EQ(run.output, "");
+    EXPECT_EQ(run.errors, too_old);
+    EXPECT_FALSE(fs::exists(settings_in(dir.path())));
+
+    // A broken settings file would be reported if it were read.
+    write(settings_in(dir.path()), "default-model = [\n");
+    run = run_ben({}, dir.path(), dir.path().string(), "", std::nullopt, old_bash_first);
+    EXPECT_EQ(run.status, kExitError);
+    EXPECT_EQ(run.errors, too_old);
+    EXPECT_EQ(read(settings_in(dir.path())), "default-model = [\n");
+
+    // No bash on PATH at all.
+    const fs::path empty = dir.path() / "empty";
+    fs::create_directories(empty);
+    run = run_ben({}, dir.path(), dir.path().string(), "", std::nullopt, {"PATH=" + empty.string()});
+    EXPECT_EQ(run.status, kExitError);
+    EXPECT_EQ(run.errors, "ben: bash was not found. Ben needs bash 4.4 or later on PATH.\n");
+
+    // The other commands do not need bash.
+    run = run_ben({"get", "provider"}, dir.path(), dir.path().string(), "", std::nullopt, old_bash_first);
+    EXPECT_NE(run.errors.find("is not valid TOML"), std::string::npos) << run.errors;
+    EXPECT_EQ(run_ben({"--help"}, dir.path(), dir.path().string(), "", std::nullopt, old_bash_first).status, 0);
 }
 
 TEST(BenExecutable, TheOtherCommandsWorkInsideABenSession)

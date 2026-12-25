@@ -53,10 +53,51 @@ bool is_directory_relative(const std::filesystem::path& path)
     return first != path.end() && (*first == "." || *first == "..");
 }
 
+#if !defined(__GLIBC__)
+// The name of each error `access` can report, where the C library has no
+// `strerrorname_np` (glibc's), or `nullptr`.
+const char* error_name(int error)
+{
+    switch (error)
+    {
+        case EACCES:
+            return "EACCES";
+        case EFAULT:
+            return "EFAULT";
+        case EINVAL:
+            return "EINVAL";
+        case EIO:
+            return "EIO";
+        case ELOOP:
+            return "ELOOP";
+        case ENAMETOOLONG:
+            return "ENAMETOOLONG";
+        case ENOENT:
+            return "ENOENT";
+        case ENOMEM:
+            return "ENOMEM";
+        case ENOTDIR:
+            return "ENOTDIR";
+        case EPERM:
+            return "EPERM";
+        case EROFS:
+            return "EROFS";
+        case ETXTBSY:
+            return "ETXTBSY";
+        default:
+            return nullptr;
+    }
+}
+#endif
+
 // `ENOENT: No such file or directory`.
 std::string describe_errno(int error)
 {
+#if defined(__GLIBC__)
     const char* name = ::strerrorname_np(error);
+#else
+    const char* name = error_name(error);
+#endif
     return std::format("{}: {}", name != nullptr ? name : "UnknownErrno", std::strerror(error));
 }
 

@@ -8,12 +8,14 @@
 #include <gtest/gtest.h>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -87,10 +89,50 @@ private:
     int fd_;
 };
 
+#if !defined(SOCK_CLOEXEC)
+// macOS has no `SOCK_CLOEXEC`, `SOCK_NONBLOCK` or `accept4`: the same flags are set on the new
+// descriptor with `fcntl`. Returns `descriptor`, or -1 (closing it) if a flag cannot be set.
+int with_flags(int descriptor, bool non_blocking)
+{
+    if (descriptor < 0)
+    {
+        return descriptor;
+    }
+    const int status_flags = ::fcntl(descriptor, F_GETFL);
+    if (::fcntl(descriptor, F_SETFD, FD_CLOEXEC) != 0 || status_flags == -1 ||
+        (non_blocking && ::fcntl(descriptor, F_SETFL, status_flags | O_NONBLOCK) != 0))
+    {
+        ::close(descriptor);
+        return -1;
+    }
+    return descriptor;
+}
+#endif
+
+// A close-on-exec TCP socket, non-blocking if asked.
+int tcp_socket(bool non_blocking = false)
+{
+#if defined(SOCK_CLOEXEC)
+    return socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | (non_blocking ? SOCK_NONBLOCK : 0), 0);
+#else
+    return with_flags(socket(AF_INET, SOCK_STREAM, 0), non_blocking);
+#endif
+}
+
+// The next connection on `listener`, close-on-exec.
+int accept_connection(int listener)
+{
+#if defined(SOCK_CLOEXEC)
+    return accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+#else
+    return with_flags(accept(listener, nullptr, nullptr), false);
+#endif
+}
+
 // A socket bound to 127.0.0.1 on a port the system chose, and that port.
 std::pair<Socket, int> bound_loopback_socket()
 {
-    Socket socket_fd(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    Socket socket_fd(tcp_socket());
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -163,7 +205,7 @@ public:
                 {
                     return;
                 }
-                const Socket connection(accept4(listener.get(), nullptr, nullptr, SOCK_CLOEXEC));
+                const Socket connection(accept_connection(listener.get()));
                 connected_ = true;
                 request_.set_value(read_request(connection.get()));
                 script(connection.get());
@@ -478,7 +520,8 @@ TEST(CurlTransport, ARefusedConnectionIsAnOperatingSystemError)
                 request_to(std::format("http://127.0.0.1:{}/v1/messages", port)), collect(received), std::stop_token{});
     ASSERT_FALSE(sent.has_value());
     EXPECT_EQ(sent.error().status, std::nullopt);
-    EXPECT_EQ(sent.error().message, "io: Connection refused (os error 111)");
+    // The platform's own number: 111 on Linux, 61 on macOS.
+    EXPECT_EQ(sent.error().message, std::format("io: Connection refused (os error {})", ECONNREFUSED));
 }
 
 TEST(CurlTransport, PlainHttpIsRefusedUnlessAllowed)
@@ -637,7 +680,7 @@ TEST(CurlTransport, AStopEndsATransferThatIsStillConnecting)
     address.sin_port = htons(static_cast<std::uint16_t>(port));
     const auto connect_without_waiting = [&address]
     {
-        Socket client(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+        Socket client(tcp_socket(true));
         connect(client.get(), reinterpret_cast<const sockaddr*>(&address), sizeof address);
         return client;
     };

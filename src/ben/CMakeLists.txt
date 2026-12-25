@@ -4,15 +4,30 @@
 # toml++ 3.4, used header-only, with errors returned rather than thrown. Only config.cpp
 # includes it.
 find_path(TOMLPLUSPLUS_INCLUDE_DIR toml++/toml.hpp REQUIRED)
-# libsecret-1, for the Secret Service on Linux. Its headers and GLib's are kept to
-# credentials.cpp and the credential tests.
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(LIBSECRET REQUIRED IMPORTED_TARGET libsecret-1)
+# The OS credential store, one implementation of `OsKeyStore` for each platform.
+# Linux: libsecret-1, for the Secret Service. Its headers and GLib's are kept to
+# credentials_secret_service.cpp and the credential tests.
+# macOS: the Security framework, for the Keychain. Its headers are kept to
+# credentials_keychain.cpp and the credential tests.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBSECRET REQUIRED IMPORTED_TARGET libsecret-1)
+    set(BEN_CREDENTIAL_SOURCE src/credentials_secret_service.cpp)
+    set(BEN_CREDENTIAL_LIBRARIES PkgConfig::LIBSECRET)
+elseif(APPLE)
+    find_library(SECURITY_FRAMEWORK Security REQUIRED)
+    find_library(CORE_FOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
+    set(BEN_CREDENTIAL_SOURCE src/credentials_keychain.cpp)
+    set(BEN_CREDENTIAL_LIBRARIES ${SECURITY_FRAMEWORK} ${CORE_FOUNDATION_FRAMEWORK})
+else()
+    message(FATAL_ERROR "ben has no OS credential store for ${CMAKE_SYSTEM_NAME} yet (PLAT-2)")
+endif()
 
 add_library(ben-app STATIC
     src/config.cpp
     src/secret_prompt.cpp
     src/credentials.cpp
+    ${BEN_CREDENTIAL_SOURCE}
     src/cli.cpp
     src/model_choice.cpp
     src/terminal_menu.cpp
@@ -30,7 +45,7 @@ target_compile_options(ben-app PRIVATE
 # Public: credentials.hpp uses `ben::ai::ApiKey`, and cli.hpp `ben::shell::ChatSettings`.
 target_link_libraries(ben-app
     PUBLIC ben::ai ben::shell
-    PRIVATE PkgConfig::LIBSECRET
+    PRIVATE ${BEN_CREDENTIAL_LIBRARIES}
 )
 
 add_executable(ben src/main.cpp)
@@ -54,8 +69,8 @@ target_compile_definitions(ben-tests PRIVATE BEN_EXECUTABLE="$<TARGET_FILE:ben>"
 target_compile_options(ben-tests PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic>
 )
-# libsecret too, for the opt-in test's own checks and clean-up.
-target_link_libraries(ben-tests PRIVATE ben-app PkgConfig::LIBSECRET GTest::gtest_main)
+# The credential store's library too, for the opt-in test's own checks and clean-up.
+target_link_libraries(ben-tests PRIVATE ben-app ${BEN_CREDENTIAL_LIBRARIES} GTest::gtest_main)
 # The setup tests stand in for Anthropic with a fake `ben::ai::Transport`, declared in
 # ben-ai's private transport.hpp.
 target_include_directories(ben-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../ben-ai/src)

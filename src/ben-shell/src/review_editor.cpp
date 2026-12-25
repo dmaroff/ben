@@ -296,13 +296,23 @@ std::expected<pid_t, std::string> start_editor(const EditorRun& run, const std::
     posix_spawnattr_setsigdefault(attributes.get(), &defaults);
     posix_spawnattr_setsigmask(attributes.get(), &nothing);
     posix_spawnattr_setpgroup(attributes.get(), 0);
+#if defined(__APPLE__)
+    // macOS has no `addclosefrom_np`: with this flag every descriptor the file actions below
+    // do not name is closed instead, so the editor gets only 0, 1 and 2, as on Linux.
+    posix_spawnattr_setflags(
+        attributes.get(),
+        POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT);
+#else
     posix_spawnattr_setflags(attributes.get(), POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+#endif
 
     SpawnActions actions;
     posix_spawn_file_actions_adddup2(actions.get(), terminal.input, STDIN_FILENO);
     posix_spawn_file_actions_adddup2(actions.get(), terminal.output, STDOUT_FILENO);
     posix_spawn_file_actions_adddup2(actions.get(), terminal.output, STDERR_FILENO);
+#if !defined(__APPLE__)
     posix_spawn_file_actions_addclosefrom_np(actions.get(), STDERR_FILENO + 1);
+#endif
 
     pid_t pid = -1;
     const int spawned = ::posix_spawnp(&pid, argv.front(), actions.get(), attributes.get(), argv.data(), environ);

@@ -2,10 +2,16 @@
 
 #include <gtest/gtest.h>
 
+#if defined(__linux__)
 #include <libsecret/secret.h>
 
 #include <fcntl.h>
 #include <sys/wait.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#endif
+
 #include <unistd.h>
 
 #include <cstdlib>
@@ -13,6 +19,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "test_store.hpp"
 
@@ -54,6 +61,10 @@ TEST(Credentials, TheTestStoreKeepsAKeyOrFailsEveryCall)
     EXPECT_EQ(unreachable.get().error().reason, "no Secret Service");
     EXPECT_EQ(unreachable.set(key("sk-ant-one")).error().reason, "no Secret Service");
 }
+
+#if defined(__linux__)
+
+// The Secret Service tests: libsecret on Linux.
 
 std::string hex(std::string_view bytes)
 {
@@ -216,5 +227,143 @@ TEST(Credentials, RealSecretServiceSavesOneEntryWithOnlyBensAttributes)
     // Exactly Ben's two attributes: libsecret added none of its own.
     EXPECT_EQ(saved[0].attributes, (std::map<std::string, std::string>{{"service", "ben-test"}, {"username", user}}));
 }
+
+#elif defined(__APPLE__)
+
+// The Keychain tests: the Security framework on macOS. There is no unreachable Keychain to
+// stand in for an unavailable store, so the store's errors are covered on Linux only.
+
+// Opt-in: against the user's real Keychain, with an entry of its own, never Ben's. Run with
+// BEN_TEST_KEYCHAIN=1. It removes its entries before and after.
+
+// A Core Foundation string with a copy of `text`; the caller releases it.
+CFStringRef cf_string(const std::string& text)
+{
+    return CFStringCreateWithCString(kCFAllocatorDefault, text.c_str(), kCFStringEncodingUTF8);
+}
+
+// A new query for this identity's generic passwords; the caller releases it.
+CFMutableDictionaryRef keychain_query(CredentialIdentity identity)
+{
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFStringRef service = cf_string(std::string(identity.service));
+    CFStringRef user = cf_string(std::string(identity.user));
+    CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(query, kSecAttrService, service);
+    CFDictionarySetValue(query, kSecAttrAccount, user);
+    CFRelease(service);
+    CFRelease(user);
+    return query;
+}
+
+std::string text_of(CFTypeRef value)
+{
+    if (value == nullptr || CFGetTypeID(value) != CFStringGetTypeID())
+    {
+        return {};
+    }
+    char buffer[1024] = {};
+    if (!CFStringGetCString(static_cast<CFStringRef>(value), buffer, sizeof buffer, kCFStringEncodingUTF8))
+    {
+        return {};
+    }
+    return buffer;
+}
+
+struct KeychainEntry
+{
+    std::string label;
+    std::string service;
+    std::string account;
+};
+
+// The entries with this identity's service and account, read with the Security framework
+// directly.
+std::vector<KeychainEntry> keychain_entries(CredentialIdentity identity)
+{
+    CFMutableDictionaryRef query = keychain_query(identity);
+    CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitAll);
+    CFDictionarySetValue(query, kSecReturnAttributes, kCFBooleanTrue);
+    CFTypeRef found = nullptr;
+    std::vector<KeychainEntry> result;
+    if (SecItemCopyMatching(query, &found) == errSecSuccess && found != nullptr &&
+        CFGetTypeID(found) == CFArrayGetTypeID())
+    {
+        const auto items = static_cast<CFArrayRef>(found);
+        for (CFIndex index = 0; index < CFArrayGetCount(items); ++index)
+        {
+            const auto attributes = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(items, index));
+            result.push_back(
+                KeychainEntry{
+                    .label = text_of(CFDictionaryGetValue(attributes, kSecAttrLabel)),
+                    .service = text_of(CFDictionaryGetValue(attributes, kSecAttrService)),
+                    .account = text_of(CFDictionaryGetValue(attributes, kSecAttrAccount))});
+        }
+    }
+    if (found != nullptr)
+    {
+        CFRelease(found);
+    }
+    CFRelease(query);
+    return result;
+}
+
+void remove_keychain_entries(CredentialIdentity identity)
+{
+    CFMutableDictionaryRef query = keychain_query(identity);
+    // SecItemDelete removes one match a call on the file-based Keychain, so it repeats.
+    while (SecItemDelete(query) == errSecSuccess)
+    {
+    }
+    CFRelease(query);
+}
+
+// Removes the test's entries when created and when destroyed, also after a failure.
+class TestKeychainEntry
+{
+public:
+    explicit TestKeychainEntry(CredentialIdentity identity) : identity_(identity)
+    {
+        remove_keychain_entries(identity_);
+    }
+    TestKeychainEntry(const TestKeychainEntry&) = delete;
+    TestKeychainEntry& operator=(const TestKeychainEntry&) = delete;
+    ~TestKeychainEntry()
+    {
+        remove_keychain_entries(identity_);
+    }
+
+private:
+    CredentialIdentity identity_;
+};
+
+TEST(Credentials, RealKeychainSavesOneEntryWithBensServiceAccountAndLabel)
+{
+    const char* enabled = std::getenv("BEN_TEST_KEYCHAIN");
+    if (enabled == nullptr || std::string_view(enabled) != "1")
+    {
+        GTEST_SKIP() << "set BEN_TEST_KEYCHAIN=1 to use the real Keychain";
+    }
+    const std::string user = std::format("anthropic-api-key-test-{}", ::getpid());
+    const CredentialIdentity identity{.service = "ben-test", .user = user};
+    const TestKeychainEntry cleanup(identity);
+    OsKeyStore store(identity);
+
+    EXPECT_EQ(store.get().value(), std::optional<ApiKey>{});
+    ASSERT_TRUE(store.set(key("sk-ant-dummy-first")).has_value());
+    EXPECT_EQ(store.get().value(), std::optional<ApiKey>(key("sk-ant-dummy-first")));
+
+    // Saving again changes the one entry rather than adding another.
+    ASSERT_TRUE(store.set(key("sk-ant-dummy-second")).has_value());
+    EXPECT_EQ(store.get().value(), std::optional<ApiKey>(key("sk-ant-dummy-second")));
+    const std::vector<KeychainEntry> saved = keychain_entries(identity);
+    ASSERT_EQ(saved.size(), 1U);
+    EXPECT_EQ(saved[0].label, std::format("keyring:{}@ben-test", user));
+    EXPECT_EQ(saved[0].service, "ben-test");
+    EXPECT_EQ(saved[0].account, user);
+}
+
+#endif
 
 } // namespace

@@ -1,0 +1,13 @@
+{
+	"InstallScripts" : 
+	[
+		"/Users/dmaroff/Projects/cpp/ben/build-macos/cmake_install.cmake",
+		"/Users/dmaroff/Projects/cpp/ben/build-macos/src/ben-ai/cmake_install.cmake",
+		"/Users/dmaroff/Projects/cpp/ben/build-macos/src/ben-models/cmake_install.cmake",
+		"/Users/dmaroff/Projects/cpp/ben/build-macos/src/ben-data/cmake_install.cmake",
+		"/Users/dmaroff/Projects/cpp/ben/build-macos/src/ben-embeddings/cmake_install.cmake",
+		"/Users/dmaroff/Projects/cpp/ben/build-macos/src/ben-shell/cmake_install.cmake",
+		"/Users/dmaroff/Projects/cpp/ben/build-macos/src/ben/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

@@ -1,0 +1,280 @@
+{
+  "tests": 44,
+  "name": "AllTests",
+  "testsuites": [
+    {
+      "name": "Database",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "OpenInMemoryEnablesForeignKeys",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/database_test.cpp",
+          "line": 16
+        },
+        {
+          "name": "MakesVersion7UuidsInTheStandardTextForm",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/database_test.cpp",
+          "line": 30
+        },
+        {
+          "name": "UuidsSortInCreationOrder",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/database_test.cpp",
+          "line": 52
+        },
+        {
+          "name": "AMovedDatabaseKeepsItsOrder",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/database_test.cpp",
+          "line": 68
+        }
+      ]
+    },
+    {
+      "name": "Schema",
+      "tests": 14,
+      "testsuite": [
+        {
+          "name": "InitializeCreatesAllTables",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 90
+        },
+        {
+          "name": "ValidChainOfRowsIsAccepted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 107
+        },
+        {
+          "name": "ShellInteractionRejectsMissingSession",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 117
+        },
+        {
+          "name": "ShellInteractionSequenceIsUniquePerSession",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 124
+        },
+        {
+          "name": "ShellInteractionAcceptsEveryInteractionType",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 134
+        },
+        {
+          "name": "ShellInteractionRejectsUnknownInteractionType",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 158
+        },
+        {
+          "name": "BashExecutionIsUniquePerInteraction",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 174
+        },
+        {
+          "name": "MessageAcceptsEveryStatusAndClassification",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 230
+        },
+        {
+          "name": "MessageRejectsUnknownStatusOrClassification",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 248
+        },
+        {
+          "name": "ASuggestionPositionIsOneToThreeAndUniquePerResponse",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 258
+        },
+        {
+          "name": "NothingLinksExecutionsAndRequests",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 293
+        },
+        {
+          "name": "SecureDeleteIsOn",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 313
+        },
+        {
+          "name": "DeletingATimelineEntryRemovesWhatHangsFromIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 320
+        },
+        {
+          "name": "OutputAttributionRejectsUnknownValue",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/schema_test.cpp",
+          "line": 341
+        }
+      ]
+    },
+    {
+      "name": "SessionRepository",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "CreateReturnsIdOfNewSession",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 57
+        },
+        {
+          "name": "CompleteSetsCompletedAt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 67
+        },
+        {
+          "name": "CompleteRejectsUnknownSession",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 77
+        }
+      ]
+    },
+    {
+      "name": "ShellInteractionRepository",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "CreateNumbersInteractionsWithinASession",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 87
+        },
+        {
+          "name": "CreateStoresInteractionTypeAsText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 102
+        },
+        {
+          "name": "EachSessionNumbersItsOwnInteractions",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 113
+        }
+      ]
+    },
+    {
+      "name": "Repositories",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "RowsGetDistinctUuidsInCreationOrder",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 126
+        },
+        {
+          "name": "AFailedMultiRowWriteLeavesNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 539
+        }
+      ]
+    },
+    {
+      "name": "MessageRepository",
+      "tests": 6,
+      "testsuite": [
+        {
+          "name": "CreateStoresAPendingRequestOnTheTimeline",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 170
+        },
+        {
+          "name": "ClassificationAndCompletionAreStored",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 193
+        },
+        {
+          "name": "CompleteRefusesPendingAndUnknownRequests",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 212
+        },
+        {
+          "name": "RecallListsExactlyDistinctRequestsNewestFirst",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 278
+        },
+        {
+          "name": "EvictKeepsTheNewestWithTheirResponses",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 304
+        },
+        {
+          "name": "TheDefaultLimitIsOneThousand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 338
+        }
+      ]
+    },
+    {
+      "name": "AiResponseRepository",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "StoresTextAndSuggestionsInOrder",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 227
+        },
+        {
+          "name": "AFourthSuggestionWritesNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 257
+        }
+      ]
+    },
+    {
+      "name": "BashExecutionRepository",
+      "tests": 7,
+      "testsuite": [
+        {
+          "name": "CreateStoresAFinishedExecutionWithItsOutput",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 355
+        },
+        {
+          "name": "RecentReadsTheNewestExecutionsOldestFirstWithTheirOutput",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 389
+        },
+        {
+          "name": "RecentChangesNothingAndLeavesEvictedOutputOut",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 443
+        },
+        {
+          "name": "UnknownValuesStayNull",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 467
+        },
+        {
+          "name": "ARepeatedCommandIsANewRecord",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 480
+        },
+        {
+          "name": "AnUnknownSessionWritesNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 491
+        },
+        {
+          "name": "EvictDropsTheOldestExecutionsThenTheOldestOutput",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/repositories_test.cpp",
+          "line": 502
+        }
+      ]
+    },
+    {
+      "name": "TimestampText",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "WritesTheFewestFractionDigitsThatHoldTheTimeExactly",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/timestamp_test.cpp",
+          "line": 25
+        },
+        {
+          "name": "HandlesCalendarEdges",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/timestamp_test.cpp",
+          "line": 45
+        },
+        {
+          "name": "AlwaysEndsInUtcOffsetAndUsesTheClockToTheNanosecond",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-data\/tests\/timestamp_test.cpp",
+          "line": 54
+        }
+      ]
+    }
+  ]
+}

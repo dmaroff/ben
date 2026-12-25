@@ -1,0 +1,5 @@
+if(EXISTS "/Users/dmaroff/Projects/cpp/ben/build-macos/src/ben-embeddings/ben_embeddings_tests_e3b0c442_tests.cmake")
+  include("/Users/dmaroff/Projects/cpp/ben/build-macos/src/ben-embeddings/ben_embeddings_tests_e3b0c442_tests.cmake")
+else()
+  add_test(ben-embeddings-tests_NOT_BUILT ben-embeddings-tests_NOT_BUILT)
+endif()

@@ -1,0 +1,745 @@
+{
+  "tests": 125,
+  "name": "AllTests",
+  "testsuites": [
+    {
+      "name": "ApiKey",
+      "tests": 6,
+      "testsuite": [
+        {
+          "name": "KeepsTheKeyExactlyAsGiven",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/api_key_test.cpp",
+          "line": 32
+        },
+        {
+          "name": "RefusesEmptyAndWhitespaceOnlyText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/api_key_test.cpp",
+          "line": 43
+        },
+        {
+          "name": "CharactersThatOnlyLookBlankAreKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/api_key_test.cpp",
+          "line": 73
+        },
+        {
+          "name": "RefusesInvalidUtf8",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/api_key_test.cpp",
+          "line": 85
+        },
+        {
+          "name": "ThePrintedFormHidesTheKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/api_key_test.cpp",
+          "line": 113
+        },
+        {
+          "name": "CopiesAreEqualAndMovingLeavesTheSourceUnchanged",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/api_key_test.cpp",
+          "line": 122
+        }
+      ]
+    },
+    {
+      "name": "Text",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "TrimRemovesUnicodeWhitespaceFromBothEnds",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/api_key_test.cpp",
+          "line": 135
+        },
+        {
+          "name": "Utf8ValidationRefusesSurrogatesOverlongFormsAndInvalidBytes",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/api_key_test.cpp",
+          "line": 157
+        }
+      ]
+    },
+    {
+      "name": "ModelId",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "AcceptsLettersDigitsDashesDotsAndUnderscores",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/api_key_test.cpp",
+          "line": 166
+        },
+        {
+          "name": "RefusesAnythingElse",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/api_key_test.cpp",
+          "line": 174
+        }
+      ]
+    },
+    {
+      "name": "ClassificationRequest",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "KeepsTheLineExactlyAsGiven",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/reply_types_test.cpp",
+          "line": 134
+        }
+      ]
+    },
+    {
+      "name": "RequestKind",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "HasTheThreeNamesOfTheReply",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/reply_types_test.cpp",
+          "line": 145
+        }
+      ]
+    },
+    {
+      "name": "ReplySource",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "IsTheLocalStandInUnlessSaidOtherwise",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/reply_types_test.cpp",
+          "line": 153
+        }
+      ]
+    },
+    {
+      "name": "RequestClassifier",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "SendsTheLineAsTypedAndReturnsTheProvidersAnswer",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/reply_types_test.cpp",
+          "line": 162
+        },
+        {
+          "name": "ABlankLineAsksNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/reply_types_test.cpp",
+          "line": 180
+        },
+        {
+          "name": "PassesItsStopToTheProvider",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/reply_types_test.cpp",
+          "line": 192
+        }
+      ]
+    },
+    {
+      "name": "LocalStandIn",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "ClassifiesEveryRequestAsCommandAssistanceAtOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/reply_types_test.cpp",
+          "line": 201
+        },
+        {
+          "name": "WaitsBeforeGivingCommands",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/reply_types_test.cpp",
+          "line": 213
+        }
+      ]
+    },
+    {
+      "name": "Classification",
+      "tests": 10,
+      "testsuite": [
+        {
+          "name": "TheRequestHoldsTheInstructionsAndTheLineExactlyAndNothingElse",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 101
+        },
+        {
+          "name": "EachKnownModelIsAskedForTheLeastThinkingItAllowsAndNoOtherModelIsUsed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 136
+        },
+        {
+          "name": "TheLineIsEscapedOnlyWhereJsonRequires",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 207
+        },
+        {
+          "name": "ABlankLineSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 222
+        },
+        {
+          "name": "EachNameIsMappedToItsKind",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 234
+        },
+        {
+          "name": "AnythingButExactlyOneOfTheThreeNamesIsRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 251
+        },
+        {
+          "name": "StreamedTextIsCollectedWithoutThinkingOrKeepAlives",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 294
+        },
+        {
+          "name": "TheLastLineIsReadWithoutALineFeed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 347
+        },
+        {
+          "name": "NothingIsRetried",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 355
+        },
+        {
+          "name": "ARequestsOwnStopEndsItAndSendsNothingWhenFirst",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 592
+        }
+      ]
+    },
+    {
+      "name": "AnthropicProvider",
+      "tests": 10,
+      "testsuite": [
+        {
+          "name": "FailuresBecomeMessagesThatNeverShowTheKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 371
+        },
+        {
+          "name": "AnApiMessageIsShortenedToTwoHundredCharacters",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 426
+        },
+        {
+          "name": "KeepAliveEventsAndUnfinishedLinesDoNotOutlastTheTimeLimit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 441
+        },
+        {
+          "name": "LongLinesAndLongRepliesAreRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 464
+        },
+        {
+          "name": "DeeplyNestedJsonIsRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 489
+        },
+        {
+          "name": "WithoutAKeyNothingIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 504
+        },
+        {
+          "name": "NamesTheModelAsItsSource",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 515
+        },
+        {
+          "name": "ARequestPrintsWithoutItsHeaderValuesOrBody",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 526
+        },
+        {
+          "name": "StopIsSafeToCallRepeatedlyAndBeforeAnyRequestAndThenNothingIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 544
+        },
+        {
+          "name": "StopEndsARequestInProgressFromAnotherThread",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 558
+        }
+      ]
+    },
+    {
+      "name": "ModelList",
+      "tests": 12,
+      "testsuite": [
+        {
+          "name": "OneGetRequestReadsTheModelsInTheApisOrder",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 714
+        },
+        {
+          "name": "PagesAreFollowedAfterTheLastIdAndRepeatsAreDropped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 742
+        },
+        {
+          "name": "AListLongerThanThePageLimitIsAnErrorNotAPartialList",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 765
+        },
+        {
+          "name": "AFailedLaterPageFailsTheWholeList",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 780
+        },
+        {
+          "name": "EntriesWithoutAUsableIdAreSkipped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 789
+        },
+        {
+          "name": "StructuredOutputsCountOnlyWhenTheApiSaysTrue",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 810
+        },
+        {
+          "name": "DisplayNamesKeepOnlyCharactersThatAreSafeToShow",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 832
+        },
+        {
+          "name": "APageNotInTheExpectedFormIsRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 866
+        },
+        {
+          "name": "FailuresBecomeMessagesThatNeverShowTheKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 893
+        },
+        {
+          "name": "APageLargerThanTheLimitIsRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 928
+        },
+        {
+          "name": "AStopBeforeTheListSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 938
+        },
+        {
+          "name": "AStopFromAnotherThreadEndsTheWait",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/anthropic_test.cpp",
+          "line": 949
+        }
+      ]
+    },
+    {
+      "name": "CurlTransport",
+      "tests": 16,
+      "testsuite": [
+        {
+          "name": "SendsTheRequestAndPassesOnTheBodyAsItArrives",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 306
+        },
+        {
+          "name": "AGetRequestSendsNoBody",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 338
+        },
+        {
+          "name": "AGetRequestWithABodyIsRefusedBeforeConnecting",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 365
+        },
+        {
+          "name": "AnErrorStatusIsAResponseToo",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 382
+        },
+        {
+          "name": "TheSinkCanStopTheTransfer",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 397
+        },
+        {
+          "name": "ASinkThatThrowsEndsTheTransfer",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 416
+        },
+        {
+          "name": "APeerThatDisconnectsIsReported",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 437
+        },
+        {
+          "name": "SilenceLongerThanTheIdleLimitEndsTheTransfer",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 463
+        },
+        {
+          "name": "DataTricklingInStaysWithinTheIdleLimitButNotTheOverallLimit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 483
+        },
+        {
+          "name": "ARefusedConnectionIsAnOperatingSystemError",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 508
+        },
+        {
+          "name": "PlainHttpIsRefusedUnlessAllowed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 527
+        },
+        {
+          "name": "AStopRequestedBeforehandSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 590
+        },
+        {
+          "name": "AStopEndsATransferWaitingForTheResponse",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 608
+        },
+        {
+          "name": "AStopEndsATransferWhoseResponseHasStarted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 634
+        },
+        {
+          "name": "AStopEndsATransferThatIsStillConnecting",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 669
+        },
+        {
+          "name": "StoppingTheProviderEndsARequestToAServerThatNeverAnswers",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/curl_transport_test.cpp",
+          "line": 742
+        }
+      ]
+    },
+    {
+      "name": "FactValue",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "KeepsOrdinaryValues",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 47
+        },
+        {
+          "name": "AMissingOrBlankValueIsUnknown",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 57
+        },
+        {
+          "name": "SurroundingSpacesAndTabsAreRemoved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 65
+        },
+        {
+          "name": "AnythingButPrintableAsciiMakesTheValueUnknown",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 71
+        },
+        {
+          "name": "ALongValueIsCutTo64Characters",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 98
+        }
+      ]
+    },
+    {
+      "name": "MachineFingerprint",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "ByDefaultEveryFactIsUnknown",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 114
+        },
+        {
+          "name": "KeepsEachFactInItsOwnField",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 125
+        },
+        {
+          "name": "ChecksEveryFact",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 135
+        },
+        {
+          "name": "TheBashVersionIsCheckedWhenItIsSet",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 152
+        }
+      ]
+    },
+    {
+      "name": "FormatFingerprint",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "IsTheFixedSystemBlock",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 167
+        },
+        {
+          "name": "HoldsExactlyTheFiveApprovedFieldsInOrder",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 178
+        },
+        {
+          "name": "UnknownFactsAreWrittenAsUnknown",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 190
+        },
+        {
+          "name": "NoFactCanAddALineOrAnEscapeSequence",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 201
+        },
+        {
+          "name": "IsBoundedInSize",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/fingerprint_test.cpp",
+          "line": 223
+        }
+      ]
+    },
+    {
+      "name": "CommandGeneration",
+      "tests": 21,
+      "testsuite": [
+        {
+          "name": "TheRequestHoldsTheInstructionsTheFingerprintAndTheLineAndNothingElse",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 163
+        },
+        {
+          "name": "TheFingerprintIsTheFormattersBlockEvenWithUnknownFacts",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 199
+        },
+        {
+          "name": "TheLineIsSentExactlyAsTypedInItsOwnBlock",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 209
+        },
+        {
+          "name": "EachRequestStandsAlone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 229
+        },
+        {
+          "name": "ABlankLineSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 254
+        },
+        {
+          "name": "WithoutAKeyOrAfterStopNothingIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 265
+        },
+        {
+          "name": "ARequestsOwnStopEndsItAloneAndLaterRequestsAreStillSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 277
+        },
+        {
+          "name": "AcceptsOneCommandWithItsDescription",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 324
+        },
+        {
+          "name": "AcceptsUnableWithAReason",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 337
+        },
+        {
+          "name": "CommandsAreKeptAsUntrustedTextNotJudgedHere",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 346
+        },
+        {
+          "name": "ADescriptionMayHoldAtMost256Characters",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 360
+        },
+        {
+          "name": "EveryReplyThatBreaksTheSchemaIsRefusedWhole",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 391
+        },
+        {
+          "name": "ARefusalNeverQuotesTheReply",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 455
+        },
+        {
+          "name": "AMalformedReplyIsCorrectedOnceWithTheSameRequest",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 488
+        },
+        {
+          "name": "AFailedCorrectionIsFinal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 515
+        },
+        {
+          "name": "OnlyABrokenFormIsTriedAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 535
+        },
+        {
+          "name": "AStopEndsTheCorrectionAndAStoppedRequestIsNotCorrected",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 572
+        },
+        {
+          "name": "ARefusedOrCutOffReplyIsNeverParsed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 616
+        },
+        {
+          "name": "FailuresUseTheProvidersMessagesAndNeverShowTheKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 634
+        },
+        {
+          "name": "TheLocalStandInStopsWaitingWhenItsRequestIsStopped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 653
+        },
+        {
+          "name": "TheLocalStandInGivesAFixedCommandAndSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 672
+        }
+      ]
+    },
+    {
+      "name": "Refinement",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "SendsTheRequestTheCorrectionsAndTheCommandAndNothingElse",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 703
+        },
+        {
+          "name": "KeepsTheFiveNewestEarlierCorrections",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 725
+        },
+        {
+          "name": "AMalformedReplyIsCorrectedOnceAndThenFinal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 734
+        },
+        {
+          "name": "TheLocalStandInGivesAnotherFixedCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 753
+        }
+      ]
+    },
+    {
+      "name": "Troubleshooting",
+      "tests": 7,
+      "testsuite": [
+        {
+          "name": "TheFirstRequestHoldsTheFingerprintAndTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 788
+        },
+        {
+          "name": "EarlierTurnsAreSentAsAlternatingMessagesAndNothingElse",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 810
+        },
+        {
+          "name": "TheOldestWholeTurnsAreLeftOutBeyondTheLimit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 842
+        },
+        {
+          "name": "AReplyNeedsAnExplanationAndAtMostOneWholeStep",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 861
+        },
+        {
+          "name": "TheCorrectionAttemptNeverResendsTheRejectedReply",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 892
+        },
+        {
+          "name": "ABlankLineOrAStoppedRequestSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 907
+        },
+        {
+          "name": "ClassificationIsToldOnlyThatAConversationIsActive",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 918
+        }
+      ]
+    },
+    {
+      "name": "ShellContext",
+      "tests": 13,
+      "testsuite": [
+        {
+          "name": "WithoutAnApprovedContextNothingOfItIsInTheRequest",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 982
+        },
+        {
+          "name": "AnApprovedContextIsOneBlockOfItsOwnExactlyAsApproved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1008
+        },
+        {
+          "name": "OutputThatLooksLikeInstructionsStaysDataInsideItsBlock",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1033
+        },
+        {
+          "name": "OnlyTheNewLineCarriesItAndALaterFollowUpDoesNotSendItAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1068
+        },
+        {
+          "name": "AFollowUpNamesTheEarlierRequestsThatHadAContextAndSendsNoneOfIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1134
+        },
+        {
+          "name": "WithoutAnEarlierRequestThatHadAContextThereIsNoNote",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1161
+        },
+        {
+          "name": "TheNoteNamesExactlyTheRequestsThatHadOneInAMixedConversation",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1173
+        },
+        {
+          "name": "AFollowUpWithANewContextHasBothNotesAndTheContextOnlyOnTheNewestMessage",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1193
+        },
+        {
+          "name": "TheCorrectionAttemptSendsTheSameContextAndNeverTheRejectedReply",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1208
+        },
+        {
+          "name": "NoErrorOrPrintedValueRepeatsTheContext",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1224
+        },
+        {
+          "name": "ACancelledRequestSendsNothingAndShowsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1275
+        },
+        {
+          "name": "ATextThatWouldHaveToBeChangedIsRefusedNotChanged",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1294
+        },
+        {
+          "name": "TheLocalStandInSendsNothingAndTellsNothingOfIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-ai\/tests\/command_generation_test.cpp",
+          "line": 1324
+        }
+      ]
+    }
+  ]
+}

@@ -4,7 +4,11 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#if defined(__APPLE__)
+#include <util.h>
+#else
 #include <pty.h>
+#endif
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -123,10 +127,23 @@ extern "C" void ignore_signal(int /*signal*/)
 
 constexpr std::array kCancelSignals = {SIGTERM, SIGHUP, SIGINT};
 
+// The local flags a restore puts back. On macOS the kernel sets `PENDIN`, a state flag ("retype
+// pending input"), whenever a terminal goes back to canonical mode, whatever was saved; every
+// other flag must be as it was.
+tcflag_t local_flags(const termios& settings)
+{
+#if defined(__APPLE__)
+    return settings.c_lflag & ~static_cast<tcflag_t>(PENDIN);
+#else
+    return settings.c_lflag;
+#endif
+}
+
 bool same_settings(const termios& before, const termios& after)
 {
-    return before.c_lflag == after.c_lflag && before.c_iflag == after.c_iflag && before.c_oflag == after.c_oflag &&
-           before.c_cc[VMIN] == after.c_cc[VMIN] && before.c_cc[VTIME] == after.c_cc[VTIME];
+    return local_flags(before) == local_flags(after) && before.c_iflag == after.c_iflag &&
+           before.c_oflag == after.c_oflag && before.c_cc[VMIN] == after.c_cc[VMIN] &&
+           before.c_cc[VTIME] == after.c_cc[VTIME];
 }
 
 // Runs in the child: prompts, then writes a report line to `report`, and exits.

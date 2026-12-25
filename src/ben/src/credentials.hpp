@@ -1,6 +1,7 @@
 // Where Ben keeps the Anthropic API key: the operating system's credential store, never
 // the settings file (CFG-5). On Linux, the Secret Service (GNOME Keyring, KWallet and
-// others), through libsecret. Private to the `ben` program.
+// others), through libsecret; on macOS, the user's Keychain, through the Security
+// framework. Private to the `ben` program.
 //
 // Ben's entry has a fixed form, so a saved key is always found again: attributes `service`
 // and `username` only, the label `keyring:<user>@<service>`, and a new entry in the default
@@ -63,9 +64,10 @@ protected:
     KeyStore& operator=(const KeyStore&) = default;
 };
 
-// The operating system's credential store. Each call connects to the Secret Service. A
-// locked entry or collection is unlocked first, which can show the store's own unlock
-// prompt; if it stays locked, the call fails.
+// The operating system's credential store. Each call connects to the Secret Service on
+// Linux, or searches the Keychain on macOS. A locked entry, collection or keychain is
+// unlocked first, which can show the store's own unlock prompt; if it stays locked, the call
+// fails.
 class OsKeyStore final : public KeyStore
 {
 public:

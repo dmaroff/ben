@@ -407,6 +407,16 @@ std::expected<void, std::string> run_session(const ChatSettings& settings, const
 
 } // namespace
 
+std::expected<void, std::string> check_bash()
+{
+    std::expected<BashVersion, BashVersionError> version = check_bash_version(std::string(kBash));
+    if (!version)
+    {
+        return std::unexpected(to_string(version.error()));
+    }
+    return {};
+}
+
 std::expected<void, std::string> run(const ChatSettings& settings, const ModelEditing& editing)
 {
     // Every resource is released by its destructor, so catching here, at the outermost

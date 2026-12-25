@@ -1,0 +1,1082 @@
+{
+  "tests": 184,
+  "name": "AllTests",
+  "testsuites": [
+    {
+      "name": "ConfigFile",
+      "tests": 26,
+      "testsuite": [
+        {
+          "name": "SetChangesOneKeyAndKeepsTheRestOfTheFile",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 130
+        },
+        {
+          "name": "ABadFileOrValueIsReportedAndTheFileIsLeftAsItWas",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 155
+        },
+        {
+          "name": "ReplacingAValueKeepsEverythingAroundIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 194
+        },
+        {
+          "name": "ANewSettingGoesOnTheLineAfterTheLastOne",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 224
+        },
+        {
+          "name": "TheAppearanceTableSetsTheHintColour",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 259
+        },
+        {
+          "name": "ABadAppearanceTableIsReported",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 288
+        },
+        {
+          "name": "ANewSettingNeverGoesInsideTheAppearanceTable",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 315
+        },
+        {
+          "name": "ProblemsAreReportedInTheOrderTheyAreWritten",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 345
+        },
+        {
+          "name": "ReportsInvalidTomlAndFilesThatCannotBeRead",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 354
+        },
+        {
+          "name": "ASavedFileIsAlwaysPrivate",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 382
+        },
+        {
+          "name": "SavesAFileInTheCurrentDirectory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 410
+        },
+        {
+          "name": "RefusesToSaveThroughALink",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 424
+        },
+        {
+          "name": "AFailedSaveLeavesTheFileAndNoTemporaryFile",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 459
+        },
+        {
+          "name": "TheAiShortcutIsReadAndSavedNormalized",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 558
+        },
+        {
+          "name": "TheValueBeingReplacedMayBeInvalidButNothingElse",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 588
+        },
+        {
+          "name": "OnlyANewFileGainsTheDefaultAiShortcut",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 657
+        },
+        {
+          "name": "ASaveCreatesMissingDirectoriesOnlyTheUserCanUse",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 693
+        },
+        {
+          "name": "ASaveReportsADirectoryItCannotCreate",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 718
+        },
+        {
+          "name": "APathThroughAFileIsAReadError",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 737
+        },
+        {
+          "name": "ReadsTheShelfFocusColorBesideTheHintColor",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 813
+        },
+        {
+          "name": "ReadsTheShelfSettings",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 826
+        },
+        {
+          "name": "RefusesInvalidShelfSettings",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 842
+        },
+        {
+          "name": "ReadsAndRangeChecksTheConversationLimit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 870
+        },
+        {
+          "name": "ReadsAndRangeChecksTheCommandInsertDelay",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 887
+        },
+        {
+          "name": "TheDefaultFocusShortcutMayMeetTheAiShortcutButAWrittenOneMayNot",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 910
+        },
+        {
+          "name": "ANewSettingGoesAfterTheShelfSettings",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 934
+        }
+      ]
+    },
+    {
+      "name": "Property",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "NamesAndChecks",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 480
+        },
+        {
+          "name": "TheAiShortcutIsOneOfTheListInAnyCaseWithSpacesAroundThePlus",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 500
+        }
+      ]
+    },
+    {
+      "name": "DefaultConfigPath",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "IsInTheXdgConfigDirectoryOrUnderTheHomeDirectory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 782
+        }
+      ]
+    },
+    {
+      "name": "ReviewEditorSetting",
+      "tests": 14,
+      "testsuite": [
+        {
+          "name": "ItIsAnOptionalPropertyNamedReviewEditor",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 948
+        },
+        {
+          "name": "EveryCommandThatSplitsIntoAProgramAndArgumentsIsAccepted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 958
+        },
+        {
+          "name": "ABlankLongBinaryOrMultiLineCommandIsRefusedWithAReason",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 983
+        },
+        {
+          "name": "TheBlanksAroundTheCommandAreNotSaved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 1009
+        },
+        {
+          "name": "AnEditorWithArgumentsAndQuotesIsSavedAndLoadedAsTyped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 1015
+        },
+        {
+          "name": "ASavedSettingGoesAfterTheLastOneKeepsTheFileAndIsPrivate",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 1040
+        },
+        {
+          "name": "AnInvalidValueIsRefusedAndTheFileIsLeftAsItWas",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 1066
+        },
+        {
+          "name": "ASettingInTheFileThatIsNotAnEditorCommandIsAnErrorThatSetOrClearRepairs",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 1084
+        },
+        {
+          "name": "ALiteralOrMultiLineTomlStringIsRead",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 1109
+        },
+        {
+          "name": "ClearRemovesTheSettingsLineAndKeepsEverythingElse",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 1120
+        },
+        {
+          "name": "ClearingASettingThatIsNotThereSavesNothingNotEvenAFile",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 1159
+        },
+        {
+          "name": "ARequiredSettingCannotBeCleared",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 1178
+        },
+        {
+          "name": "AnInvalidSavedSettingIsClearedThroughLoadToReplace",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 1197
+        },
+        {
+          "name": "AFailedSaveWhileClearingLeavesTheFileAndTheValue",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/config_test.cpp",
+          "line": 1209
+        }
+      ]
+    },
+    {
+      "name": "SecretPrompt",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "KeysEditFinishOrCancelTheEntry",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/secret_prompt_test.cpp",
+          "line": 51
+        },
+        {
+          "name": "IgnoresCharactersBeyondTheLongestKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/secret_prompt_test.cpp",
+          "line": 61
+        }
+      ]
+    },
+    {
+      "name": "SecretPromptTerminal",
+      "tests": 8,
+      "testsuite": [
+        {
+          "name": "ReturnsTheKeyWithoutShowingItAndRestoresTheTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/secret_prompt_test.cpp",
+          "line": 416
+        },
+        {
+          "name": "CtrlCAndCtrlDCancelAndRestoreTheTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/secret_prompt_test.cpp",
+          "line": 432
+        },
+        {
+          "name": "SignalsFromElsewhereCancelAndRestoreTheTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/secret_prompt_test.cpp",
+          "line": 458
+        },
+        {
+          "name": "PutsBackTheProgramsOwnSignalHandlers",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/secret_prompt_test.cpp",
+          "line": 495
+        },
+        {
+          "name": "InterruptedReadsCarryOn",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/secret_prompt_test.cpp",
+          "line": 507
+        },
+        {
+          "name": "AHangupEndsThePrompt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/secret_prompt_test.cpp",
+          "line": 530
+        },
+        {
+          "name": "InputTypedBeforeThePromptIsDiscarded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/secret_prompt_test.cpp",
+          "line": 545
+        },
+        {
+          "name": "NeedsATerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/secret_prompt_test.cpp",
+          "line": 559
+        }
+      ]
+    },
+    {
+      "name": "Credentials",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "BensEntryHasAFixedServiceUserAndLabel",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/credentials_test.cpp",
+          "line": 37
+        },
+        {
+          "name": "AStoreErrorSaysTheStoreCouldNotBeUsed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/credentials_test.cpp",
+          "line": 44
+        },
+        {
+          "name": "TheTestStoreKeepsAKeyOrFailsEveryCall",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/credentials_test.cpp",
+          "line": 51
+        },
+        {
+          "name": "RealKeychainSavesOneEntryWithBensServiceAccountAndLabel",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/credentials_test.cpp",
+          "line": 341
+        }
+      ]
+    },
+    {
+      "name": "Cli",
+      "tests": 14,
+      "testsuite": [
+        {
+          "name": "EachInvocationIsRecognizedAndAnythingElseIsRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 132
+        },
+        {
+          "name": "GetPrintsTheSavedValueOrNotSetAndSetAsksWhenNoValueIsGiven",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 180
+        },
+        {
+          "name": "TheReviewEditorIsViewedChangedAndClearedThroughTheSettingsCommands",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 207
+        },
+        {
+          "name": "ALaunchPassesTheReviewEditorToTheSessionAndRefusesABrokenOne",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 281
+        },
+        {
+          "name": "ALaunchNeedsEveryRequiredSettingAndSaysHowToSetEachUp",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 300
+        },
+        {
+          "name": "TheApiKeyIsReportedOnlyAsSetOrNotAndSavedOnlyWhenTyped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 376
+        },
+        {
+          "name": "ArgumentsThatAreNotUtf8OrOutOfPlaceAreRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 424
+        },
+        {
+          "name": "AKeyOnTheCommandLineIsNeverRepeated",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 452
+        },
+        {
+          "name": "TheTypedKeyIsSavedButNeverPrinted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 461
+        },
+        {
+          "name": "AStoreThatFailsToSaveIsReported",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 483
+        },
+        {
+          "name": "ATypedValueIsTrimmedAndAnUnusableLineSavesNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 507
+        },
+        {
+          "name": "ABrokenSettingsFileIsReportedBeforeAnythingIsAsked",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 557
+        },
+        {
+          "name": "OnlyTheExactMarkerValueMeansBenIsInsideABenSession",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 590
+        },
+        {
+          "name": "ALaunchThatIsSetUpStartsTheShellWithTheSettings",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 600
+        }
+      ]
+    },
+    {
+      "name": "BenExecutable",
+      "tests": 12,
+      "testsuite": [
+        {
+          "name": "NothingRunsThatCouldChangeSettingsOutsideTheTestDirectory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 828
+        },
+        {
+          "name": "HelpIsPrintedWithoutReadingTheSettings",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 874
+        },
+        {
+          "name": "FingerprintPrintsTheSystemBlockWithoutReadingTheSettings",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 888
+        },
+        {
+          "name": "ArgumentErrorsExitWithTheUsageStatus",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 909
+        },
+        {
+          "name": "GetAndSetUseTheSettingsFileInTheXdgConfigDirectory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 937
+        },
+        {
+          "name": "GetAndSetUseTheSettingsFileInTheHomeDirectory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 953
+        },
+        {
+          "name": "AnUnreachableCredentialStoreIsAnErrorAndNotAMissingKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1024
+        },
+        {
+          "name": "ALaunchReportsEachMissingSettingAndExitsWithAnError",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1041
+        },
+        {
+          "name": "ANestedLaunchIsRefusedBeforeAnythingIsRead",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1121
+        },
+        {
+          "name": "ABashBenCannotUseIsReportedBeforeAnySettingIsReadOrSetUp",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1136
+        },
+        {
+          "name": "TheOtherCommandsWorkInsideABenSession",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1176
+        },
+        {
+          "name": "OnlyTheExactMarkerRefusesALaunch",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1201
+        }
+      ]
+    },
+    {
+      "name": "ChooseAiShortcut",
+      "tests": 9,
+      "testsuite": [
+        {
+          "name": "TheListIsTheSharedOneAndTheFirstMenuNamesTheDefault",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1263
+        },
+        {
+          "name": "UseDefaultSavesCtrlRightBracket",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1272
+        },
+        {
+          "name": "AnotherShortcutIsChosenFromTheListWithTheCurrentOneHighlightedAndMarked",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1294
+        },
+        {
+          "name": "WithoutASavedShortcutTheTitleSaysSoAndANewFileHoldsTheChoice",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1315
+        },
+        {
+          "name": "EscInTheListGoesBackAndEscThenSavesNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1333
+        },
+        {
+          "name": "CtrlCASignalOrAMenuErrorSavesNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1357
+        },
+        {
+          "name": "AnObsoleteShortcutIsNamedAndTheDefaultIsOfferedFirst",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1389
+        },
+        {
+          "name": "AnObsoleteValueIsShownSafelyAndCutShort",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1415
+        },
+        {
+          "name": "ABrokenFileIsReportedBeforeAnyMenu",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1436
+        }
+      ]
+    },
+    {
+      "name": "ShelfInTmux",
+      "tests": 12,
+      "testsuite": [
+        {
+          "name": "APartlyTypedLineAndTheCursorSurviveOpeningAndClosing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1803
+        },
+        {
+          "name": "BelowTheMinimumHeightTheFocusKeySaysWhyAndTheLineIsUntouched",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1844
+        },
+        {
+          "name": "BashGetsTheRowsAboveTheShelfAndKeepsItsScrollback",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1897
+        },
+        {
+          "name": "ClearResetAndEscapesThatReachBelowStayAboveTheShelf",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1939
+        },
+        {
+          "name": "FullScreenProgramsUseTheRowsAboveAndTheShelfComesBack",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 1981
+        },
+        {
+          "name": "AProgramsSavedCursorIsNeverUsedByBen",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 2037
+        },
+        {
+          "name": "ResizingRedrawsTheShelfAndTooFewRowsGiveThemAllToBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 2079
+        },
+        {
+          "name": "ACommandIsPlacedOnTheLineWithoutOpeningTheShelfOrRunningIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 2126
+        },
+        {
+          "name": "RepeatedCyclesPutThePromptBackAndAddNothingToTheScrollback",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 2176
+        },
+        {
+          "name": "ClosingAfterCommandsRanWithTheShelfOpenPutsThePromptAtTheBottom",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 2227
+        },
+        {
+          "name": "CyclesWithCommandsBetweenThemLoseRepeatAndReorderNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 2309
+        },
+        {
+          "name": "BensOwnLinesBelowThePromptNeverCostALineOfOutput",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/cli_test.cpp",
+          "line": 2338
+        }
+      ]
+    },
+    {
+      "name": "KnownPrice",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "IsLookedUpByTheExactId",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 32
+        }
+      ]
+    },
+    {
+      "name": "ModelMenu",
+      "tests": 12,
+      "testsuite": [
+        {
+          "name": "OffersOnlyModelsWithStructuredOutputs",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 46
+        },
+        {
+          "name": "FamiliesGoFableMythosOpusSonnetHaikuAndTheCheapestIsChosen",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 59
+        },
+        {
+          "name": "TheCheapestIsChosenEvenWhenItIsNotLast",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 92
+        },
+        {
+          "name": "VersionsAreComparedAsNumbersNewestFirst",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 114
+        },
+        {
+          "name": "AHigherVersionDoesNotMoveAModelOutOfItsFamily",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 140
+        },
+        {
+          "name": "TheDateBreaksATieAndTheOlderIdFormIsUnderstood",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 154
+        },
+        {
+          "name": "OtherFamiliesFollowAlphabeticallyAndUnreadableIdsComeLastInTheApisOrder",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 172
+        },
+        {
+          "name": "AModelOfARankedFamilyWithAnUnknownPriceKeepsItsPlace",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 207
+        },
+        {
+          "name": "ModelsThatCannotBeToldApartKeepTheApisOrder",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 220
+        },
+        {
+          "name": "WithNoKnownPriceTheFirstModelIsChosen",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 233
+        },
+        {
+          "name": "NoCompatibleModelMeansNoMenu",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 245
+        },
+        {
+          "name": "KeepsTheIdAndNameFromTheModelList",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 251
+        }
+      ]
+    },
+    {
+      "name": "MenuLabel",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "IsTheNameAloneOrMarksAnUnknownPrice",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/model_choice_test.cpp",
+          "line": 260
+        }
+      ]
+    },
+    {
+      "name": "KeyDecoder",
+      "tests": 6,
+      "testsuite": [
+        {
+          "name": "ReadsTheArrowKeysInEitherForm",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 56
+        },
+        {
+          "name": "ReadsEnterAndCtrlCAndIgnoresOtherKeys",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 63
+        },
+        {
+          "name": "ALoneEscapeIsKnownOnlyWhenNothingFollows",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 72
+        },
+        {
+          "name": "OtherSequencesAreSkippedWhole",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 92
+        },
+        {
+          "name": "ControlKeysInsideASequenceStillWork",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 110
+        },
+        {
+          "name": "AnOverlongSequenceIsDropped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 118
+        }
+      ]
+    },
+    {
+      "name": "MenuSelection",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "MovesAndStopsAtTheEnds",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 123
+        },
+        {
+          "name": "ScrollsAsLittleAsPossibleToKeepTheChoiceInView",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 144
+        }
+      ]
+    },
+    {
+      "name": "MenuLayout",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "ChoicesFitBetweenTheTitleAndTheKeys",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 176
+        },
+        {
+          "name": "LinesAreCutBeforeTheLastColumn",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 185
+        }
+      ]
+    },
+    {
+      "name": "MenuLines",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "ShowTheTitleTheChoicesAndTheKeys",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 197
+        },
+        {
+          "name": "EscIsNamedAsTheCallerSays",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 213
+        },
+        {
+          "name": "ALongListShowsTheChoicesInViewAndThePosition",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 225
+        },
+        {
+          "name": "EveryLineFitsANarrowTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 246
+        }
+      ]
+    },
+    {
+      "name": "MenuKeys",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "MoveOrEndTheMenu",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 261
+        }
+      ]
+    },
+    {
+      "name": "Choose",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "NeedsSomethingToChooseFrom",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 273
+        }
+      ]
+    },
+    {
+      "name": "MenuTerminal",
+      "tests": 9,
+      "testsuite": [
+        {
+          "name": "ArrowKeysAndEnterChooseAndTheTerminalIsRestored",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 623
+        },
+        {
+          "name": "StartsAtTheGivenChoiceAndStopsAtTheEnds",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 648
+        },
+        {
+          "name": "EscGoesBackAndCtrlCCancels",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 668
+        },
+        {
+          "name": "EscapeSequencesSplitAcrossReadsAreStillArrowKeys",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 693
+        },
+        {
+          "name": "ALongListScrollsWithinASmallTerminalWithoutWrapping",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 708
+        },
+        {
+          "name": "SignalsFromElsewhereEndTheMenuAndRestoreTheTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 730
+        },
+        {
+          "name": "AHangupEndsTheMenu",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 747
+        },
+        {
+          "name": "KeysTypedBeforeTheMenuAreDiscarded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 758
+        },
+        {
+          "name": "NeedsATerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/terminal_menu_test.cpp",
+          "line": 770
+        }
+      ]
+    },
+    {
+      "name": "Setup",
+      "tests": 17,
+      "testsuite": [
+        {
+          "name": "AFirstRunChoosesTestsAndSavesEverything",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 238
+        },
+        {
+          "name": "TheSavedKeyCanBeKeptAndTheSavedModelIsHighlighted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 287
+        },
+        {
+          "name": "ASavedModelThatIsNotOfferedLeavesTheCheapestHighlighted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 314
+        },
+        {
+          "name": "AnAppearanceTableIsKeptAndItsColourUsedAndTheSettingsGoAboveIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 335
+        },
+        {
+          "name": "EscGoesBackAStepAndCancelsFromTheFirst",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 356
+        },
+        {
+          "name": "WithoutASavedKeyEnterAloneGoesBackToTheProviders",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 393
+        },
+        {
+          "name": "CtrlCOrASignalAtAnyStepEndsSetupWithNothingSaved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 410
+        },
+        {
+          "name": "AFailedModelListOffersToTryAgainOrUseAnotherKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 494
+        },
+        {
+          "name": "EscAfterAFailedModelListGoesBackToTheKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 533
+        },
+        {
+          "name": "NoCompatibleModelOffersAnotherKeyOrCancelling",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 553
+        },
+        {
+          "name": "AFailedTestSavesNothingAndOffersEveryWayOn",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 576
+        },
+        {
+          "name": "EscAfterAFailedTestGoesBackToTheModels",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 630
+        },
+        {
+          "name": "AnUnreachableStoreOrABrokenFileAsksNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 650
+        },
+        {
+          "name": "ATerminalErrorEndsSetup",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 676
+        },
+        {
+          "name": "AKeyThatCannotBeSavedIsReportedAfterTheSettingsAreSaved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 688
+        },
+        {
+          "name": "SettingsThatCannotBeSavedAreReportedAndTheKeyIsNotSaved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 712
+        },
+        {
+          "name": "OnlyWhatChangedIsSaved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 755
+        }
+      ]
+    },
+    {
+      "name": "RunUntilCancelled",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "WorkThatFinishesIsNotInterrupted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 923
+        },
+        {
+          "name": "CtrlCStopsTheWorkAndRestoresTheTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 934
+        },
+        {
+          "name": "ASignalStopsTheWork",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 948
+        },
+        {
+          "name": "OtherKeysDoNotStopTheWork",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 963
+        },
+        {
+          "name": "WithoutATerminalTheWorkSimplyRuns",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 975
+        }
+      ]
+    },
+    {
+      "name": "SetupWrappers",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "TheModelListIsReadThroughTheTransport",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1069
+        },
+        {
+          "name": "AModelListThatFailsGivesTheReasonWithoutTheKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1088
+        },
+        {
+          "name": "TheTestClassifiesAFixedRequestWithTheChosenModel",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1165
+        },
+        {
+          "name": "ATestReplyThatIsNotAClassificationFails",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1195
+        },
+        {
+          "name": "ATestThatFailsGivesTheReason",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1214
+        }
+      ]
+    },
+    {
+      "name": "SessionModelEditing",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "ListsTheModelsInMenuOrderWithTheCheapestAsDefault",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1101
+        },
+        {
+          "name": "AFailedListGivesTheReasonWithoutTheKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1121
+        },
+        {
+          "name": "SavingChangesOnlyTheModelAndAFailureLeavesTheFileAsItWas",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1134
+        }
+      ]
+    },
+    {
+      "name": "FirstRun",
+      "tests": 11,
+      "testsuite": [
+        {
+          "name": "BenWithoutSettingsRunsSetupAndThenStartsTheShellWithWhatItTested",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1250
+        },
+        {
+          "name": "CompleteSettingsStartTheShellWithoutSetupOrARequest",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1285
+        },
+        {
+          "name": "AnUnsetProviderOnATerminalRunsSetup",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1311
+        },
+        {
+          "name": "AnUnsetProviderWithoutATerminalIsReportedAndNeverMeansAnthropic",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1342
+        },
+        {
+          "name": "AnExistingFileWithoutTheAiShortcutIsReportedBeforeSetupAsksAnything",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1359
+        },
+        {
+          "name": "TheConfiguredAiShortcutReachesTheShell",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1392
+        },
+        {
+          "name": "TheLocalProviderStartsWithoutAKeyOrSetup",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1407
+        },
+        {
+          "name": "WithoutATerminalTheMissingSettingsAreListedAsBefore",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1428
+        },
+        {
+          "name": "SetupThatDoesNotCompleteNeverStartsTheShell",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1447
+        },
+        {
+          "name": "OnATerminalSetupRunsAndTheShellStarts",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1606
+        },
+        {
+          "name": "WithoutATerminalSetupCannotRun",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben\/tests\/setup_test.cpp",
+          "line": 1654
+        }
+      ]
+    }
+  ]
+}
