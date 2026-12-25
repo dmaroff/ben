@@ -1,0 +1,17 @@
+{
+  "tests": 1,
+  "name": "AllTests",
+  "testsuites": [
+    {
+      "name": "Enums",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "StoredNamesAreFixed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-models\/tests\/enums_test.cpp",
+          "line": 26
+        }
+      ]
+    }
+  ]
+}

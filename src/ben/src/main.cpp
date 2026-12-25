@@ -3,6 +3,7 @@
 
 #include <csignal>
 #include <cstdlib>
+#include <expected>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -49,6 +50,13 @@ int main(int argc, char** argv)
         if (ben::app::inside_ben_session(marker != nullptr ? std::optional<std::string_view>(marker) : std::nullopt))
         {
             std::cerr << "ben: " << ben::app::kNestedSession << '\n';
+            return ben::app::kExitError;
+        }
+        // Before the settings, the credential store and setup, so a bash Ben cannot use is
+        // reported before anything is asked for or read (PLAT-3).
+        if (std::expected<void, std::string> bash = ben::shell::check_bash(); !bash)
+        {
+            std::cerr << "ben: " << bash.error() << '\n';
             return ben::app::kExitError;
         }
         // Checked before anything else, so bash never starts without them (CFG-1). Missing

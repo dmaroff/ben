@@ -8,6 +8,9 @@
 
 #include <pwd.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/param.h>
+#endif
 
 #include <array>
 #include <climits>
@@ -42,9 +45,17 @@ std::string user_name()
     return found->pw_name;
 }
 
+// The longest host name: `HOST_NAME_MAX` on Linux; macOS has only `MAXHOSTNAMELEN`, which
+// counts the terminating null.
+#if defined(HOST_NAME_MAX)
+constexpr std::size_t kHostNameMax = HOST_NAME_MAX;
+#else
+constexpr std::size_t kHostNameMax = MAXHOSTNAMELEN - 1;
+#endif
+
 std::string host_name()
 {
-    std::array<char, HOST_NAME_MAX + 1> buffer{};
+    std::array<char, kHostNameMax + 1> buffer{};
     if (gethostname(buffer.data(), buffer.size() - 1) != 0)
     {
         return {};

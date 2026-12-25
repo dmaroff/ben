@@ -12,9 +12,11 @@ namespace
 using namespace std::chrono;
 using ben::data::timestamp_text;
 
-system_clock::time_point at(sys_days day, nanoseconds offset = {})
+// Nanoseconds, never `system_clock::duration`, which is microseconds on macOS and would
+// round the cases below before they reached `timestamp_text`.
+sys_time<nanoseconds> at(sys_days day, nanoseconds offset = {})
 {
-    return time_point_cast<system_clock::duration>(sys_time<nanoseconds>(day) + offset);
+    return sys_time<nanoseconds>(day) + offset;
 }
 
 constexpr sys_days kDay = year{2026} / December / 9;

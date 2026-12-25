@@ -3,8 +3,9 @@
 //
 // Each of Ben's threads waits in `poll` for its input and for this signal, so the thread
 // that owns it can stop it at any time, even while it waits for input that may never come.
-// The signal is a Linux eventfd: raising it makes the descriptor readable, and it stays
-// readable, so every later wait returns at once.
+// The signal is a Linux eventfd, or on macOS, which has none, a pipe: raising it makes the
+// descriptor readable, and it stays readable, so every later wait returns at once. Nothing
+// ever reads from it.
 
 #pragma once
 
@@ -34,11 +35,14 @@ public:
     }
 
 private:
-    explicit StopSignal(FileDescriptor descriptor) : descriptor_(std::move(descriptor))
+    StopSignal(FileDescriptor descriptor, FileDescriptor raise_end)
+        : descriptor_(std::move(descriptor)), raise_end_(std::move(raise_end))
     {
     }
 
     FileDescriptor descriptor_;
+    // The pipe's write end on macOS. None on Linux, where `raise` writes to `descriptor_`.
+    FileDescriptor raise_end_;
 };
 
 } // namespace ben::shell

@@ -398,10 +398,14 @@ bool wait_on_screen(const Pipe& screen, std::string& shown, std::string_view tex
     return true;
 }
 
-// A screen pipe with room for everything a test draws, so the core rarely waits on it.
-void enlarge(const Pipe& pipe)
+// A screen pipe with room for everything a test draws, so the core rarely waits on it. macOS
+// has no way to set a pipe's size; its pipes grow as they fill, to 64 KiB. No test relies on
+// the size: the core waits for room, and the tests keep reading.
+void enlarge([[maybe_unused]] const Pipe& pipe)
 {
+#if defined(F_SETPIPE_SZ)
     ::fcntl(pipe.write_end.get(), F_SETPIPE_SZ, 1024 * 1024);
+#endif
 }
 
 // One request as AI History recorded it.
@@ -7948,9 +7952,17 @@ TEST(ReviewEditor, ControlCharactersAreRemovedAndSaidSoNotRemovedSilently)
 
 TEST(ReviewEditor, TheFileIsPrivateAndEverythingTheEditorLeftIsRemoved)
 {
-    ReviewStep review{"stat -c %a \"$1\" > \"$d/file-mode\"\nstat -c %a \"$(dirname \"$1\")\" > \"$d/directory-mode\"\n"
-                      "dirname \"$1\" > \"$d/directory\"\ntouch \"$(dirname \"$1\")/.context.txt.swp\" \"$(dirname "
-                      "\"$1\")/context.txt~\"\n"};
+    // The permission bits in octal: GNU `stat` on Linux, BSD `stat` on macOS.
+#if defined(__APPLE__)
+    const std::string mode = "stat -f %Lp";
+#else
+    const std::string mode = "stat -c %a";
+#endif
+    ReviewStep review{
+        mode + " \"$1\" > \"$d/file-mode\"\n" + mode +
+        " \"$(dirname \"$1\")\" > \"$d/directory-mode\"\n"
+        "dirname \"$1\" > \"$d/directory\"\ntouch \"$(dirname \"$1\")/.context.txt.swp\" \"$(dirname "
+        "\"$1\")/context.txt~\"\n"};
     review.step.ask();
     ASSERT_TRUE(review.review_until("No changes saved"));
     EXPECT_EQ(review.recorded("file-mode"), "600\n");

@@ -60,7 +60,12 @@ TEST(ShellSession, BashHasTheTerminalAsControllingTerminalInItsOwnSession)
 {
     Started bash = start_bash();
     OutputReader reader(bash.session.master());
+#if defined(__APPLE__)
+    // macOS `ps` has no session id; its state shows `s` for a session leader.
+    write_all(bash.session.master(), "[[ \"$(ps -o stat= -p $$)\" == *s* ]] && tty -s && echo session-$((40+2))\n");
+#else
     write_all(bash.session.master(), "[ \"$(ps -o sid= -p $$)\" -eq $$ ] && tty -s && echo session-$((40+2))\n");
+#endif
     EXPECT_TRUE(reader.wait_for("session-42")) << reader.output();
     // Job control needs a controlling terminal: bash would warn without one.
     EXPECT_EQ(reader.output().find("no job control"), std::string::npos) << reader.output();
@@ -72,6 +77,18 @@ TEST(ShellSession, BashGetsOnlyTheTerminalAndDefaultSignals)
     ::signal(SIGPIPE, SIG_IGN);
     Started bash = start_bash();
     OutputReader reader(bash.session.master());
+#if defined(__APPLE__)
+    // macOS has no /proc: `lsof` lists bash's descriptors, and its `ps` cannot show ignored
+    // signals, so a subshell sends itself SIGPIPE. A signal ignored when bash started stays
+    // ignored in its subshells, which would then live on to print `pipe-ignored-2`.
+    write_all(
+        bash.session.master(), "/usr/sbin/lsof -a -p $$ -d 0-65535 -Ff | sed -n 's/^f//p' | tr '\\n' ' '; echo; "
+                               "( kill -PIPE $BASHPID; echo pipe-ignored-$((1+1)) ); echo done-$((40+2))\n");
+    ASSERT_TRUE(reader.wait_for("done-42")) << reader.output();
+    // Descriptors 0, 1, 2, and 255, bash's own copy of the terminal.
+    EXPECT_NE(reader.output().find("0 1 2 255 \r\n"), std::string::npos) << reader.output();
+    EXPECT_EQ(reader.output().find("pipe-ignored-2"), std::string::npos) << reader.output();
+#else
     write_all(
         bash.session.master(),
         "ls /proc/$$/fd | tr '\\n' ' '; echo; grep -E '^Sig(Ign|Blk)' /proc/$$/status; echo done-$((40+2))\n");
@@ -84,6 +101,7 @@ TEST(ShellSession, BashGetsOnlyTheTerminalAndDefaultSignals)
     ASSERT_NE(ignored, std::string::npos);
     const unsigned long mask = std::stoul(reader.output().substr(ignored + 8, 16), nullptr, 16);
     EXPECT_EQ(mask & (1UL << (SIGPIPE - 1)), 0UL) << reader.output();
+#endif
     ::signal(SIGPIPE, SIG_DFL);
 }
 

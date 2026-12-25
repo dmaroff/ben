@@ -7,7 +7,11 @@
 #include <gtest/gtest.h>
 
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include <util.h>
+#else
 #include <pty.h>
+#endif
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -52,6 +56,18 @@ ChatSettings settings()
 // Ben, started with `run` in a child process on a PTY. The test holds the PTY's master, as
 // the terminal emulator, and a copy of its other side, to check the terminal's settings.
 // The provider is the local stand-in, so nothing is ever sent.
+// The local flags a restore puts back. On macOS the kernel sets `PENDIN`, a state flag ("retype
+// pending input"), whenever a terminal goes back to canonical mode, whatever was saved; every
+// other flag must be as it was.
+tcflag_t local_flags(const termios& settings)
+{
+#if defined(__APPLE__)
+    return settings.c_lflag & ~static_cast<tcflag_t>(PENDIN);
+#else
+    return settings.c_lflag;
+#endif
+}
+
 class RunningBen
 {
 public:
@@ -149,13 +165,21 @@ public:
     // Whether the terminal's settings are as they were before Ben started.
     [[nodiscard]] bool terminal_restored() const
     {
+        // On macOS the kernel revokes the terminal's slave side when Ben, its session leader,
+        // exits, so this copy of it no longer answers; the master side reports the same
+        // settings.
+#if defined(__APPLE__)
+        const int terminal = master_.get();
+#else
+        const int terminal = slave_.get();
+#endif
         termios now{};
-        if (::tcgetattr(slave_.get(), &now) != 0)
+        if (::tcgetattr(terminal, &now) != 0)
         {
             return false;
         }
         return now.c_iflag == original_.c_iflag && now.c_oflag == original_.c_oflag &&
-               now.c_lflag == original_.c_lflag && now.c_cflag == original_.c_cflag;
+               local_flags(now) == local_flags(original_) && now.c_cflag == original_.c_cflag;
     }
 
     // Whether Ben left anything in its temporary directory, such as a session directory.

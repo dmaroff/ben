@@ -1,0 +1,4796 @@
+{
+  "tests": 832,
+  "name": "AllTests",
+  "testsuites": [
+    {
+      "name": "ChatSettings",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "HoldsWhatItWasGiven",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/chat_settings_test.cpp",
+          "line": 39
+        },
+        {
+          "name": "ThePrintedFormHidesTheKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/chat_settings_test.cpp",
+          "line": 48
+        }
+      ]
+    },
+    {
+      "name": "AiShortcuts",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "AreTheMeasuredKeysWithCtrlRightBracketFirstAndTheDefault",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/chat_settings_test.cpp",
+          "line": 63
+        },
+        {
+          "name": "NamesAreReadWithoutRegardToCaseOrSpacesAroundThePlus",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/chat_settings_test.cpp",
+          "line": 91
+        },
+        {
+          "name": "BashsBindingIsTheSameKeyAsTheBytesBenRecognizes",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/chat_settings_test.cpp",
+          "line": 134
+        },
+        {
+          "name": "NoShortcutSendsAByteThatCouldSubmitTheLineOrSignalAProgram",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/chat_settings_test.cpp",
+          "line": 142
+        },
+        {
+          "name": "NoShortcutIsOrOverlapsAnotherOrOneOfBensOwnKeys",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/chat_settings_test.cpp",
+          "line": 155
+        }
+      ]
+    },
+    {
+      "name": "ContextTerms",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "AreLowerCasedWithoutStopWordsShortWordsOrRepeats",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 47
+        },
+        {
+          "name": "ASentencesDotsAndAnOptionsDashesAreNotPartOfTheWord",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 57
+        },
+        {
+          "name": "APathAlsoNamesItsLastComponent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 64
+        },
+        {
+          "name": "WordsInOtherScriptsAreKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 73
+        }
+      ]
+    },
+    {
+      "name": "RankExecutions",
+      "tests": 16,
+      "testsuite": [
+        {
+          "name": "ACommandMatchOutranksAnOutputMatch",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 80
+        },
+        {
+          "name": "MatchingIsCaseInsensitiveOnAsciiAndExactOtherwise",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 91
+        },
+        {
+          "name": "AnIdentifierLikeTermScoresDouble",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 98
+        },
+        {
+          "name": "EachTermCountsOncePerPlace",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 108
+        },
+        {
+          "name": "OnlyTheEndOfALongOutputIsSearched",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 117
+        },
+        {
+          "name": "AFailureGainsOnlyWhenItAlreadyMatched",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 126
+        },
+        {
+          "name": "AnUnknownExitStatusIsNotAFailure",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 142
+        },
+        {
+          "name": "EqualScoresPutTheNewestFirst",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 152
+        },
+        {
+          "name": "TheNeighboursOfTheBestFollowTheRelatedOnes",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 162
+        },
+        {
+          "name": "NeighboursAtTheEndsAndAlreadyRelatedOnesAreNotRepeated",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 175
+        },
+        {
+          "name": "OnlyTheFiveBestRelatedOnesGetNeighbours",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 188
+        },
+        {
+          "name": "WithoutRelevanceEveryExecutionFollowsNewestFirst",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 219
+        },
+        {
+          "name": "NoExecutionsGiveNoCandidates",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 235
+        },
+        {
+          "name": "TheSameInputAlwaysGivesTheSameRanking",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 242
+        },
+        {
+          "name": "TheUsersHostAndNamesAreNotPartOfWhatIsRanked",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 259
+        },
+        {
+          "name": "TheOutputOfAWithheldCommandDoesNotSteerTheChoice",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/context_selection_test.cpp",
+          "line": 266
+        }
+      ]
+    },
+    {
+      "name": "PreparedContext",
+      "tests": 22,
+      "testsuite": [
+        {
+          "name": "NothingToSendIsAnEmptyText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 83
+        },
+        {
+          "name": "OneExecutionIsWrittenAsADocument",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 93
+        },
+        {
+          "name": "ExecutionsAreWrittenOldestFirstWhateverTheirRank",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 113
+        },
+        {
+          "name": "TheTextHasNoIntroductionWhetherOrNotAnythingMatched",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 127
+        },
+        {
+          "name": "ExecutionsAreSeparatedByOneBlankLineAndNotNumbered",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 145
+        },
+        {
+          "name": "EachStateOfAnExecutionIsSaidInTheText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 171
+        },
+        {
+          "name": "TheHomeDirectoryIsShownAsATildeOnlyForItsOwnPaths",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 216
+        },
+        {
+          "name": "AMultiLineCommandKeepsItsLines",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 229
+        },
+        {
+          "name": "ControlAndInvisibleCharactersAreRemovedAndCounted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 239
+        },
+        {
+          "name": "InvalidUtf8BecomesAReplacementCharacter",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 255
+        },
+        {
+          "name": "CleaningText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 263
+        },
+        {
+          "name": "SecretsInCommandsAndOutputAreReplacedAndSaid",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 275
+        },
+        {
+          "name": "TheOutputOfACommandThatPrintsSecretsIsWithheldWhole",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 288
+        },
+        {
+          "name": "ACommandThatPrintsNothingIsNotSaidToWithholdAnything",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 305
+        },
+        {
+          "name": "ASecretIsRedactedBeforeTheOutputIsCutNotAfter",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 313
+        },
+        {
+          "name": "ALongOutputKeepsItsStartAndMostOfItsEndWithAnOmissionNote",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 334
+        },
+        {
+          "name": "TheCutIsAtACharacterBoundary",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 359
+        },
+        {
+          "name": "TheTextNeverExceedsTheLimitAtAnySize",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 372
+        },
+        {
+          "name": "TheMostImportantExecutionsGetTheRoomAndAnOverflowingOneIsSkipped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 408
+        },
+        {
+          "name": "RankingEntriesThatAreOutOfRangeOrRepeatedAreIgnored",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 422
+        },
+        {
+          "name": "TheSameInputGivesTheSameText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 431
+        },
+        {
+          "name": "TheTextHasNothingOfTheUserOrTheHost",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 442
+        }
+      ]
+    },
+    {
+      "name": "PreparedContextPrivacy",
+      "tests": 11,
+      "testsuite": [
+        {
+          "name": "TheCommandTextIsRedactedAsWellAsTheOutput",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 460
+        },
+        {
+          "name": "ADirectoryNameIsOneLineAndRedactedToo",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 476
+        },
+        {
+          "name": "NothingInTheOutputCanBeWrittenAtTheStartOfALineAsALabelOrANote",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 497
+        },
+        {
+          "name": "InvisibleCharactersCannotSplitASecretFromTheScan",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 522
+        },
+        {
+          "name": "InvalidUtf8InsideAValueDoesNotLetItThrough",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 539
+        },
+        {
+          "name": "ASecretIsHiddenWhereverTheSizeLimitFallsAndTheOutputIsCut",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 551
+        },
+        {
+          "name": "WhatIsLeftOfATokenAtTheStoredCutIsHidden",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 583
+        },
+        {
+          "name": "AnExecutionThatDoesNotFitIsNeverScannedIntoTheText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 593
+        },
+        {
+          "name": "AWithheldExecutionStaysWithheldHoweverItIsChosen",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 612
+        },
+        {
+          "name": "WhatItWouldSendIsNeverFoundSensitiveAgainOnAnyMixture",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 646
+        },
+        {
+          "name": "ManyHugeCommandsAreSkippedWithoutBeingScanned",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prepared_context_test.cpp",
+          "line": 706
+        }
+      ]
+    },
+    {
+      "name": "ChooseEditor",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "ConfiguredComesFirstThenVisualThenEditorThenNanoThenVi",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 96
+        },
+        {
+          "name": "TheReviewEditorSettingTakesPrecedenceOverEveryOtherEditor",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 110
+        },
+        {
+          "name": "ABlankSettingIsNoSettingAndTheEnvironmentIsUsed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 129
+        },
+        {
+          "name": "ANanoThatCannotBeRunIsNotChosen",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 136
+        }
+      ]
+    },
+    {
+      "name": "EditText",
+      "tests": 23,
+      "testsuite": [
+        {
+          "name": "TheEditorIsRunWithItsArgumentsAndTheFileLast",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 143
+        },
+        {
+          "name": "TheFileIsPrivateInADirectoryOfItsOwnAndHoldsTheText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 157
+        },
+        {
+          "name": "WhatTheEditorSavesIsWhatComesBack",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 179
+        },
+        {
+          "name": "AnEditorThatReplacesTheFileInsteadOfWritingIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 188
+        },
+        {
+          "name": "EverythingIsRemovedAfterwardsSwapAndBackupFilesToo",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 200
+        },
+        {
+          "name": "ACommandThatFailsLeavesNothingBehindAndIsNotTakenAsSaved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 211
+        },
+        {
+          "name": "AMissingEditorIsSaidSoAndLeavesNothingBehind",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 231
+        },
+        {
+          "name": "AConfiguredEditorThatIsMissingIsReportedByNameAndNoTextIsReturned",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 240
+        },
+        {
+          "name": "AConfiguredEditorThatFailsIsReportedByNameAndItsTextIsNotTaken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 252
+        },
+        {
+          "name": "AConfiguredEditorThatCannotBeExecutedIsReportedByName",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 264
+        },
+        {
+          "name": "AConfiguredEditorWithArgumentsAndQuotingRunsAndItsFileIsHandedOverSecurely",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 275
+        },
+        {
+          "name": "TheEditorIsStartedDirectlyAndNoShellEvaluatesTheCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 323
+        },
+        {
+          "name": "ACommandWithAnUnclosedQuoteIsReportedAndNothingRuns",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 350
+        },
+        {
+          "name": "AConfiguredEditorEndedBySignalIsReportedByName",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 364
+        },
+        {
+          "name": "AConfiguredEditorsFailuresAllFitTheShelfsNoticeAndEndWithNotUsed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 379
+        },
+        {
+          "name": "AnEditorThatIsNotConfiguredIsNamedPlainly",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 395
+        },
+        {
+          "name": "AnEditorEndedBySignalIsNotTakenAsSaved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 403
+        },
+        {
+          "name": "ATextOverTheLimitIsRefusedWhateverTheEditorDid",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 416
+        },
+        {
+          "name": "ALinkInThePlaceOfTheFileIsNotFollowed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 431
+        },
+        {
+          "name": "TheEditorIsGivenTheTerminalsInputAndOutput",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 440
+        },
+        {
+          "name": "DescriptorsOfBensOwnAreNotInheritedByTheEditor",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 468
+        },
+        {
+          "name": "ARunningEditorIsEndedWhenTheShellIsGone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 492
+        },
+        {
+          "name": "WithoutAnEditorOrADirectoryNothingRuns",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 516
+        }
+      ]
+    },
+    {
+      "name": "SplitEditorCommand",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "SplitsOnBlanksAndHonoursQuotesAndBackslashes",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 290
+        },
+        {
+          "name": "NothingIsExpandedOrInterpreted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 304
+        },
+        {
+          "name": "RefusesWhatCannotBeSplit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 315
+        }
+      ]
+    },
+    {
+      "name": "EditorTerminal",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "TheEditorIsInFrontOfTheTerminalWithItsOriginalSettingsAndBenGetsBothBack",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 651
+        },
+        {
+          "name": "AnEditorThatLeavesTheTerminalChangedDoesNotLeaveItThatWay",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 668
+        },
+        {
+          "name": "AFailingOrInterruptedEditorStillGivesTheTerminalBack",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 678
+        },
+        {
+          "name": "CtrlZStopsTheEditorAndBenContinuesItInFront",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 692
+        },
+        {
+          "name": "AnEditorThatKeepsStoppingItselfIsEnded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 707
+        }
+      ]
+    },
+    {
+      "name": "PrepareEditedText",
+      "tests": 8,
+      "testsuite": [
+        {
+          "name": "TextThatIsAlreadyPreparedComesBackUnchanged",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 720
+        },
+        {
+          "name": "ASecretTheUserTypedIsReplacedByItsMarkerAndCounted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 731
+        },
+        {
+          "name": "ControlAndInvisibleCharactersAreRemovedAndCounted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 742
+        },
+        {
+          "name": "TextThatIsNotStrictlyUtf8IsRefusedNotRepaired",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 758
+        },
+        {
+          "name": "EmptyOrBlankTextAndTextOverTheLimitAreRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 771
+        },
+        {
+          "name": "TextThatGrowsPastTheLimitWhenItsSecretsAreReplacedIsRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 782
+        },
+        {
+          "name": "WhatItReturnsIsAlwaysSomethingTheApprovalAcceptsAsItIs",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 801
+        },
+        {
+          "name": "MarkersAndOmissionsAreKeptAndNothingIsRestored",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/review_editor_test.cpp",
+          "line": 820
+        }
+      ]
+    },
+    {
+      "name": "SensitiveData",
+      "tests": 27,
+      "testsuite": [
+        {
+          "name": "APrivateKeyBlockIsReplacedWhole",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 32
+        },
+        {
+          "name": "AnUnfinishedPrivateKeyIsReplacedToTheEndOfTheText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 46
+        },
+        {
+          "name": "CertificatesAndPublicKeysAreNotPrivateKeys",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 51
+        },
+        {
+          "name": "ABeginLineThatIsNotATitleIsNotAKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 59
+        },
+        {
+          "name": "TokensOfKnownShapesAreReplaced",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 68
+        },
+        {
+          "name": "AShapeThatIsTooShortOrInsideAWordIsNotAToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 98
+        },
+        {
+          "name": "HashesAndIdentifiersAreNotSecrets",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 108
+        },
+        {
+          "name": "AuthorizationValuesAreReplacedAndTheHeaderKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 121
+        },
+        {
+          "name": "AnAuthorizationHeaderAndATokenInItCountOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 132
+        },
+        {
+          "name": "ShortOrAbsentAuthorizationValuesAreLeftAlone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 139
+        },
+        {
+          "name": "ThePasswordInAUrlIsReplaced",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 150
+        },
+        {
+          "name": "AUrlWithoutAPasswordIsLeftAlone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 159
+        },
+        {
+          "name": "TheUserFlagsPasswordIsReplaced",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 169
+        },
+        {
+          "name": "OtherUsesOfDashUAreLeftAlone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 180
+        },
+        {
+          "name": "AssignmentsWhoseNameSaysSecretAreReplaced",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 192
+        },
+        {
+          "name": "ACommandLineFlagWithASeparateValueIsReplaced",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 211
+        },
+        {
+          "name": "AQueryParameterEndsAtTheNextOne",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 221
+        },
+        {
+          "name": "ValuesThatAreNoSecretsAreLeftAlone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 226
+        },
+        {
+          "name": "AColonValueMustLookLikeASecret",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 259
+        },
+        {
+          "name": "SeveralValuesAndTheTextAroundThemArePreserved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 273
+        },
+        {
+          "name": "ANameInsideAnotherWordOrAPathIsNotAnAssignment",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 284
+        },
+        {
+          "name": "RedactingTwiceChangesNothingMore",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 296
+        },
+        {
+          "name": "CountingChangesNothingAndAgreesWithRedacting",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 311
+        },
+        {
+          "name": "NothingToFindLeavesTheTextUnchanged",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 322
+        },
+        {
+          "name": "InvalidUtf8AndOddBytesDoNotConfuseIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 333
+        },
+        {
+          "name": "LargeAndAdversarialTextIsLinear",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 341
+        },
+        {
+          "name": "AMegabyteOfMixedOutputIsRedactedInReasonableTime",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 362
+        }
+      ]
+    },
+    {
+      "name": "WithholdsOutput",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "CommandsThatReadKnownSecretStoresAreNamed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 378
+        },
+        {
+          "name": "CommandsThatPrintTheEnvironmentOrAskForSecretsAreNamed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 391
+        },
+        {
+          "name": "OrdinaryCommandsAreNot",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 428
+        },
+        {
+          "name": "EverySegmentOfACompoundCommandIsChecked",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 456
+        }
+      ]
+    },
+    {
+      "name": "SensitiveDataReview",
+      "tests": 15,
+      "testsuite": [
+        {
+          "name": "AnAuthorizationSchemeOfAnyNameStillHidesItsCredential",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 467
+        },
+        {
+          "name": "CredentialsInUrlsInAnyEncodingAreHidden",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 485
+        },
+        {
+          "name": "QuotingAndEscapingDoNotSplitAValue",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 505
+        },
+        {
+          "name": "AReferenceToAVariableIsNoSecretButAnOddValueIs",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 516
+        },
+        {
+          "name": "OnlyBensWholeMarkerCountsAsAlreadyRedacted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 528
+        },
+        {
+          "name": "PasswordsGivenToProgramsByAFlagAreHidden",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 538
+        },
+        {
+          "name": "AValueSetByPositionalArgumentsIsHidden",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 558
+        },
+        {
+          "name": "NamesThatAreOnlyLookAlikesAreLeftAlone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 569
+        },
+        {
+          "name": "TheBodyOfAKeyWithoutItsHeaderIsHidden",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 579
+        },
+        {
+          "name": "AKeyThatIsCutOffIsHiddenToTheCut",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 601
+        },
+        {
+          "name": "WhatIsLeftOfATokenAtACutIsStillHidden",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 608
+        },
+        {
+          "name": "MoreTokenShapesAreKnown",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 621
+        },
+        {
+          "name": "SpansThatOverlapAreOneRedaction",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 641
+        },
+        {
+          "name": "NoMixtureOfSecretsLeaksOrChangesOnASecondPass",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 652
+        },
+        {
+          "name": "NewScannersStayLinearOnAdversarialText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 706
+        }
+      ]
+    },
+    {
+      "name": "WithholdsOutputReview",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "ARunnerAroundTheCommandDoesNotHideIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 735
+        },
+        {
+          "name": "PrintingASecretVariableIsAnAccessToTheSecret",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 768
+        },
+        {
+          "name": "QuotingRedirectsAndGlobsDoNotHideAFile",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 783
+        },
+        {
+          "name": "FilesThatHoldNoSecretAreNot",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 815
+        },
+        {
+          "name": "MoreSecretToolsAreKnown",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/sensitive_data_test.cpp",
+          "line": 827
+        }
+      ]
+    },
+    {
+      "name": "CommandLine",
+      "tests": 21,
+      "testsuite": [
+        {
+          "name": "AcceptsAPlainCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 85
+        },
+        {
+          "name": "AcceptsCompoundCommands",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 90
+        },
+        {
+          "name": "AcceptsQuotingAndSubstitution",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 96
+        },
+        {
+          "name": "KeepsTheTextExactlyAsGiven",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 101
+        },
+        {
+          "name": "AcceptsInternationalText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 107
+        },
+        {
+          "name": "AcceptsUnicodeSpacesInsideACommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 130
+        },
+        {
+          "name": "AcceptsTheNeighboursOfProhibitedRanges",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 136
+        },
+        {
+          "name": "RejectsEmptyText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 147
+        },
+        {
+          "name": "RejectsWhitespaceOnlyText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 152
+        },
+        {
+          "name": "WhitespaceMadeOfControlCharactersIsReportedAsProhibited",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 161
+        },
+        {
+          "name": "RejectsEveryProhibitedRangeAtItsBoundaries",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 168
+        },
+        {
+          "name": "RejectsATrailingNewlineInsteadOfRemovingIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 180
+        },
+        {
+          "name": "RejectsTerminalEscapeSequences",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 185
+        },
+        {
+          "name": "RejectsTextReorderedByBidirectionalOverrides",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 190
+        },
+        {
+          "name": "ReportsTheFirstProhibitedCharacterByByteOffset",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 197
+        },
+        {
+          "name": "AcceptsTextAtTheByteLimit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 205
+        },
+        {
+          "name": "RejectsTextOneByteOverTheLimit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 210
+        },
+        {
+          "name": "CountsTheLimitInBytesNotCharacters",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 217
+        },
+        {
+          "name": "ErrorMessagesNameTheRule",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 230
+        },
+        {
+          "name": "RejectsInvalidUtf8AtItsFirstByte",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 244
+        },
+        {
+          "name": "ReportsWhicheverComesFirstOfAProhibitedCharacterAndInvalidUtf8",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/command_line_test.cpp",
+          "line": 262
+        }
+      ]
+    },
+    {
+      "name": "BashVersion",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "TheMinimumIsBash44",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_version_test.cpp",
+          "line": 20
+        },
+        {
+          "name": "StartupErrorsNameTheProblemAndTheMinimum",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_version_test.cpp",
+          "line": 41
+        },
+        {
+          "name": "ReportsProgramsThatCannotRunOrDoNotAnswer",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_version_test.cpp",
+          "line": 66
+        },
+        {
+          "name": "RunsBashWithoutBashEnvAndWithoutAStartupFile",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_version_test.cpp",
+          "line": 91
+        }
+      ]
+    },
+    {
+      "name": "MessageFilter",
+      "tests": 19,
+      "testsuite": [
+        {
+          "name": "OrdinaryTextPassesThrough",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 76
+        },
+        {
+          "name": "AnsiSequencesPassThrough",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 81
+        },
+        {
+          "name": "OtherOscSequencesPassThrough",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 87
+        },
+        {
+          "name": "MessageTerminatedByBelIsRemoved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 95
+        },
+        {
+          "name": "MessageTerminatedByStIsRemoved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 103
+        },
+        {
+          "name": "SeveralMessagesInOneChunkAreAllRemoved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 108
+        },
+        {
+          "name": "EachMessageKeepsItsPlaceInTheOutputHoweverTheOutputIsSplit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 119
+        },
+        {
+          "name": "MultibyteUtf8SplitAcrossChunksIsPreserved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 130
+        },
+        {
+          "name": "Utf8AroundAMessageIsPreserved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 137
+        },
+        {
+          "name": "MessageWithNonPrintableBytePassesThrough",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 143
+        },
+        {
+          "name": "MessageWithNonAsciiPassesThrough",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 150
+        },
+        {
+          "name": "MessageInterruptedByAnotherEscapePassesThrough",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 156
+        },
+        {
+          "name": "PrefixMismatchPassesThrough",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 162
+        },
+        {
+          "name": "EscapeRestartsASequence",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 168
+        },
+        {
+          "name": "MessageAtMaximumLengthIsRemoved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 173
+        },
+        {
+          "name": "OverlongMessagePassesThroughUnchanged",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 182
+        },
+        {
+          "name": "IncompleteMessageAtEndOfStreamPassesThrough",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 191
+        },
+        {
+          "name": "LoneEscapeAtEndOfStreamPassesThrough",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 196
+        },
+        {
+          "name": "NulBytesPassThrough",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/filter_test.cpp",
+          "line": 203
+        }
+      ]
+    },
+    {
+      "name": "OutputSanitizer",
+      "tests": 7,
+      "testsuite": [
+        {
+          "name": "PlainTextNewlinesAndTabsAreKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 52
+        },
+        {
+          "name": "EveryKindOfEscapeSequenceIsRemoved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 59
+        },
+        {
+          "name": "AnUnfinishedSequenceAtTheEndIsDropped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 87
+        },
+        {
+          "name": "CarriageReturnAndBackspaceApplyWithinTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 93
+        },
+        {
+          "name": "TextThatIsNotUtf8BecomesReplacementCharacters",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 106
+        },
+        {
+          "name": "NothingWrittenToTheAlternateScreenIsKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 123
+        },
+        {
+          "name": "AVeryLongLineIsKeptInPiecesSoMemoryStaysBounded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 142
+        }
+      ]
+    },
+    {
+      "name": "TokenRedactor",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "ATokenIsReplacedHoweverTheReadsSplitIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 166
+        },
+        {
+          "name": "UppercaseRepeatedAndOverlappingStartsAreHandled",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 185
+        }
+      ]
+    },
+    {
+      "name": "BoundedText",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "TextWithinTheLimitIsKeptWhole",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 201
+        },
+        {
+          "name": "OverTheLimitTheFirstQuarterAndTheLastThreeQuartersAreKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 211
+        },
+        {
+          "name": "WithoutALineBoundaryNearbyTheCutsKeepWholeCharacters",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 251
+        }
+      ]
+    },
+    {
+      "name": "CapturedOutput",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "TheStoredTextHasNoTokenHoweverItWasSplitOrPiecedTogether",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 273
+        },
+        {
+          "name": "TheOriginalSizeCountsEveryByteAndTheLimitAppliesWhileCapturing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/output_capture_test.cpp",
+          "line": 301
+        }
+      ]
+    },
+    {
+      "name": "ExecutionCapture",
+      "tests": 11,
+      "testsuite": [
+        {
+          "name": "ALineBashAddsToItsHistoryIsRecordedWithItsOutputAndStatus",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/execution_capture_test.cpp",
+          "line": 67
+        },
+        {
+          "name": "TheCommandIsTheHistoryEntryNotTheTypedLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/execution_capture_test.cpp",
+          "line": 94
+        },
+        {
+          "name": "LinesBashLeavesOutOfItsHistoryLeaveNoTrace",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/execution_capture_test.cpp",
+          "line": 126
+        },
+        {
+          "name": "ARepeatBashFoldsIsRecordedOnlyWhenItIsCertain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/execution_capture_test.cpp",
+          "line": 155
+        },
+        {
+          "name": "WithoutAReliableBaselineTheExecutionIsOmitted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/execution_capture_test.cpp",
+          "line": 210
+        },
+        {
+          "name": "TheStatusIsUnknownUnlessTheNextPromptReportsItReliably",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/execution_capture_test.cpp",
+          "line": 257
+        },
+        {
+          "name": "PastedLinesAreEachRecordedAndAllButTheLastHaveNoStatus",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/execution_capture_test.cpp",
+          "line": 283
+        },
+        {
+          "name": "OutputIsCertainOnlyWithoutJobsOrHooksThatCouldHaveWrittenIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/execution_capture_test.cpp",
+          "line": 309
+        },
+        {
+          "name": "AnExecutionStillOpenWhenBashEndsIsUnattributable",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/execution_capture_test.cpp",
+          "line": 331
+        },
+        {
+          "name": "OutputBetweenExecutionsAndOfOmittedOnesIsNeverKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/execution_capture_test.cpp",
+          "line": 343
+        },
+        {
+          "name": "FullScreenOutputIsMarkedAndNotKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/execution_capture_test.cpp",
+          "line": 359
+        }
+      ]
+    },
+    {
+      "name": "FileDescriptor",
+      "tests": 6,
+      "testsuite": [
+        {
+          "name": "DefaultOwnsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/file_descriptor_test.cpp",
+          "line": 30
+        },
+        {
+          "name": "ClosesWhenDestroyed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/file_descriptor_test.cpp",
+          "line": 37
+        },
+        {
+          "name": "ResetClosesOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/file_descriptor_test.cpp",
+          "line": 48
+        },
+        {
+          "name": "MoveConstructionTransfersOwnership",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/file_descriptor_test.cpp",
+          "line": 63
+        },
+        {
+          "name": "MoveAssignmentClosesTheOldDescriptorAndTakesTheNew",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/file_descriptor_test.cpp",
+          "line": 75
+        },
+        {
+          "name": "SelfMoveAssignmentKeepsTheDescriptor",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/file_descriptor_test.cpp",
+          "line": 90
+        }
+      ]
+    },
+    {
+      "name": "SessionDir",
+      "tests": 10,
+      "testsuite": [
+        {
+          "name": "DirectoryIsPrivateToTheOwner",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_dir_test.cpp",
+          "line": 42
+        },
+        {
+          "name": "NameHasTheProcessIdAndARandomPart",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_dir_test.cpp",
+          "line": 48
+        },
+        {
+          "name": "PipeIsAFifoReadableOnlyByTheOwner",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_dir_test.cpp",
+          "line": 59
+        },
+        {
+          "name": "PrivateFileIsReadableOnlyByTheOwner",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_dir_test.cpp",
+          "line": 69
+        },
+        {
+          "name": "PrivateFileIsNeverWrittenThroughAnExistingFileOrLink",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_dir_test.cpp",
+          "line": 79
+        },
+        {
+          "name": "AnExistingDirectoryOrLinkIsNeverReused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_dir_test.cpp",
+          "line": 97
+        },
+        {
+          "name": "SessionsGetDifferentDirectories",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_dir_test.cpp",
+          "line": 119
+        },
+        {
+          "name": "DestroyingRemovesTheDirectoryAndPipe",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_dir_test.cpp",
+          "line": 126
+        },
+        {
+          "name": "OnlyTheLastOwnerRemovesTheDirectory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_dir_test.cpp",
+          "line": 139
+        },
+        {
+          "name": "CreatingTheSamePipeTwiceFails",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_dir_test.cpp",
+          "line": 153
+        }
+      ]
+    },
+    {
+      "name": "SessionToken",
+      "tests": 17,
+      "testsuite": [
+        {
+          "name": "Is128BitsAsLowercaseHex",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 40
+        },
+        {
+          "name": "EachSessionGetsADifferentToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 47
+        },
+        {
+          "name": "PrintingHidesTheValue",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 52
+        },
+        {
+          "name": "DeliverWritesAPrivateFileAndReturnsOnlyItsPath",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 61
+        },
+        {
+          "name": "DeliverFailsIfTheFileAlreadyExists",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 76
+        },
+        {
+          "name": "AcceptsTheCorrectTokenAndReturnsTheOtherFields",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 91
+        },
+        {
+          "name": "RejectsAMissingToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 99
+        },
+        {
+          "name": "RejectsAnEmptyToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 107
+        },
+        {
+          "name": "RejectsADifferentToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 112
+        },
+        {
+          "name": "RejectsAShortenedOrExtendedToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 120
+        },
+        {
+          "name": "RejectsATokenInUppercase",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 128
+        },
+        {
+          "name": "RejectsATokenThatIsNotTheFirstField",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 142
+        },
+        {
+          "name": "RejectsATokenWithoutAFieldSeparator",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 148
+        },
+        {
+          "name": "AMovedFromTokenAuthenticatesNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 154
+        },
+        {
+          "name": "RedactReplacesEveryOccurrence",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 164
+        },
+        {
+          "name": "RedactLeavesOtherTextUnchanged",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 173
+        },
+        {
+          "name": "ConstantTimeEqualComparesContentsAndLengths",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/session_token_test.cpp",
+          "line": 178
+        }
+      ]
+    },
+    {
+      "name": "BashLineMessage",
+      "tests": 11,
+      "testsuite": [
+        {
+          "name": "ParsesRequestLineAndCursor",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 25
+        },
+        {
+          "name": "ParsesAnEmptyLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 31
+        },
+        {
+          "name": "CursorIsAByteOffset",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 36
+        },
+        {
+          "name": "RejectsAMissingRequest",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 42
+        },
+        {
+          "name": "RejectsANonNumericRequest",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 47
+        },
+        {
+          "name": "RejectsAMissingCursor",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 52
+        },
+        {
+          "name": "RejectsANonNumericCursor",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 57
+        },
+        {
+          "name": "RejectsOddLengthHex",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 62
+        },
+        {
+          "name": "RejectsNonHexCharacters",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 67
+        },
+        {
+          "name": "RejectsALineThatIsNotUtf8",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 72
+        },
+        {
+          "name": "RejectsNumbersOutOfRangeOrWithASign",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 77
+        }
+      ]
+    },
+    {
+      "name": "ParseDecimal",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "AcceptsDigitsWithAnOptionalPlus",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 85
+        }
+      ]
+    },
+    {
+      "name": "BashVersionMessage",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "GivesTheReportedVersion",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 112
+        },
+        {
+          "name": "RejectsOtherMessagesAndAnEmptyVersion",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 117
+        },
+        {
+          "name": "LeavesCheckingTheValueToTheFingerprint",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 125
+        }
+      ]
+    },
+    {
+      "name": "PlacementMessage",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "ParsesEveryOutcomeAndBothModes",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 150
+        },
+        {
+          "name": "KeepsALineThatIsNotUtf8",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 178
+        },
+        {
+          "name": "RejectsMalformedFields",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 189
+        },
+        {
+          "name": "ALineMessageIsNotAPlacementAndAPlacementIsNotALine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/message_test.cpp",
+          "line": 208
+        }
+      ]
+    },
+    {
+      "name": "ChildCommand",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "InheritsTheEnvironment",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/child_command_test.cpp",
+          "line": 28
+        },
+        {
+          "name": "KeepsTheInheritedShellOrAddsOne",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/child_command_test.cpp",
+          "line": 38
+        },
+        {
+          "name": "StartsInItsDirectoryOrTheHomeDirectory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/child_command_test.cpp",
+          "line": 58
+        },
+        {
+          "name": "FindsTheProgramOnItsOwnPath",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/child_command_test.cpp",
+          "line": 77
+        },
+        {
+          "name": "TakesAPathWithADirectoryAsItIs",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/child_command_test.cpp",
+          "line": 106
+        }
+      ]
+    },
+    {
+      "name": "BashStartup",
+      "tests": 8,
+      "testsuite": [
+        {
+          "name": "WithAnthropicSelectedBashNeverInheritsAnApiKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_startup_test.cpp",
+          "line": 32
+        },
+        {
+          "name": "CommandRunsTheIntegrationScriptWithThePipeAndTokenFile",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_startup_test.cpp",
+          "line": 46
+        },
+        {
+          "name": "TheHintStyleFollowsTheTerminalsColourSupport",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_startup_test.cpp",
+          "line": 79
+        },
+        {
+          "name": "TheNearestOfThe256ColoursIsChosen",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_startup_test.cpp",
+          "line": 99
+        },
+        {
+          "name": "TheHintColourIsPassedAsAStyleAndAnInheritedOneIsReplaced",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_startup_test.cpp",
+          "line": 108
+        },
+        {
+          "name": "TheAiShortcutIsPassedFromTheListAndAnInheritedOneIsReplaced",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_startup_test.cpp",
+          "line": 144
+        },
+        {
+          "name": "BashIsMarkedAsBensShellWithoutChangingBensOwnEnvironment",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_startup_test.cpp",
+          "line": 165
+        },
+        {
+          "name": "TheCompiledScriptIsTheScriptFile",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_startup_test.cpp",
+          "line": 196
+        }
+      ]
+    },
+    {
+      "name": "SeparatorColors",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "FollowsTheTerminalsColorsAndKeepsTheTwoApart",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/bash_startup_test.cpp",
+          "line": 204
+        }
+      ]
+    },
+    {
+      "name": "ShellSession",
+      "tests": 9,
+      "testsuite": [
+        {
+          "name": "BashOutputReachesTheReader",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shell_session_test.cpp",
+          "line": 41
+        },
+        {
+          "name": "ResizeIsReportedByBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shell_session_test.cpp",
+          "line": 50
+        },
+        {
+          "name": "BashHasTheTerminalAsControllingTerminalInItsOwnSession",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shell_session_test.cpp",
+          "line": 59
+        },
+        {
+          "name": "BashGetsOnlyTheTerminalAndDefaultSignals",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shell_session_test.cpp",
+          "line": 74
+        },
+        {
+          "name": "StartsInTheCommandsDirectory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shell_session_test.cpp",
+          "line": 108
+        },
+        {
+          "name": "TerminateStopsBashAndEndsTheOutput",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shell_session_test.cpp",
+          "line": 120
+        },
+        {
+          "name": "TerminateKillsABashThatIgnoresHangups",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shell_session_test.cpp",
+          "line": 139
+        },
+        {
+          "name": "DestroyingCollectsBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shell_session_test.cpp",
+          "line": 149
+        },
+        {
+          "name": "AMissingProgramIsReported",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shell_session_test.cpp",
+          "line": 161
+        }
+      ]
+    },
+    {
+      "name": "RawModeGuard",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "RawModeLastsAsLongAsTheGuard",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/terminal_test.cpp",
+          "line": 60
+        },
+        {
+          "name": "OnlyTheLastOwnerRestores",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/terminal_test.cpp",
+          "line": 78
+        },
+        {
+          "name": "ANonTerminalIsAnError",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/terminal_test.cpp",
+          "line": 92
+        }
+      ]
+    },
+    {
+      "name": "TerminalSize",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "TputDigitsAreReadLikeACount",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/terminal_test.cpp",
+          "line": 106
+        }
+      ]
+    },
+    {
+      "name": "SignalWatcher",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "ShutdownSignalsStopBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/signal_watcher_test.cpp",
+          "line": 35
+        },
+        {
+          "name": "ResizingDoesNotStopBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/signal_watcher_test.cpp",
+          "line": 85
+        },
+        {
+          "name": "AfterTheWatcherIsDestroyedShutdownSignalsAreIgnored",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/signal_watcher_test.cpp",
+          "line": 101
+        },
+        {
+          "name": "DestroyingStopsTheThreadPromptly",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/signal_watcher_test.cpp",
+          "line": 121
+        }
+      ]
+    },
+    {
+      "name": "TerminalReset",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "AFatalSignalWritesTheResetAndStillEndsTheProcess",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/signal_watcher_test.cpp",
+          "line": 57
+        }
+      ]
+    },
+    {
+      "name": "Queue",
+      "tests": 7,
+      "testsuite": [
+        {
+          "name": "KeepsOrder",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_queue_test.cpp",
+          "line": 16
+        },
+        {
+          "name": "APopWithADeadlineTimesOut",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_queue_test.cpp",
+          "line": 28
+        },
+        {
+          "name": "AFullQueueHoldsTheProducerBack",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_queue_test.cpp",
+          "line": 36
+        },
+        {
+          "name": "ClosingReleasesAWaitingProducerAndRefusesMore",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_queue_test.cpp",
+          "line": 55
+        },
+        {
+          "name": "AfterClosingTheQueuedValuesAreStillTaken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_queue_test.cpp",
+          "line": 72
+        },
+        {
+          "name": "ClosingReleasesAWaitingConsumer",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_queue_test.cpp",
+          "line": 84
+        },
+        {
+          "name": "WithoutACapacityPushNeverWaits",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_queue_test.cpp",
+          "line": 100
+        }
+      ]
+    },
+    {
+      "name": "Core",
+      "tests": 7,
+      "testsuite": [
+        {
+          "name": "ForwardsInputDisplaysOutputAndStopsWhenOutputCloses",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 126
+        },
+        {
+          "name": "AGenuineReplyCompletesTheRequestWhileOutputIsDisplayed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 147
+        },
+        {
+          "name": "TheDeadlineIsCheckedWhileOutputKeepsFlowing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 164
+        },
+        {
+          "name": "APendingRequestEndsPromptlyWhenBashExits",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 189
+        },
+        {
+          "name": "AClosedWriterIsAKeyNotSentAndSuspendsRequests",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 201
+        },
+        {
+          "name": "OnlyAuthenticatedPromptMessagesChangeThePromptState",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 228
+        },
+        {
+          "name": "AScreenThatCannotBeWrittenEndsTheLoopWithAnError",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 252
+        }
+      ]
+    },
+    {
+      "name": "EventLoop",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "OutputReaderSendsBytesHeldByTheFilterBeforeClosing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 267
+        },
+        {
+          "name": "TheKeyboardReaderSendsKeysAndStopsWhenAsked",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 296
+        },
+        {
+          "name": "ClosingTheQueueReleasesAReaderWaitingOnAFullQueue",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 314
+        },
+        {
+          "name": "TheWriterStopsEvenWhileBashReadsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 332
+        }
+      ]
+    },
+    {
+      "name": "DialogCore",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "OutputWhileTheDialogIsShownIsDisplayedWhenItClosesOrWhenThereIsTooMuch",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 748
+        }
+      ]
+    },
+    {
+      "name": "ToastCore",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "ChoosingAModelShowsAToastBelowThePromptThatFadesThenGoesByItself",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 787
+        },
+        {
+          "name": "KeysTypedRightAfterTheChoiceReachBashAndTheirEchoRemovesTheToastFirst",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 813
+        },
+        {
+          "name": "NoToastWhenTheChoiceIsCancelledOrCannotBeSaved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 839
+        },
+        {
+          "name": "NoToastUnlessTheRowBelowTheCursorIsFree",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 869
+        },
+        {
+          "name": "TheToastGoesBeforeTheAlternateScreenAndWhenTheSessionEnds",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 902
+        }
+      ]
+    },
+    {
+      "name": "CoreFingerprint",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "TheBashVersionIsUnknownUntilBashReportsIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 953
+        },
+        {
+          "name": "AReportWithoutTheSessionTokenIsIgnored",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 970
+        },
+        {
+          "name": "OnlyTheFirstReportCounts",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 984
+        },
+        {
+          "name": "AnInvalidFirstReportLeavesTheVersionUnknownForGood",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 999
+        },
+        {
+          "name": "AnEmptyReportIsNotAReport",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1023
+        }
+      ]
+    },
+    {
+      "name": "AskCore",
+      "tests": 44,
+      "testsuite": [
+        {
+          "name": "TheConfirmedLineIsSentUnchangedWithTheFingerprintAndTheShortcutNeverReachesBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1474
+        },
+        {
+          "name": "KeysTypedWhileTheRequestIsPendingAreDiscardedEnterIncluded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1503
+        },
+        {
+          "name": "ALineThatCannotBeSentRingsTheBellAndSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1531
+        },
+        {
+          "name": "NothingToPlaceRingsTheBellAndTheLineStays",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1554
+        },
+        {
+          "name": "AConflictIsRecordedAndTheShortcutThenReachesBashUnchanged",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1602
+        },
+        {
+          "name": "EachSupportedShortcutIsTheShortcutOnlyWhenConfigured",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1616
+        },
+        {
+          "name": "ARequestAndItsSuggestionsAreRecordedInAiHistory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1656
+        },
+        {
+          "name": "FailedAndUnableRequestsAreRecorded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1680
+        },
+        {
+          "name": "ACancelledRequestIsRecordedAndARefusedLineIsNot",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1730
+        },
+        {
+          "name": "EachRequestIsClassifiedFirstWithOnlyTheLineAndThenAnswered",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1753
+        },
+        {
+          "name": "AClassificationFailureKeepsTheLineAndOnlyTheShortcutAsksAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1781
+        },
+        {
+          "name": "EscapeCancelsAClassificationAndItsLateResultIsIgnored",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1821
+        },
+        {
+          "name": "KeysAreDiscardedFromTheClassificationThroughTheAnswer",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1847
+        },
+        {
+          "name": "TheThinkingLineIsShownWhilePendingAndRemovedWhenTheReplyComes",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1870
+        },
+        {
+          "name": "AnErrorOrATimeoutRemovesTheThinkingLineAndRingsTheBell",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1894
+        },
+        {
+          "name": "EscapeCancelsAtOnceStopsTheRequestAndKeysReachBashAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1914
+        },
+        {
+          "name": "ALateReplyAfterCancellingIsIgnored",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1932
+        },
+        {
+          "name": "ANewRequestStartsAtOnceWhileACancelledOneIsStillEnding",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1953
+        },
+        {
+          "name": "RepeatedCancellingLeavesTheShortcutWorkingAndRingsNoBell",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 1980
+        },
+        {
+          "name": "WhicheverOfEscapeAndTheReplyComesFirstDecides",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2007
+        },
+        {
+          "name": "EscapeRacingARealReplyHasOneConsistentOutcome",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2047
+        },
+        {
+          "name": "EscapeWhileBashConfirmsCancelsBeforeAnythingIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2090
+        },
+        {
+          "name": "KeySequencesAndPastesWhilePendingAreDiscardedWithoutCancelling",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2105
+        },
+        {
+          "name": "BashOutputWhilePendingIsShownWithTheThinkingLineBelowIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2128
+        },
+        {
+          "name": "AResizeDrawsTheThinkingLineAgainAtTheNewWidth",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2149
+        },
+        {
+          "name": "UpAndDownAfterAPlacementAreBashsOwn",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2190
+        },
+        {
+          "name": "ABashToggleAsksNothingAndTheKeysHeldMeanwhileFollowIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2205
+        },
+        {
+          "name": "AHeldPasteIsStillAPasteAfterTheToggle",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2233
+        },
+        {
+          "name": "EnterHeldBehindTheShortcutNeverRunsARestoredCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2251
+        },
+        {
+          "name": "EnterInsideAHeldPasteStaysAndOverTheQuestionIsKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2281
+        },
+        {
+          "name": "TheShortcutCancelsAPendingRequestLikeEscape",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2304
+        },
+        {
+          "name": "TheShortcutAgainWhileBashConfirmsCancelsBeforeAnythingIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2322
+        },
+        {
+          "name": "ThePlacedCommandsRedrawIsTypedOutWithReadlinesOwnBytes",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2367
+        },
+        {
+          "name": "TheInsertDelayPacesTheTypingAndZeroShowsTheCommandAtOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2405
+        },
+        {
+          "name": "AResizeShowsTheRestOfASlowlyTypedCommandAtOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2432
+        },
+        {
+          "name": "AKeyEndsTheTypingAtOnceAndEnterIsDiscarded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2453
+        },
+        {
+          "name": "CtrlOWhileTheCommandIsTypedIsDiscardedInEmacsOnly",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2485
+        },
+        {
+          "name": "OutputDuringTheTypingComesAfterTheWholeCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2516
+        },
+        {
+          "name": "ATogglesRedrawAndAnyOtherOutputAppearAtOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2537
+        },
+        {
+          "name": "AWrappedOrLongCommandIsNotTyped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2563
+        },
+        {
+          "name": "ARefusedPlacementRingsTheBellShowsWhyAndKeepsTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2585
+        },
+        {
+          "name": "AnUnconfirmedPlacementIsReportedNotRetriedAndSuspendsPlacements",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2611
+        },
+        {
+          "name": "NothingIsPlacedOnceBashHasLeftThePromptTheRequestCameFrom",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2634
+        },
+        {
+          "name": "AStatusFollowsBashsOutputAtThePromptUntilAKeyIsTyped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2655
+        }
+      ]
+    },
+    {
+      "name": "SuggestionCore",
+      "tests": 11,
+      "testsuite": [
+        {
+          "name": "OneCommandIsPlacedAndNothingCyclesIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2725
+        },
+        {
+          "name": "TheLineBeneathWaitsForTheTypedCommandAndFollowsResizes",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2743
+        },
+        {
+          "name": "CursorMovementKeepsSuggestionModeAndAnyOtherKeyEndsIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2771
+        },
+        {
+          "name": "EnterRemovesTheLineBeneathAndIsForwarded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2810
+        },
+        {
+          "name": "TheToggleSuspendsSuggestionModeAndBringsBackTheCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2828
+        },
+        {
+          "name": "EscapeInEmacsPutsTheQuestionBackThroughBashsToggle",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2851
+        },
+        {
+          "name": "KeysAfterEscapeInEmacsAreDiscardedUntilBashAnswers",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2877
+        },
+        {
+          "name": "AfterEscapeADeclinedLineOrNoAnswerLetsKeysThroughAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2902
+        },
+        {
+          "name": "EscapeInViIsForwardedAndKeepsSuggestionMode",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2941
+        },
+        {
+          "name": "ANewRequestReplacesTheCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2954
+        },
+        {
+          "name": "AReasonForNoCommandWrapsOntoAtMostThreeRows",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 2974
+        }
+      ]
+    },
+    {
+      "name": "RefinementCore",
+      "tests": 7,
+      "testsuite": [
+        {
+          "name": "ACorrectionIsSentWithTheOriginalRequestUnclassifiedAndReplacesTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3024
+        },
+        {
+          "name": "CorrectionsChainFromTheOriginalRequestAndTheOldestAreDropped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3048
+        },
+        {
+          "name": "AHistoryOrClearingKeyEndsOwnershipAndMatchingTextNeverRestoresIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3079
+        },
+        {
+          "name": "MovementAndPastedTextKeepOwnership",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3100
+        },
+        {
+          "name": "AnotherLineOrAnotherPromptIsANewRequest",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3114
+        },
+        {
+          "name": "AFailedUnableOrRejectedRefinementKeepsTheRecordForAnotherTry",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3139
+        },
+        {
+          "name": "ACancelledRefinementKeepsTheRecordForAnotherTry",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3171
+        }
+      ]
+    },
+    {
+      "name": "TroubleshootingCore",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "WithoutTheShelfTheLineIsKeptAndNothingMoreIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3193
+        }
+      ]
+    },
+    {
+      "name": "AskWithBash",
+      "tests": 30,
+      "testsuite": [
+        {
+          "name": "TheShortcutsSendTheLineAndPlaceTheFirstSuggestionInEveryKeymapAndNeverRunIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3506
+        },
+        {
+          "name": "EnterRightAfterTheShortcutIsDiscardedAndRunsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3567
+        },
+        {
+          "name": "TheShortcutAtAContinuationPromptAsksNothingInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3589
+        },
+        {
+          "name": "NoPlaceableCommandSaysWhyAndKeepsTheQuestion",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3630
+        },
+        {
+          "name": "TheShortcutTwiceInOneReadCancelsAndOnceMoreAsks",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3650
+        },
+        {
+          "name": "ALineThatCannotBeSentIsKeptAndNothingIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3671
+        },
+        {
+          "name": "ARunningProgramAndAPasteReceiveTheKeyAsItIs",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3717
+        },
+        {
+          "name": "AUserBindingOfTheKeyOrTheSequenceIsKeptAndReported",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3740
+        },
+        {
+          "name": "TheHandlerIsBoundInEveryKeymapAndTheSettingIsNotPassedOn",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3764
+        },
+        {
+          "name": "AnFKeySplitAcrossReadsReachesBashsOwnBindingAndRunsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3794
+        },
+        {
+          "name": "EscapeCancelsInEveryKeymapKeepsTheLineAndTheShortcutWorksAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3821
+        },
+        {
+          "name": "TheThinkingLineFollowsReadlinesRedrawAfterAResize",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3870
+        },
+        {
+          "name": "TheShortcutTogglesTheQuestionAndTheCommandInEveryKeymapWithoutARequest",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3937
+        },
+        {
+          "name": "EnterRightAfterTheToggleNeverRunsTheRestoredCommandInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3963
+        },
+        {
+          "name": "EscapeThenTheShortcutAndEnterNeverRunTheCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 3992
+        },
+        {
+          "name": "CtrlONeverRunsARestoredOrTypedCommandInEmacs",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4022
+        },
+        {
+          "name": "CursorMovementKeepsTheToggle",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4058
+        },
+        {
+          "name": "AnEditedCommandIsNeverReplacedAndTheShortcutThenAsksAboutIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4079
+        },
+        {
+          "name": "AnEditedQuestionIsANewRequestWhoseReplyReplacesTheSuggestions",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4102
+        },
+        {
+          "name": "UpAndDownAfterAPlacementAreBashsHistory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4133
+        },
+        {
+          "name": "TheShortcutCancelsAPendingRequestInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4157
+        },
+        {
+          "name": "ANewCommandIsTypedOutInEveryKeymapAndNothingRunsMeanwhile",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4210
+        },
+        {
+          "name": "EnterWhileTheCommandIsTypedIsDiscardedAndAnotherKeyEditsTheWholeCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4236
+        },
+        {
+          "name": "TheQuestionNeverEntersTheHistory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4266
+        },
+        {
+          "name": "TheCommandIsPlacedWithItsLineBeneathAndEnterRunsItAloneInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4286
+        },
+        {
+          "name": "ARefinementReplacesTheLineAndTheShortcutThenTogglesTheOriginalRequestInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4311
+        },
+        {
+          "name": "ARemovedCorrectionLeavesTheCommandTogglingAsBefore",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4359
+        },
+        {
+          "name": "ALineFromHistoryIsNeverARefinement",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4383
+        },
+        {
+          "name": "AnEditedCommandEndsSuggestionModeAndIsRunAsEdited",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4401
+        },
+        {
+          "name": "EscapeInEmacsPutsTheQuestionBackAndTheShortcutTheCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4417
+        }
+      ]
+    },
+    {
+      "name": "RecallWithBash",
+      "tests": 8,
+      "testsuite": [
+        {
+          "name": "TheShortcutOnAnEmptyLineRecallsAndCtrlUpAndDownBrowseInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4491
+        },
+        {
+          "name": "EnterCtrlJAndCtrlORunNothingAndTheShortcutSubmitsInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4523
+        },
+        {
+          "name": "AnEditEndsRecallAndKeepsTheText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4558
+        },
+        {
+          "name": "EscapeInEmacsRestoresTheEmptyLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4581
+        },
+        {
+          "name": "EscapeInViKeepsItsMeaningAndRecall",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4598
+        },
+        {
+          "name": "UpAndDownStayBashsHistoryAndRecallNeverEntersIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4615
+        },
+        {
+          "name": "BrowsingWorksAfterAResize",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4635
+        },
+        {
+          "name": "AFailedHistoryIsUnavailableAndRequestsStillWork",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4648
+        }
+      ]
+    },
+    {
+      "name": "CaptureWithBash",
+      "tests": 7,
+      "testsuite": [
+        {
+          "name": "EachExecutionIsRecordedWithItsStatusDirectoriesAndOutput",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4692
+        },
+        {
+          "name": "UserHooksSeeWhatTheySawAndTheStatusRecordedIsTheCommands",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4736
+        },
+        {
+          "name": "CommandsBashLeavesOutOfItsHistoryLeaveNoTrace",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4753
+        },
+        {
+          "name": "EveryExecutionKeyReportsTheLineInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4784
+        },
+        {
+          "name": "AUsersOwnBindingOfAnExecutionKeyIsKeptAndCaptureFailsClosed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4806
+        },
+        {
+          "name": "HistoryExpansionAndMultilineCommandsAreRecordedAsBashKeptThem",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4819
+        },
+        {
+          "name": "APasteOfSeveralLinesAndReverseSearchAreRecorded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4834
+        }
+      ]
+    },
+    {
+      "name": "ShelfWithBash",
+      "tests": 19,
+      "testsuite": [
+        {
+          "name": "APartlyTypedLineSurvivesOpeningAndClosingAndRunsAsTyped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 4966
+        },
+        {
+          "name": "OnlyTheScreenSeesTheClampedSequencesAndCaptureIsUnchanged",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5020
+        },
+        {
+          "name": "TheFocusKeyReachesAProgramReadingIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5029
+        },
+        {
+          "name": "AUsersOwnBindingOfTheFocusKeyIsKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5043
+        },
+        {
+          "name": "ErasingTheScreenAndResizingDrawTheShelfAgainAndTooSmallHidesIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5056
+        },
+        {
+          "name": "AFullScreenProgramHasEveryRowAndTheShelfComesBackAfterIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5092
+        },
+        {
+          "name": "ExitingGivesTheWholeScreenBack",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5114
+        },
+        {
+          "name": "NoKeyReachesBashFromTheShelfAndTheLineAndCursorAreKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5162
+        },
+        {
+          "name": "EscSplitFromItsSequenceIsStillAnArrow",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5206
+        },
+        {
+          "name": "ScrollingShowsOlderMessagesAndTheNewestAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5245
+        },
+        {
+          "name": "TheDismissKeyClosesTheShelfAndTheFocusKeyOpensItAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5260
+        },
+        {
+          "name": "TheFocusKeyInTheShelfClosesItAndKeepsThePendingLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5279
+        },
+        {
+          "name": "EscClosesTheShelfAndTheFocusKeyOpensItAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5302
+        },
+        {
+          "name": "ReopeningKeepsTheScrollPosition",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5321
+        },
+        {
+          "name": "TheConfiguredKeysAndHeightAreUsed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5343
+        },
+        {
+          "name": "AUsersOwnBindingOfAConfiguredFocusKeyIsKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5365
+        },
+        {
+          "name": "ATerminalThatBecomesTooSmallGivesBashTheKeysBack",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5379
+        },
+        {
+          "name": "ATerminalBelowTheMinimumHeightSaysSoAndLeavesTheLineAndTheCursorAlone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5398
+        },
+        {
+          "name": "ATerminalThatDoesNotReportTheCursorSaysSoWhenTheShelfIsAskedFor",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5445
+        }
+      ]
+    },
+    {
+      "name": "InlineWithShelf",
+      "tests": 4,
+      "testsuite": [
+        {
+          "name": "TheCommandReplacesTheLineAndTheShelfStaysClosedInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5557
+        },
+        {
+          "name": "TheShelfWorksWhileARequestIsPendingAndTheReplyIsPlacedInline",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5584
+        },
+        {
+          "name": "TheShortcutInTheShelfCancelsAPendingRequestAsInBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5633
+        },
+        {
+          "name": "AfterAFailureOrARefusalTheLineIsKeptAndTheShortcutAsksAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5656
+        }
+      ]
+    },
+    {
+      "name": "TroubleshootingInShelf",
+      "tests": 21,
+      "testsuite": [
+        {
+          "name": "ACommandGoesToTheLineAndTheShelfStaysClosedInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5725
+        },
+        {
+          "name": "TheShortcutTogglesATroubleshootingCommandWithItsRequest",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5762
+        },
+        {
+          "name": "AReplyWithoutACommandOpensTheShelfAndLeavesAnEmptyLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5786
+        },
+        {
+          "name": "ALongExplanationIsReadFromItsStartWhenTheShelfIsOpenedLater",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5812
+        },
+        {
+          "name": "ACommandIsPlacedEvenWhenTheTerminalHasBecomeTooSmallForTheShelf",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5839
+        },
+        {
+          "name": "TheViewerDoesNotDrawTheDiagnosticStepAsASecondCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5866
+        },
+        {
+          "name": "FollowUpsCarryTheTurnsAndACommandRequestStaysInline",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5907
+        },
+        {
+          "name": "AFailedOrMalformedReplyKeepsTheConversationAndTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 5963
+        },
+        {
+          "name": "ACancelledRequestsLateReplyChangesNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6017
+        },
+        {
+          "name": "AStepWithACorrectionIsAFollowUpAndAModifiedStepIsClassified",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6092
+        },
+        {
+          "name": "ClosingKeepsTheConversation",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6146
+        },
+        {
+          "name": "AReplyThatArrivesAfterTheConversationWasLeftChangesNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6439
+        },
+        {
+          "name": "TheShortcutInTheViewerClosesItBeforeTheFollowUpIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6480
+        },
+        {
+          "name": "OpeningAndClosingTheViewerNeverChangesTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6511
+        },
+        {
+          "name": "TheHeaderNamesTheFocusAndIgnoredKeysSaySoWithoutReachingBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6539
+        },
+        {
+          "name": "AViewerOpenedBySelfHasBashFocusAndSaysHowToEnterIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6577
+        },
+        {
+          "name": "ANewReplyReplacesTheScrollPositionButReopeningKeepsIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6601
+        },
+        {
+          "name": "TheDefaultHeightIs22RowsAdaptedToTheTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6645
+        },
+        {
+          "name": "AtTheLimitAFollowUpIsRefusedAndTheLineKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6673
+        },
+        {
+          "name": "ATooSmallTerminalKeepsTheConversationAndRefusesFollowUps",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6711
+        },
+        {
+          "name": "TheShelfSaysWhatWasLeftOutOrCouldNotBeOffered",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6750
+        }
+      ]
+    },
+    {
+      "name": "ConversationChoice",
+      "tests": 8,
+      "testsuite": [
+        {
+          "name": "WithoutAConversationATroubleshootingRequestStartsOneWithoutAChoice",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6202
+        },
+        {
+          "name": "CommandAssistanceAndRefinementsInAnActiveConversationNeverShowIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6216
+        },
+        {
+          "name": "ContinueIsSelectedAndNothingIsSentUntilEnterConfirms",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6243
+        },
+        {
+          "name": "TabSelectsStartNewAndEnterBeginsAFreshConversation",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6276
+        },
+        {
+          "name": "TheArrowsSwitchLikeTabInBothDirectionsAndEnterConfirmsTheSelection",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6313
+        },
+        {
+          "name": "AnArrowThatIsNotAloneInItsReadSelectsAndConfirmsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6351
+        },
+        {
+          "name": "EscapeAndTheShortcutCancelWithoutSendingAndKeepTheConversation",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6379
+        },
+        {
+          "name": "AFailedFirstRequestOfANewConversationLeavesNoActiveConversationAndTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 6410
+        }
+      ]
+    },
+    {
+      "name": "SendStep",
+      "tests": 20,
+      "testsuite": [
+        {
+          "name": "TheContextIsOnTheScreenWhenTheStepFirstAppears",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7103
+        },
+        {
+          "name": "EnterAtOnceCancelsAndNothingIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7124
+        },
+        {
+          "name": "EscapeAndTheShortcutCancelAndNothingIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7142
+        },
+        {
+          "name": "SendTransmitsTheApprovedContextExactlyOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7158
+        },
+        {
+          "name": "TabAndTheRightArrowAdvanceTheLeftArrowGoesBackAndBothWrapRound",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7194
+        },
+        {
+          "name": "TheRightArrowFromTheDefaultSelectsSendAndEnterSendsTheContextOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7231
+        },
+        {
+          "name": "AnArrowThatIsNotAloneInItsReadSelectsAndConfirmsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7250
+        },
+        {
+          "name": "EscapeAndTheShortcutStillCancelAfterTheSelectionMoved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7274
+        },
+        {
+          "name": "TheViewerKeyNeverSendsAndClosingTheViewerReturnsToCancel",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7291
+        },
+        {
+          "name": "TheShortcutPressedInTheViewerCancelsTheStepAndSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7326
+        },
+        {
+          "name": "ReadingInTheViewerChangesNothingBeforeSend",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7342
+        },
+        {
+          "name": "KeysTypedAheadOrOtherwiseCannotChooseSendAndNoneReachesBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7383
+        },
+        {
+          "name": "CancellingTheContextKeepsTheConversationAndStartNewIsCommittedOnlyWithTheRequest",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7423
+        },
+        {
+          "name": "OnlyTheTurnSentWithAContextIsMarkedCancelKeepsItAndStartNewDropsIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7472
+        },
+        {
+          "name": "ResizingRedrawsTheSameContextAndDoesNotChangeWhatIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7522
+        },
+        {
+          "name": "TooFewRowsForTheViewerRefuseTheRequestAndSendNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7559
+        },
+        {
+          "name": "TooNarrowForTheOptionsToBeSeenWholeRefusesTheRequestAndSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7580
+        },
+        {
+          "name": "ATerminalMadeTooSmallWhileTheContextIsShownCancelsTheStepAndSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7599
+        },
+        {
+          "name": "WithoutHistoryToSendOrAskedForTheRequestIsAnsweredAsBefore",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7619
+        },
+        {
+          "name": "CancellingTheRequestAfterSendLeavesTheLateReplyUnseen",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7651
+        }
+      ]
+    },
+    {
+      "name": "ReviewEditor",
+      "tests": 16,
+      "testsuite": [
+        {
+          "name": "EditThenReturnThenAnExplicitSendTransmitsExactlyTheEditedText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7747
+        },
+        {
+          "name": "EditThenReturnThenCancelSendsNothingAndKeepsTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7777
+        },
+        {
+          "name": "EscapeAndTheShortcutStillCancelAfterAnEdit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7792
+        },
+        {
+          "name": "ReviewWithoutChangesChangesNothingAndTheSameTextIsSentOnSend",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7808
+        },
+        {
+          "name": "TheViewerTheEditorAndTheRequestAllCarryTheSameDocument",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7833
+        },
+        {
+          "name": "AFailingEditorLeavesTheTextAsItWasAndNothingIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7858
+        },
+        {
+          "name": "AnEditedFileThatCannotBeUsedFailsClosed",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7885
+        },
+        {
+          "name": "ASecretTheUserTypedIsHiddenBeforeThePreviewAndNeverSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7916
+        },
+        {
+          "name": "ControlCharactersAreRemovedAndSaidSoNotRemovedSilently",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7938
+        },
+        {
+          "name": "TheFileIsPrivateAndEverythingTheEditorLeftIsRemoved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7953
+        },
+        {
+          "name": "KeysTypedWhileTheEditorRanAreDroppedAndCannotChooseSend",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 7982
+        },
+        {
+          "name": "AResizeWhileTheEditorRunsIsFollowedWhenItReturns",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 8010
+        },
+        {
+          "name": "TheEditorGetsTheScreenToItselfAndBenGivesItBackInOrder",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 8032
+        },
+        {
+          "name": "ReviewTwiceEditsTheTextAlreadyEditedAndSendsTheLastOne",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 8051
+        },
+        {
+          "name": "WithoutAnEditorReviewSaysSoAndNothingIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 8073
+        },
+        {
+          "name": "ReviewThroughTheViewerKeyIsStillReadOnlyAndTheEditorIsNotStarted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 8090
+        }
+      ]
+    },
+    {
+      "name": "KeyboardGate",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "APausedReaderLeavesTheKeysForTheEditorAndWhatItReadBeforeIsStale",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 8107
+        },
+        {
+          "name": "AReaderWaitingOutAPauseStopsWhenAskedTo",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/event_loop_test.cpp",
+          "line": 8150
+        }
+      ]
+    },
+    {
+      "name": "ActivationMessage",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "IsParsedOnlyInItsExactForm",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 73
+        },
+        {
+          "name": "TheAskConfirmationCarriesTheLineAsBashHoldsIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 130
+        }
+      ]
+    },
+    {
+      "name": "ActivationAnswer",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "IsWrittenAsOneCommandLineAfterTheToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 158
+        }
+      ]
+    },
+    {
+      "name": "Handoff",
+      "tests": 18,
+      "testsuite": [
+        {
+          "name": "HeldInputGoesToTheDialogOnATimelyMatchingConfirmation",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 241
+        },
+        {
+          "name": "AGrantSaysWhetherTheCursorWasAtTheEndOfTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 257
+        },
+        {
+          "name": "HeldInputNeverReachesBashWhenTheHandoffFails",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 272
+        },
+        {
+          "name": "OverflowingInputIsDiscardedUntilTheHoldWouldHaveEnded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 366
+        },
+        {
+          "name": "ExactlyTheLimitIsHeld",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 385
+        },
+        {
+          "name": "TheKeyPassesThroughWhenNoHoldCanStart",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 395
+        },
+        {
+          "name": "AltMInOneReadOpensTheModelDialogWithTheKeysAfterIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 425
+        },
+        {
+          "name": "AltMStartsNoHoldWhenSplitPastedUnboundOrAfterAnotherEscape",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 436
+        },
+        {
+          "name": "CtrlRightBracketOpensNothingUnlessItIsTheAiShortcut",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 466
+        },
+        {
+          "name": "CtrlSpaceIsForwardedAsTheAskSequenceAndNeverAsItself",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 494
+        },
+        {
+          "name": "EverySupportedShortcutInOneReadIsForwardedAsTheAskSequence",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 510
+        },
+        {
+          "name": "TheAiShortcutPassesThroughUnchangedWhenItCannotBeRecognized",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 539
+        },
+        {
+          "name": "AfterEnterTheAiShortcutPassesThroughUntilTheNextPrompt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 577
+        },
+        {
+          "name": "ASecondShortcutWhileOneIsHeldIsHeldAndDropped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 601
+        },
+        {
+          "name": "AToggleGivesTheHeldKeysBackWithThePasteStateOfTheirStart",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 613
+        },
+        {
+          "name": "AToggleEndsOnlyAnAskHoldNotYetAnswered",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 633
+        },
+        {
+          "name": "AConfirmationThatDoesNotMatchTheKeyIsAmbiguous",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 655
+        },
+        {
+          "name": "AnAskThatBashDeclinesOrNeverConfirmsSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 673
+        }
+      ]
+    },
+    {
+      "name": "ActivationWithBash",
+      "tests": 11,
+      "testsuite": [
+        {
+          "name": "AConfirmedHandoffLeavesBashAtItsPromptWithTheLineUnchanged",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 749
+        },
+        {
+          "name": "BashDeclinesTheHandoffWhenInputIsQueuedBehindTheKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 763
+        },
+        {
+          "name": "AStartBeforeTheActivationMeansTheKeyWentPastThePrompt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 777
+        },
+        {
+          "name": "AnAnswerThatComesTooLateConfirmsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 794
+        },
+        {
+          "name": "ReadlineReportsTheKeyOnlyWhenItReadsItAtThePrompt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 811
+        },
+        {
+          "name": "WithoutBracketedPasteAPastedKeyStartsTheHandoff",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 829
+        },
+        {
+          "name": "CtrlRightBracketIsNoLongerBoundForChat",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 844
+        },
+        {
+          "name": "AltMIsReportedAtThePrompt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 857
+        },
+        {
+          "name": "TheConfirmationSaysWhetherTheCursorIsAtTheEndOfTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 873
+        },
+        {
+          "name": "AltMIsBoundInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 895
+        },
+        {
+          "name": "AnAltMBindingOfTheUsersOwnIsKept",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/activation_test.cpp",
+          "line": 918
+        }
+      ]
+    },
+    {
+      "name": "ModelDialog",
+      "tests": 14,
+      "testsuite": [
+        {
+          "name": "FirstShowsTheProviderAndModelOnly",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 166
+        },
+        {
+          "name": "EAsksForTheModelsAndShowsThatItIsReadingThem",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 179
+        },
+        {
+          "name": "TheCurrentModelIsHighlightedOrElseTheDefault",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 191
+        },
+        {
+          "name": "UpAndDownMoveWithinTheListAndEnterChooses",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 204
+        },
+        {
+          "name": "ALoneEscCloseOnlyOnceNothingFollowsInTime",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 223
+        },
+        {
+          "name": "NothingPastedIsAKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 243
+        },
+        {
+          "name": "ErrorsAreShownAndTheListStays",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 251
+        },
+        {
+          "name": "TextFromElsewhereIsShownSafelyAndCutToTheScreen",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 280
+        },
+        {
+          "name": "ALongListScrollsToKeepTheHighlightInViewAndShowsMoreWhenTheScreenGrows",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 305
+        },
+        {
+          "name": "IsACentredBoxWithASubtleBorderAndTheTitle",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 336
+        },
+        {
+          "name": "TheListIsTheSameBoxSizedToTheModels",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 367
+        },
+        {
+          "name": "SmallTerminalsLoseThePaddingThenTheBorderAndNothingSpillsOver",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 392
+        },
+        {
+          "name": "OutsideUtf8TheBorderIsAscii",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 429
+        },
+        {
+          "name": "TheLocaleChoosesTheCharsetAsTheCLibraryWould",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/model_dialog_test.cpp",
+          "line": 448
+        }
+      ]
+    },
+    {
+      "name": "Toast",
+      "tests": 12,
+      "testsuite": [
+        {
+          "name": "FadesInFourStepsAfterTheFirstHalfOfItsLifetime",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 153
+        },
+        {
+          "name": "IsDrawnInEachShadeAtItsDeadlineThenRemoved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 180
+        },
+        {
+          "name": "ALateUpdateSkipsToTheCurrentShadeOrRemovesIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 209
+        },
+        {
+          "name": "ANewToastReplacesTheOneShownAndStartsAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 218
+        },
+        {
+          "name": "CanBeShownForAnotherLifetime",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 230
+        },
+        {
+          "name": "DismissRemovesItAtOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 242
+        },
+        {
+          "name": "AResizeRemovesIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 251
+        },
+        {
+          "name": "OnlyTheMessageIsDrawnWithNothingThatMovesTheCursor",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 260
+        },
+        {
+          "name": "ALongMessageIsCutBeforeTheLastColumnAndATinyTerminalShowsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 267
+        },
+        {
+          "name": "AppearsBelowThePromptAndLeavesTheScreenAndCursorAsTheyWere",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 290
+        },
+        {
+          "name": "WithMoreLinesAllowedWrapsBetweenWordsAndRemovesEveryRow",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 536
+        },
+        {
+          "name": "DismissingSeveralRowsLeavesTheReservedRowsBelow",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 559
+        }
+      ]
+    },
+    {
+      "name": "LineBelow",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "IsDrawnSteadilyBelowTheCursorAndRemovedOnlyWhenDrawn",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 322
+        },
+        {
+          "name": "ADrawnPartIsInverseAndOnlyAsFarAsTheTextIsNotCut",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 338
+        },
+        {
+          "name": "IsCutToTheWidthAndNotDrawnWithoutARowForIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 353
+        },
+        {
+          "name": "AppearsBelowTheLineAndLeavesTheScreenAndCursorAsTheyWere",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 366
+        },
+        {
+          "name": "DrawsAnyTextMadeSafe",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 397
+        }
+      ]
+    },
+    {
+      "name": "TypingEffect",
+      "tests": 8,
+      "testsuite": [
+        {
+          "name": "WritesTheStartAtOnceThenTheCommandOverTimeThenTheRest",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 414
+        },
+        {
+          "name": "AShortCommandIsTypedAtThePaceOfACharacter",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 443
+        },
+        {
+          "name": "ADelayOfZeroShowsTheCommandAtOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 459
+        },
+        {
+          "name": "ASlowPaceWritesOneCharacterAtATime",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 467
+        },
+        {
+          "name": "FinishWritesAllThatIsLeftAtOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 482
+        },
+        {
+          "name": "CharactersAreNeverSplit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 499
+        },
+        {
+          "name": "TheLastCopyOfTheCommandIsTyped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 516
+        },
+        {
+          "name": "ThereIsNoEffectWhenTheCommandIsNotThereWholeOrIsTooLong",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/toast_test.cpp",
+          "line": 523
+        }
+      ]
+    },
+    {
+      "name": "LineAccess",
+      "tests": 21,
+      "testsuite": [
+        {
+          "name": "ReadSendsTheCommandThenTheKeyAndCompletesOnTheReply",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 91
+        },
+        {
+          "name": "ReplaceSendsTheHexLineThenTheKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 109
+        },
+        {
+          "name": "PlaceSendsTheExpiryTheExpectedLineAndTheCommandThenTheReplaceKey",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 121
+        },
+        {
+          "name": "RecallSendsDashesForAnEmptyLineAndEndsWithAPlacementReply",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 160
+        },
+        {
+          "name": "APlacementReplyDoesNotEndALineRequest",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 198
+        },
+        {
+          "name": "AnUnconfirmedPlacementSuspendsLineRequests",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 208
+        },
+        {
+          "name": "NoKeyIsSentIfTheCommandCannotBeWritten",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 228
+        },
+        {
+          "name": "IgnoresRepliesToOtherRequests",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 251
+        },
+        {
+          "name": "AnExpiredRequestCannotSucceedAndSuspendsLineRequests",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 259
+        },
+        {
+          "name": "IgnoresAReplyWithoutAToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 285
+        },
+        {
+          "name": "IgnoresAReplyWithAWrongToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 294
+        },
+        {
+          "name": "ForgedAndMalformedRepliesChangeNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 306
+        },
+        {
+          "name": "AFragmentedMessageIsAuthenticatedAfterReassembly",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 328
+        },
+        {
+          "name": "ReadsTheLineFromBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 357
+        },
+        {
+          "name": "TheCursorIsAByteOffsetInAUtf8Locale",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 371
+        },
+        {
+          "name": "ReplacesTheLineInBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 398
+        },
+        {
+          "name": "ALineWithRepeatedTextIsSentIntact",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 408
+        },
+        {
+          "name": "CommandOutputCannotImpersonateBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 418
+        },
+        {
+          "name": "BashIgnoresPipeCommandsWithoutTheToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 440
+        },
+        {
+          "name": "TracingDoesNotRevealTheToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 461
+        },
+        {
+          "name": "ALineTooLongForAMessageIsNotSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 478
+        }
+      ]
+    },
+    {
+      "name": "Placement",
+      "tests": 9,
+      "testsuite": [
+        {
+          "name": "BashPlacesTheCommandOverTheExpectedLineWithTheCursorAtTheEnd",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 560
+        },
+        {
+          "name": "BashRefusesWhenTheLineIsNotTheExpectedOne",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 583
+        },
+        {
+          "name": "BashServesEachRequestOnceRefusesAnExpiredOrMalformedOneAndQueuedInput",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 594
+        },
+        {
+          "name": "BashIgnoresAPlaceCommandWithoutTheToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 632
+        },
+        {
+          "name": "TheAskHandlerTogglesBetweenTheQuestionAndTheUneditedSuggestion",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 679
+        },
+        {
+          "name": "RecallPlacesOverOrLeavesAnEmptyLineAndForgetsTheToggle",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 712
+        },
+        {
+          "name": "CyclingKeepsTheQuestionAndTheToggleBringsBackTheSelectedSuggestion",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 762
+        },
+        {
+          "name": "AnEditedSuggestionOrQuestionIsANewRequestAndEndsTheToggle",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 789
+        },
+        {
+          "name": "BashForgetsTheQuestionAtTheNextPrompt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/line_access_test.cpp",
+          "line": 820
+        }
+      ]
+    },
+    {
+      "name": "Prompt",
+      "tests": 9,
+      "testsuite": [
+        {
+          "name": "BashReportsPromptThenStartThenPromptAndForgeriesAreRejected",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 58
+        },
+        {
+          "name": "AScalarPromptCommandAndPs0KeepWorkingBeforeBensHook",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 75
+        },
+        {
+          "name": "AnArrayPromptCommandRunsInOrderBeforeBensHook",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 95
+        },
+        {
+          "name": "PasteMarkersAreRecognizedWhenSplitAcrossReads",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 231
+        },
+        {
+          "name": "CtrlSpaceInsideAPasteIsPastedText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 250
+        },
+        {
+          "name": "ReportsCountPromptsAndCarryTheStatusPipeStatusAndHistory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 424
+        },
+        {
+          "name": "AnExportedStringPromptCommandStaysAnExportedStringAndItsStatusIsUnknown",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 443
+        },
+        {
+          "name": "ReadlineInReadAndRedirectedOutputNeverReceiveAReportOrTheToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 463
+        },
+        {
+          "name": "TheExecutionKeysLeaveTheLastArgumentStatusAndPipeStatusAsTheCommandLeftThem",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 505
+        }
+      ]
+    },
+    {
+      "name": "PromptMark",
+      "tests": 8,
+      "testsuite": [
+        {
+          "name": "InAUtf8LocaleBetaInBensColourComesRightBeforeThePrompt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 132
+        },
+        {
+          "name": "ReadlineCountsTheMarkAsTheColumnsItTakes",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 146
+        },
+        {
+          "name": "WithoutAUtf8LocaleTheMarkIsAscii",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 166
+        },
+        {
+          "name": "ChangingTheLocaleSwapsTheMarkWithoutRepeatingIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 173
+        },
+        {
+          "name": "APromptRebuiltByTheUsersHookIsMarkedOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 186
+        },
+        {
+          "name": "LeadingNewlinesStayFirstSoTheMarkIsOnThePromptsLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 198
+        },
+        {
+          "name": "AStyleThatIsNotSgrParametersIsIgnoredAndNeverExpanded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 207
+        },
+        {
+          "name": "WithoutAStyleFromBenThereIsNoMarkAndTheVariableIsNotInherited",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 220
+        }
+      ]
+    },
+    {
+      "name": "PromptReport",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "CarriesThePromptNumberStatusHooksJobsAndHistory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 302
+        },
+        {
+          "name": "AnUnknownStatusTooLongPartsAndAnEmptyHistoryAreReportedAsSuch",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 327
+        },
+        {
+          "name": "AnythingMalformedIsNoReport",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 353
+        }
+      ]
+    },
+    {
+      "name": "StartReport",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "CarriesThePromptNumberAndHistory",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 382
+        }
+      ]
+    },
+    {
+      "name": "SubmittedLine",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "CarriesThePromptNumberAndTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/prompt_test.cpp",
+          "line": 403
+        }
+      ]
+    },
+    {
+      "name": "InitScript",
+      "tests": 19,
+      "testsuite": [
+        {
+          "name": "BashrcAliasesAreAvailable",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 47
+        },
+        {
+          "name": "BindingsWorkAfterBashrcIsLoaded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 54
+        },
+        {
+          "name": "BindingsWorkWithoutABashrc",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 59
+        },
+        {
+          "name": "BenBindingsTakePrecedenceOverBashrcBindings",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 64
+        },
+        {
+          "name": "BindingsWorkInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 69
+        },
+        {
+          "name": "OnlyTheFormsOfTheSupportedShortcutsAreBound",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 120
+        },
+        {
+          "name": "EverySupportedShortcutIsBoundInEveryKeymap",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 147
+        },
+        {
+          "name": "NothingOfTheAiShortcutIsExportedUnderAutomaticExport",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 166
+        },
+        {
+          "name": "ChildProcessesDoNotInheritTheToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 222
+        },
+        {
+          "name": "TheTokenIsNotExportedUnderAutomaticExport",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 235
+        },
+        {
+          "name": "TheTokenFileIsDeletedBeforeBashrcRuns",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 255
+        },
+        {
+          "name": "TheTokenVariableIsReadOnlyAndNotExported",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 264
+        },
+        {
+          "name": "TheTokenIsNotInArgumentsOrTheEnvironmentOfBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 281
+        },
+        {
+          "name": "SetupFailsWithoutATokenFile",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 328
+        },
+        {
+          "name": "SetupFailsIfTheTokenFileIsNotReallyDeleted",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 337
+        },
+        {
+          "name": "SetupFailsIfTheTokenFileIsMissing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 352
+        },
+        {
+          "name": "SetupFailsIfTheTokenFileIsALink",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 362
+        },
+        {
+          "name": "SetupFailsIfTheTokenFileIsNotValid",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 377
+        },
+        {
+          "name": "SameUserExposureIsAsDocumented",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/init_script_test.cpp",
+          "line": 408
+        }
+      ]
+    },
+    {
+      "name": "Run",
+      "tests": 24,
+      "testsuite": [
+        {
+          "name": "BashRunsInsideBenAndExitingRestoresTheTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 289
+        },
+        {
+          "name": "ExitShowsOnlyTheTypedCommandAndBensMessage",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 312
+        },
+        {
+          "name": "ExitAfterAnotherCommandKeepsThatCommandsOutput",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 331
+        },
+        {
+          "name": "CtrlDEndsTheSessionWithoutBashsExitLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 343
+        },
+        {
+          "name": "ACommandThatPrintsExitIsShownAndTheSessionGoesOn",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 356
+        },
+        {
+          "name": "ALineOfExitThatIsFollowedByMoreOutputIsNotHeldBackForLong",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 370
+        },
+        {
+          "name": "ExitRefusedBecauseOfAStoppedJobShowsBashsLineAndTheWarning",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 383
+        },
+        {
+          "name": "TheMessageStartsOnANewLineAfterAnUnfinishedLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 399
+        },
+        {
+          "name": "ShutdownSignalsStopBashAndRestoreTheTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 416
+        },
+        {
+          "name": "CtrlCReachesTheCommandNotBen",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 430
+        },
+        {
+          "name": "BashFollowsTheTerminalsSize",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 444
+        },
+        {
+          "name": "BashStartsInTheDirectoryBenWasStartedIn",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 459
+        },
+        {
+          "name": "BashDoesNotInheritBensSettingsOrTheToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 469
+        },
+        {
+          "name": "BashAndItsProgramsAreMarkedAndSeparateSessionsRunTogether",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 484
+        },
+        {
+          "name": "WithoutBashNothingStartsAndTheTerminalIsUntouched",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 507
+        },
+        {
+          "name": "TheDefaultShortcutPlacesTheLocalStandInsCommandWithoutRunningIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 519
+        },
+        {
+          "name": "WithAnotherShortcutCtrlRightBracketIsBashs",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 554
+        },
+        {
+          "name": "AShutdownSignalWhileARequestIsPendingRestoresTheTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 570
+        },
+        {
+          "name": "AltMShowsTheModelAndEscReturnsToTheLineAndCursorAsTheyWere",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 656
+        },
+        {
+          "name": "EThenEscCancelsWithNothingSaved",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 680
+        },
+        {
+          "name": "EnterSavesTheHighlightedModelAndReturnsStraightToBash",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 704
+        },
+        {
+          "name": "AChosenModelIsConfirmedBelowThePromptUntilBashDisplaysMore",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 735
+        },
+        {
+          "name": "AFailedSaveShowsWhyAndKeepsThePreviousModel",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 763
+        },
+        {
+          "name": "AltMWhileAProgramRunsIsTheProgramsAndTheLocalStandInHasNoList",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/run_test.cpp",
+          "line": 784
+        }
+      ]
+    },
+    {
+      "name": "OsRelease",
+      "tests": 9,
+      "testsuite": [
+        {
+          "name": "ReadsTheNameAndVersionInEveryQuotingStyle",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 73
+        },
+        {
+          "name": "KeepsOnlyTheNameAndVersion",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 86
+        },
+        {
+          "name": "RemovesTheShellEscapesInDoubleQuotes",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 96
+        },
+        {
+          "name": "NothingInTheFileIsExpanded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 105
+        },
+        {
+          "name": "AMalformedValueLeavesItsKeyEmpty",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 111
+        },
+        {
+          "name": "AMalformedValueReplacesAnEarlierOne",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 121
+        },
+        {
+          "name": "SkipsCommentsBlankLinesAndLinesThatAreNotAssignments",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 128
+        },
+        {
+          "name": "ToleratesWindowsLineEndingsAndTrailingBlanks",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 136
+        },
+        {
+          "name": "AnEmptyFileHasNeither",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 144
+        }
+      ]
+    },
+    {
+      "name": "Distribution",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "IsTheNameAndTheVersion",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 153
+        }
+      ]
+    },
+    {
+      "name": "OperatingSystem",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "NamesDarwinMacOs",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 162
+        }
+      ]
+    },
+    {
+      "name": "PlatformFacts",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "TakesEachFactFromItsSource",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 171
+        },
+        {
+          "name": "AMissingSourceLeavesItsFactsUnknown",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 184
+        },
+        {
+          "name": "TheFingerprintChecksWhatTheSourcesGive",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 199
+        }
+      ]
+    },
+    {
+      "name": "ReadOsRelease",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "ReadsThePrimaryFile",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 213
+        },
+        {
+          "name": "ReadsTheFallbackOnlyWhenThePrimaryDoesNotExist",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 221
+        },
+        {
+          "name": "ReadsOnlyRegularFiles",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 233
+        },
+        {
+          "name": "AFileOverTheLimitIsNotRead",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 253
+        },
+        {
+          "name": "AnUnreadableFileIsNotRead",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 265
+        }
+      ]
+    },
+    {
+      "name": "CollectPlatformFacts",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "ReportsThisMachineWithoutItsHostName",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/platform_facts_test.cpp",
+          "line": 279
+        }
+      ]
+    },
+    {
+      "name": "VersionReport",
+      "tests": 5,
+      "testsuite": [
+        {
+          "name": "BashReportsItsOwnVersionFirstAndOnce",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/version_report_test.cpp",
+          "line": 38
+        },
+        {
+          "name": "IsSentBeforeTheUsersStartupFileRuns",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/version_report_test.cpp",
+          "line": 57
+        },
+        {
+          "name": "TheReportingFunctionIsGoneAfterStartup",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/version_report_test.cpp",
+          "line": 73
+        },
+        {
+          "name": "NothingIsReportedWithoutAToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/version_report_test.cpp",
+          "line": 80
+        },
+        {
+          "name": "TracingDoesNotShowTheToken",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/version_report_test.cpp",
+          "line": 92
+        }
+      ]
+    },
+    {
+      "name": "PlaceableSuggestions",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "ACommandThatPassesIsKeptWithItsDescription",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/suggestions_test.cpp",
+          "line": 38
+        },
+        {
+          "name": "ACommandThatFailsGivesWhy",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/suggestions_test.cpp",
+          "line": 47
+        },
+        {
+          "name": "EachRejectionHasAShortReasonThatNeverQuotesTheCommand",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/suggestions_test.cpp",
+          "line": 57
+        }
+      ]
+    },
+    {
+      "name": "SuggestionMode",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "OnlyCtrlUpAndCtrlDownAloneInTheirReadCycle",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/suggestions_test.cpp",
+          "line": 98
+        },
+        {
+          "name": "CursorMovementIsKnownByItsKeysInEachMode",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/suggestions_test.cpp",
+          "line": 110
+        },
+        {
+          "name": "TheLineBeneathACommandNamesTheConfiguredShortcut",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/suggestions_test.cpp",
+          "line": 140
+        }
+      ]
+    },
+    {
+      "name": "ExecutionKeys",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "EnterAndCtrlJInEveryModeCtrlOInEmacsOnly",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/suggestions_test.cpp",
+          "line": 157
+        },
+        {
+          "name": "RemovedOutsideAPasteAndKeptInsideOne",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/suggestions_test.cpp",
+          "line": 177
+        }
+      ]
+    },
+    {
+      "name": "Refinement",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "ACorrectionIsTheCommandThenASpaceThenText",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/suggestions_test.cpp",
+          "line": 201
+        },
+        {
+          "name": "HistoryAndLineClearingKeysLeaveTheLine",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/suggestions_test.cpp",
+          "line": 214
+        }
+      ]
+    },
+    {
+      "name": "RequestLine",
+      "tests": 6,
+      "testsuite": [
+        {
+          "name": "AnyTextOfAtMost2000CharactersIsSentAsItIs",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/request_line_test.cpp",
+          "line": 25
+        },
+        {
+          "name": "ABlankLineIsRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/request_line_test.cpp",
+          "line": 37
+        },
+        {
+          "name": "MoreThan2000CharactersAreRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/request_line_test.cpp",
+          "line": 45
+        },
+        {
+          "name": "TextThatIsNotUtf8IsRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/request_line_test.cpp",
+          "line": 53
+        },
+        {
+          "name": "ControlAndFormattingCharactersAreRefused",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/request_line_test.cpp",
+          "line": 65
+        },
+        {
+          "name": "EachErrorHasAShortDescription",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/request_line_test.cpp",
+          "line": 82
+        }
+      ]
+    },
+    {
+      "name": "ShelfLayout",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "TwentyTwoRowsWhenTheTerminalIsTallEnoughThenFewerThenNone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 60
+        }
+      ]
+    },
+    {
+      "name": "ShelfOutputFilter",
+      "tests": 8,
+      "testsuite": [
+        {
+          "name": "WhileClosedEveryByteAndSequencePassesUnchanged",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 88
+        },
+        {
+          "name": "WhileOpenOnlyRegionsAndRowsBelowTheBashRowsChange",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 97
+        },
+        {
+          "name": "ResetSetsTheRegionAgainWhileOpen",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 117
+        },
+        {
+          "name": "NotesWhatErasesTheShelfOnTheMainScreenOnly",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 134
+        },
+        {
+          "name": "RestoresTheAttributesAndCharacterSetsBashLeft",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 166
+        },
+        {
+          "name": "CountsBashsCursorQueriesAndKnowsWhenItIsBetweenSequences",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 182
+        },
+        {
+          "name": "GivesTheWholeScreenToAFullScreenProgram",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 194
+        },
+        {
+          "name": "HoldsWhatFollowsLeavingTheAlternateScreenWhenAsked",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 206
+        }
+      ]
+    },
+    {
+      "name": "CursorReply",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "IsTakenOutOfTheKeysHoweverItIsSplit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 216
+        },
+        {
+          "name": "BashsOwnRepliesOtherFormsAndOtherKeysAreLeftInPlace",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 240
+        }
+      ]
+    },
+    {
+      "name": "ShelfDrawing",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "UsesAbsoluteMovesOnlyAndPutsTheCursorAndStateBack",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 268
+        },
+        {
+          "name": "AProgramThatTurnedAutowrapOffGetsItBackOff",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 624
+        }
+      ]
+    },
+    {
+      "name": "Shelf",
+      "tests": 17,
+      "testsuite": [
+        {
+          "name": "OpensAfterTheCursorIsKnownThenSizesBashAndCloses",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 339
+        },
+        {
+          "name": "TheStartupCheckHoldsNoOutputAndNoEscape",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 362
+        },
+        {
+          "name": "ATerminalThatNeverAnswersTheStartupCheckHasNoShelfAndALateReplyIsNotTyped",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 381
+        },
+        {
+          "name": "LearnsTheExtendedReplyAndDropsThePlainOneThatFollows",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 396
+        },
+        {
+          "name": "ATerminalThatNeverReportsTheCursorHasNoShelf",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 416
+        },
+        {
+          "name": "IsRefusedOnATerminalTooSmallAndKeepsBashEightRows",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 429
+        },
+        {
+          "name": "ReleasesTheScreenToAFullScreenProgramAndComesBack",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 459
+        },
+        {
+          "name": "AResizeDuringACommandIsClearedAtTheNextPrompt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 479
+        },
+        {
+          "name": "ExitBytesAreGivenOnlyWhileDrawn",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 496
+        },
+        {
+          "name": "BensOwnScreenHasEveryRowAndTheShelfIsDrawnAgainAfterIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 506
+        },
+        {
+          "name": "ClosingMovesTheContentBackByTheRowsOpeningScrolledItAway",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 527
+        },
+        {
+          "name": "OpeningAgainTakesTheBlankRowsOutRatherThanScrollingThemIntoScrollback",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 537
+        },
+        {
+          "name": "BlankRowsThatMayHaveScrolledAwayAreLeftAlone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 554
+        },
+        {
+          "name": "OutputWhileOpenIsCountedAndAClearForgetsIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 573
+        },
+        {
+          "name": "NothingMovesWhenOpeningScrolledNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 590
+        },
+        {
+          "name": "NoMoreBlankRowsAreTakenThanTheCursorIsBelowBashsRows",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 599
+        },
+        {
+          "name": "OutputThatMayScrollUnseenLeavesTheBlankRowsAlone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 607
+        }
+      ]
+    },
+    {
+      "name": "ShelfKeys",
+      "tests": 6,
+      "testsuite": [
+        {
+          "name": "EveryKeyOfTheShelfIsReadInItsForms",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 641
+        },
+        {
+          "name": "TheAiShortcutIsReadWhateverItsBytesAre",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 654
+        },
+        {
+          "name": "TheConfiguredKeysAreTheOnlyOnesThatAct",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 665
+        },
+        {
+          "name": "KeysWithNoMeaningAreOneIgnoredKeyThatTheCoreSaysSomethingAbout",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 672
+        },
+        {
+          "name": "ABracketedPasteIsOneIgnoredKeyHoweverItIsSplit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 686
+        },
+        {
+          "name": "ASplitSequenceIsOneKeyAndALoneEscapeWaits",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 700
+        }
+      ]
+    },
+    {
+      "name": "ShelfLayouts",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "TheConfiguredHeightShrinksToLeaveBashItsRows",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/shelf_test.cpp",
+          "line": 723
+        }
+      ]
+    },
+    {
+      "name": "Transcript",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "APendingRequestGetsOneOutcome",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 110
+        },
+        {
+          "name": "KeepsTheMostRecentExchangesAndSaysWhenOlderOnesAreGone",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 122
+        }
+      ]
+    },
+    {
+      "name": "TranscriptLayout",
+      "tests": 12,
+      "testsuite": [
+        {
+          "name": "EachMessageIsALabelledRoundedBoxAndBothSidesAreLeftAligned",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 152
+        },
+        {
+          "name": "WithoutUnicodeTheBoxesAreAscii",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 173
+        },
+        {
+          "name": "ExactlyOneEmptyRowSeparatesEveryPairOfBoxes",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 182
+        },
+        {
+          "name": "TextWrapsInsideTheBoxWithABlankOnEachSideAtEveryWidth",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 206
+        },
+        {
+          "name": "WhereThereIsNoRoomForABoxALabelStandsAboveEachMessage",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 246
+        },
+        {
+          "name": "AnEmptyReplyAndAFailureAreBoxesToo",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 264
+        },
+        {
+          "name": "ASuggestedCommandIsNeverDrawnInTheShelf",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 277
+        },
+        {
+          "name": "EveryOutcomeHasItsOwnRow",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 302
+        },
+        {
+          "name": "AFailuresHintIsUnderItsMessage",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 313
+        },
+        {
+          "name": "WrapsByDisplayWidthBetweenWordsWhereItCan",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 322
+        },
+        {
+          "name": "NoRowIsWiderThanTheShelfAtAnyWidth",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 337
+        },
+        {
+          "name": "TextFromOutsideCannotControlTheTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 356
+        }
+      ]
+    },
+    {
+      "name": "TranscriptScroll",
+      "tests": 12,
+      "testsuite": [
+        {
+          "name": "FollowsTheNewestUntilScrolledBackAndThenHoldsItsPlace",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 365
+        },
+        {
+          "name": "ARepliesFirstRowIsPinnedAtTheTopUntilTheUserScrolls",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 393
+        },
+        {
+          "name": "ANewReplyIsAtTheBottomOfTheViewWithEarlierRowsAboveIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 429
+        },
+        {
+          "name": "AConversationThatFitsIsShownFromItsTopWithNothingBelow",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 448
+        },
+        {
+          "name": "AReplyTallerThanTheViewStartsAtItsFirstRow",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 470
+        },
+        {
+          "name": "SecondAndLaterRepliesEachEndTheView",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 492
+        },
+        {
+          "name": "ManualScrollingIsKeptThroughRedraws",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 519
+        },
+        {
+          "name": "AResizeKeepsTheNewestReplyInViewWithoutBlankRows",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 540
+        },
+        {
+          "name": "AResizeKeepsThePinnedReplyAtTheTop",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 591
+        },
+        {
+          "name": "HomeEndAndEitherEndOfTheTranscript",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 624
+        },
+        {
+          "name": "KeepsTheSameExchangeThroughRewrappingAndRemoval",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 640
+        },
+        {
+          "name": "AResizeThatShowsTheNewestFollowsAgain",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 671
+        }
+      ]
+    },
+    {
+      "name": "ShelfRendering",
+      "tests": 6,
+      "testsuite": [
+        {
+          "name": "TheNewestReplyEndsTheViewAndReopeningShowsTheSame",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 567
+        },
+        {
+          "name": "TheSeparatorIsAnUnbrokenRuleInTheColorOfTheFocus",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 682
+        },
+        {
+          "name": "TheHeaderNamesTheFocusAndItsKeysCentred",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 692
+        },
+        {
+          "name": "TheHeadersSayWhatEachKeyDoesAndWhichKeysCloseTheShelf",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 709
+        },
+        {
+          "name": "ANarrowHeaderIsAbbreviatedAndNeverOverflows",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 757
+        },
+        {
+          "name": "ShowsTheSeparatorTheHeaderAndTheNewestRowsThatFit",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 787
+        }
+      ]
+    },
+    {
+      "name": "TranscriptInTmux",
+      "tests": 2,
+      "testsuite": [
+        {
+          "name": "TheConversationIsInBoxesAtEachWidth",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 864
+        },
+        {
+          "name": "ALongReplyWrapsInsideItsBoxAndNeverOverflowsASmallTerminal",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 911
+        }
+      ]
+    },
+    {
+      "name": "ContextPreview",
+      "tests": 3,
+      "testsuite": [
+        {
+          "name": "IsABoxAfterTheExchangesHoldingTheTextAsItIsAndNeverEntersTheTranscript",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 947
+        },
+        {
+          "name": "IsDrawnCompleteOnEveryWidthAndWithoutABoxWhereThereIsNoRoom",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 983
+        },
+        {
+          "name": "ShowsOnTheShelfAndIsGoneWithoutIt",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/transcript_test.cpp",
+          "line": 1021
+        }
+      ]
+    },
+    {
+      "name": "Routing",
+      "tests": 6,
+      "testsuite": [
+        {
+          "name": "AnEmptyLineRecallsWhateverElseHolds",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 36
+        },
+        {
+          "name": "ALineFromTheShelfContinuesAnActiveConversation",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 42
+        },
+        {
+          "name": "ACorrectedStepContinuesTheConversation",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 54
+        },
+        {
+          "name": "ACorrectedInlineCommandIsRefinedAlsoDuringAConversation",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 70
+        },
+        {
+          "name": "AnythingElseIsClassified",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 77
+        },
+        {
+          "name": "FormerEndWordsHaveNoMeaning",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 83
+        }
+      ]
+    },
+    {
+      "name": "ConversationChoiceLine",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "ContinueIsTheDefaultAndTheSelectedOptionIsMarked",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 94
+        }
+      ]
+    },
+    {
+      "name": "TroubleshootingSession",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "StartsWithAnAnswerAndEndsOnlyWhenEnded",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 116
+        }
+      ]
+    },
+    {
+      "name": "ContextChoiceStep",
+      "tests": 8,
+      "testsuite": [
+        {
+          "name": "CancelIsTheDefaultSoAStrayEnterSendsNothing",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 142
+        },
+        {
+          "name": "TabGoesRoundTheOptionsInTheOrderTheyAreDrawn",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 147
+        },
+        {
+          "name": "TheLeftArrowGoesBackRoundTheOptionsAndWrapsFromSendToCancel",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 160
+        },
+        {
+          "name": "TheHelpNamesTheKeysThatSelectConfirmAndCancel",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 182
+        },
+        {
+          "name": "TheLineMarksTheSelectedOptionAndKeepsTheOptionsFirst",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 192
+        },
+        {
+          "name": "WhileTheViewerIsReadNothingIsSelectedAndItSaysNothingIsSent",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 222
+        },
+        {
+          "name": "AfterReviewTheLineSaysWhatBenChangedInTheEditedTextAndKeepsTheOptionsFirst",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 229
+        },
+        {
+          "name": "OnlyTheSendStepMakesAnAuthorizedContextInProduction",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 248
+        }
+      ]
+    },
+    {
+      "name": "SessionHistoryContext",
+      "tests": 1,
+      "testsuite": [
+        {
+          "name": "IsPreparedFromTheRecordedExecutionsAndReadOnly",
+          "file": "\/Users\/dmaroff\/Projects\/cpp\/ben\/src\/ben-shell\/tests\/troubleshooting_test.cpp",
+          "line": 312
+        }
+      ]
+    }
+  ]
+}

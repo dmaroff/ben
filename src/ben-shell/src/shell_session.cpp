@@ -1,7 +1,11 @@
 #include "shell_session.hpp"
 
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include <util.h>
+#else
 #include <pty.h>
+#endif
 #include <signal.h>
 #include <spawn.h>
 #include <sys/ioctl.h>
@@ -147,16 +151,31 @@ std::expected<ShellSession, std::string> ShellSession::spawn(WindowSize size, co
     sigemptyset(&nothing);
     posix_spawnattr_setsigdefault(attributes.get(), &defaults);
     posix_spawnattr_setsigmask(attributes.get(), &nothing);
+#if defined(__APPLE__)
+    // macOS has no `addclosefrom_np`: with this flag every descriptor the file actions below
+    // do not name is closed instead, so bash gets only 0, 1 and 2, as on Linux.
+    posix_spawnattr_setflags(
+        attributes.get(),
+        POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT);
+#else
     posix_spawnattr_setflags(attributes.get(), POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+#endif
 
     // Opening the terminal by name in the new session, which has no controlling terminal
     // yet, makes it the controlling terminal. Every other descriptor is closed.
     SpawnFileActions actions;
+#if defined(__APPLE__)
+    // The POSIX name, which replaced `_np` in macOS 26.
+    posix_spawn_file_actions_addchdir(actions.get(), directory.c_str());
+#else
     posix_spawn_file_actions_addchdir_np(actions.get(), directory.c_str());
+#endif
     posix_spawn_file_actions_addopen(actions.get(), STDIN_FILENO, slave_name, O_RDWR, 0);
     posix_spawn_file_actions_adddup2(actions.get(), STDIN_FILENO, STDOUT_FILENO);
     posix_spawn_file_actions_adddup2(actions.get(), STDIN_FILENO, STDERR_FILENO);
+#if !defined(__APPLE__)
     posix_spawn_file_actions_addclosefrom_np(actions.get(), STDERR_FILENO + 1);
+#endif
 
     pid_t pid = -1;
     const int spawned =
