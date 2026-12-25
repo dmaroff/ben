@@ -126,7 +126,7 @@ TEST(Schema, ShellInteractionSequenceIsUniquePerSession)
     Database database = open_database();
     Connection& connection = database.connection();
     const std::int64_t session_id = insert_session(connection, "session-1");
-    insert_interaction(connection, "interaction-1", session_id, 1).value();
+    ASSERT_TRUE(insert_interaction(connection, "interaction-1", session_id, 1).has_value());
 
     expect_constraint_violation(insert_interaction(connection, "interaction-2", session_id, 1));
 }
@@ -177,7 +177,7 @@ TEST(Schema, BashExecutionIsUniquePerInteraction)
     Connection& connection = database.connection();
     const std::int64_t session_id = insert_session(connection, "session-1");
     const std::int64_t interaction_id = insert_interaction(connection, "interaction-1", session_id, 1).value();
-    insert_execution(connection, "execution-1", interaction_id).value();
+    ASSERT_TRUE(insert_execution(connection, "execution-1", interaction_id).has_value());
 
     expect_constraint_violation(insert_execution(connection, "execution-2", interaction_id));
 }
@@ -330,7 +330,7 @@ TEST(Schema, DeletingATimelineEntryRemovesWhatHangsFromIt)
                                "retained_size, attribution) VALUES ('output-1', ?1, 'hi', 0, 2, 2, 'Certain')")
                            .value();
     output.bind(1, execution_id).value();
-    insert(connection, std::move(output)).value();
+    ASSERT_TRUE(insert(connection, std::move(output)).has_value());
 
     connection.execute_batch("DELETE FROM shell_interaction").value();
 
